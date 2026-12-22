@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 在普通文本框里敲 [[ 时弹出的链接菜单。焦点一直留在文本框里。 */
+/** 在普通文本框里敲 [[ 或 @ 时弹出的链接菜单。焦点一直留在文本框里。 */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { place } from '@/ui/floating'
 import LinkList from './LinkList.vue'
@@ -7,12 +7,16 @@ import type { Draft } from './links'
 
 const p = defineProps<{ input: HTMLTextAreaElement; draft: Draft; self?: string }>()
 const q = ref<string | null>(null), box = ref<HTMLElement | null>(null), list = ref<InstanceType<typeof LinkList> | null>(null)
+const soft = ref(false)  // 用 @ 打开的：没搜到时回车照常保存，不会顺手新建
 let from = 0, shut = -1
 function scan() {
   // 中文输入法下按方括号出来的是【【
-  const at = p.input.selectionStart, m = /(?:\[\[|【【)([^[\]【】\n]{0,60})$/.exec(p.input.value.slice(0, at))
+  const at = p.input.selectionStart, s = p.input.value.slice(0, at), hard = /(?:\[\[|【【)([^[\]【】\n]{0,60})$/.exec(s)
+  // @ 前面是字母数字时多半是邮箱；后面有空格就当成普通文字
+  const m = hard ?? /(?<![\w.+-])[@＠]([^\s@＠[\]]{0,30})$/.exec(s)
   if (!m || document.activeElement !== p.input) { q.value = null; shut = -1; return }
   from = m.index
+  soft.value = !hard
   q.value = shut === from ? null : m[1]!
 }
 function pick(id: string, title: string) {
@@ -38,7 +42,7 @@ watch(box, (el) => { stop?.(); stop = el ? place(p.input, el, 'bottom-start', 4)
 </script>
 
 <template>
-  <Teleport to="body"><div v-if="q !== null" ref="box" class="pop lm" @pointerdown.prevent @mousedown.prevent><LinkList ref="list" :q="q" :self="self" @pick="pick" /></div></Teleport>
+  <Teleport to="body"><div v-if="q !== null" ref="box" class="pop lm" @pointerdown.prevent @mousedown.prevent><LinkList ref="list" :q="q" :soft="soft" :self="self" @pick="pick" /></div></Teleport>
 </template>
 
 <style scoped>

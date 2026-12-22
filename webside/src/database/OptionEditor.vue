@@ -1,19 +1,21 @@
 <script setup lang="ts">
-/** 单选 / 多选 / 状态：输入即搜即建，拖动排序，就地改名改色。 */
+/** 单选 / 多选 / 状态：输入即搜即建，拖动排序，就地改名改色。敲 @ 或 [[ 则改为找页面，链接记到链接列。 */
 import { Check, GripVertical, MoreHorizontal, Plus, Trash2, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { COLORS, colorName } from '@/lib/colors'
 import { t } from '@/lib/i18n'
 import { fuzzy } from '@/lib/util'
 import { commit } from '@/store/tx'
+import { toast } from '@/store/ui'
 import { can } from '@/store/workspace'
 import type { Option, Prop } from '@/types'
 import Popover from '@/ui/Popover.vue'
 import { options, STATUS, statusGroup } from './engine'
 import OptionTag from './OptionTag.vue'
-import { newOption, optionsOp } from './values'
+import LinkList from './LinkList.vue'
+import { linkColumn, linkRow, newOption, optionsOp } from './values'
 
-const p = withDefaults(defineProps<{ prop: Prop; modelValue: string[]; multi?: boolean; initial?: string; groups?: boolean }>(), { initial: '' })
+const p = withDefaults(defineProps<{ prop: Prop; modelValue: string[]; multi?: boolean; initial?: string; groups?: boolean; rowId?: string }>(), { initial: '' })
 const emit = defineEmits<{ 'update:modelValue': [v: string[]]; done: [] }>()
 const q = ref(p.initial), at = ref(0), input = ref<HTMLInputElement | null>(null), editing = ref<{ o: Option; el: Element } | null>(null)
 onMounted(() => { input.value?.focus({ preventScroll: true }); if (p.initial) input.value?.setSelectionRange(99, 99) })
@@ -34,8 +36,13 @@ function add() {
   q.value = ''
   if (!p.multi) { emit('update:modelValue', [o.id]); emit('done') } else emit('update:modelValue', [...p.modelValue, o.id])
 }
+// ── 标签里放不了链接：找到的页面记到同一行的链接列 ─────────
+const links = ref<InstanceType<typeof LinkList> | null>(null)
+const lq = computed(() => (p.rowId && linkColumn(p.prop.database_id) ? /^\s*(\[\[|【【|[@＠])([^\]】]*)/.exec(q.value) : null))
+function link(id: string, title: string) { const name = linkRow(p.rowId!, p.prop.database_id, id); toast(t('「{title}」已记到「{name}」列', { title, name })); emit('done') }
 function key(e: KeyboardEvent) {
   if (e.isComposing) return
+  if (lq.value && !hits.value.length && links.value?.key(e)) { e.preventDefault(); e.stopPropagation(); return }
   const n = hits.value.length + (canAdd.value ? 1 : 0)
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at.value = n ? (at.value + (e.key === 'ArrowDown' ? 1 : -1) + n) % n : 0; void nextTick(() => document.querySelector('.oe .o.at')?.scrollIntoView({ block: 'nearest' })) }
   else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); const o = hits.value[at.value]; if (o) pick(o.id); else if (canAdd.value) add(); else emit('done') }
@@ -56,7 +63,7 @@ const head = (i: number) => p.prop.type === 'status' && !q.value && (i === 0 || 
 
 <template>
   <div class="oe">
-    <div class="top" @click="input?.focus()"><span v-for="o in chosen" :key="o.id" class="tag" :style="{ background: `var(--t-${o.color ?? 'gray'})` }"><span>{{ o.name }}</span><button v-if="multi || prop.type !== 'status'" :aria-label="t('移除')" @click.stop="emit('update:modelValue', modelValue.filter((x) => x !== o.id))"><X :size="12" /></button></span><input ref="input" v-model="q" autofocus :placeholder="chosen.length ? '' : t('搜索或新建选项')" @keydown="key" @input="at = 0"></div>
+    <div class="top" @click="input?.focus()"><span v-for="o in chosen" :key="o.id" class="tag" :style="{ background: `var(--t-${o.color ?? 'gray'})` }"><span>{{ o.name }}</span><button v-if="multi || prop.type !== 'status'" :aria-label="t('移除')" @click.stop="emit('update:modelValue', modelValue.filter((x) => x !== o.id))"><X :size="12" /></button></span><input ref="input" v-model="q" autofocus :placeholder="chosen.length ? '' : rowId ? t('搜索或新建，@ 链接到页面') : t('搜索或新建选项')" @keydown="key" @input="at = 0"></div>
     <div class="list scroll">
       <div v-if="!q && !all.length" class="hint" style="padding: 8px 10px">{{ t('输入名称后按回车即可新建选项') }}</div>
       <template v-for="(o, i) in hits" :key="o.id">
@@ -65,7 +72,8 @@ const head = (i: number) => p.prop.type === 'status' && !q.value && (i === 0 || 
           <GripVertical v-if="editable && !q" :size="13" class="grip" /><OptionTag :name="o.name" :color="o.color" :dot="prop.type === 'status'" /><span class="grow" /><Check v-if="modelValue.includes(o.id)" :size="14" class="ck" /><button v-if="editable" class="icon-btn sm more" :aria-label="t('编辑选项')" @click.stop="editing = { o, el: $event.currentTarget as Element }"><MoreHorizontal :size="15" /></button>
         </div>
       </template>
-      <div v-if="canAdd" class="o" :class="{ at: at === hits.length }" @pointermove="at = hits.length" @click="add"><Plus :size="14" class="dimmer" />{{ t('新建') }} <OptionTag :name="q.trim()" :color="newOption(prop, q).color" /></div>
+      <template v-if="lq"><div class="sec">{{ t('链接到') }}</div><LinkList ref="links" :q="lq[2]!" :self="rowId" :soft="lq[1]!.length === 1" class="fl" @pick="link" /></template>
+      <div v-if="canAdd && (!lq || lq[1]!.length === 1)" class="o" :class="{ at: at === hits.length && !links?.armed }" @pointermove="at = hits.length" @click="add"><Plus :size="14" class="dimmer" />{{ lq ? t('新建选项') : t('新建') }} <OptionTag :name="q.trim()" :color="newOption(prop, q).color" /></div>
     </div>
     <Popover v-if="editing" :anchor="editing.el" :width="210" placement="right-start" @close="editing = null">
       <div class="ed">
@@ -84,6 +92,7 @@ const head = (i: number) => p.prop.type === 'status' && !q.value && (i === 0 || 
 .top input { flex: 1; min-width: 90px; border: 0; background: none; height: 22px; }
 .top .tag button { display: grid; margin-right: -3px; opacity: .6; } .top .tag button:hover { opacity: 1; }
 .list { padding: 5px; max-height: 300px; }
+.fl { padding: 0; max-height: none; overflow: visible; }
 .sec { padding: 6px 8px 3px; font-size: 12px; font-weight: 600; color: var(--fg-3); }
 .o { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 2px 4px 2px 6px; border-radius: var(--r-2); cursor: pointer; }
 .o.at { background: var(--bg-hover); }

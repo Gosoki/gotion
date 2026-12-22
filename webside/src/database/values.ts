@@ -3,10 +3,10 @@ import { hasTime, parseDate, parseNatural, ymd, type DateValue } from '@/lib/dat
 import { AUTO_COLORS } from '@/lib/colors'
 import { parseCoord, parsePlace, placeText } from '@/lib/geo'
 import { locale, t } from '@/lib/i18n'
-import { shortId } from '@/lib/ids'
-import { dbRows, dbs, rec, ws } from '@/store/records'
-import { commit } from '@/store/tx'
-import { pageTitle } from '@/store/workspace'
+import { posBetween, shortId } from '@/lib/ids'
+import { dbRows, dbs, dbState, liveProps, rec, ws } from '@/store/records'
+import { commit, together } from '@/store/tx'
+import { can, pageTitle } from '@/store/workspace'
 import type { Op, Option, Page, Prop, PropType } from '@/types'
 import { display, options, uniqueId } from './engine'
 import { Draft, TOKEN } from './links'
@@ -20,6 +20,27 @@ const blank = (v: any) => v === undefined || v === null || v === '' || v === fal
 export function setValue(ids: string | string[], p: Prop, v: any) {
   const list = (Array.isArray(ids) ? ids : [ids]).filter((id) => { const r = rec.get(id); return r && JSON.stringify(rawOf(r, p) ?? null) !== JSON.stringify(blank(v) ? (p.type === 'title' ? '' : null) : v) })
   if (list.length) void commit(list.map((id) => setOp(id, p, v)), { label: t('编辑「{name}」', { name: p.name }) })
+}
+/** 这一行的链接放哪：已有的「自由链接」列，没有就新建一列。返回 null 表示没权限加列。 */
+export function linkColumn(dbId: string): Prop | 'new' | null {
+  const hit = liveProps(dbState(dbId)).find((x) => x.type === 'page_ref' && x.config.limit !== 1)
+  return hit ?? (can(dbId, 'edit') && !rec.get(dbId)?.settings?.locked ? 'new' : null)
+}
+/** 在放不了链接的格子（标签）里挑了一个链接：记到链接列。返回列名。 */
+export function linkRow(rowId: string, dbId: string, target: string): string {
+  return together(t('添加链接'), () => {
+    let p = linkColumn(dbId)
+    if (p === 'new') {
+      const id = shortId(), list = liveProps(dbState(dbId)), have = new Set(list.map((x) => x.name))
+      let name = t('自由链接')
+      for (let i = 1; have.has(name); i++) name = `${t('自由链接')} ${i}`
+      void commit({ op: 'prop.create', database_id: dbId, id, name, type: 'page_ref', config: {}, position: posBetween(list.at(-1)?.position, null) })
+      p = dbState(dbId).props.get(id)!
+    }
+    const old = (rawOf(rec.get(rowId)!, p!) as string[] | undefined) ?? []
+    if (!old.includes(target)) setValue(rowId, p!, [...old, target])
+    return p!.name
+  })
 }
 /** 同一行多个属性一次写入 */
 export function setMany(changes: { id: string; p: Prop; v: any }[], extra: Op[] = [], label = t('编辑单元格')) {

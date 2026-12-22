@@ -43,7 +43,7 @@ const live = ref<Record<string, number>>({})
 /** 手机上标题列收窄，让后面的列露出来 */
 const widthOf = (p: Prop) => live.value[p.id] ?? Math.min(c.value.widths?.[p.id] ?? DEF[p.type] ?? 160, isMobile.value && p.type === 'title' ? 190 : Infinity)
 /** 最右边永远空着一列：直接往里写，就多出一列，类型按内容猜 */
-const GHOST = '+', ADDW = 116
+const GHOST = '+', ADDW = 168
 const cols = computed<Col[]>(() => {
   const n = isMobile.value ? 0 : (c.value.freeze ?? 1)
   let left = gutter.value
@@ -557,7 +557,7 @@ defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: 
         </template>
       </div>
     </div>
-    <textarea ref="catcher" class="catch" :class="{ on: editing }" tabindex="-1" rows="1" :aria-label="t('单元格编辑')" autocomplete="off" :style="{ transform: `translate(${box.x}px,${box.y}px)`, width: Math.max(box.w, editing ? 160 : 0) + 'px', height: editing ? undefined : box.h + 'px' }" @keydown="key" @input="typed" @compositionstart="compStart" @compositionend="compEnd" @blur="stop()" @copy="copy" @cut="copy($event, true)" @paste="paste" />
+    <textarea ref="catcher" class="catch" :class="{ on: editing }" tabindex="-1" rows="1" :aria-label="t('单元格编辑')" :placeholder="editing && linkable ? t('随便写，@ 可链接') : undefined" autocomplete="off" :style="{ transform: `translate(${box.x}px,${box.y}px)`, width: Math.max(box.w, editing ? 160 : 0) + 'px', height: editing ? undefined : box.h + 'px' }" @keydown="key" @input="typed" @compositionstart="compStart" @compositionend="compEnd" @blur="stop()" @copy="copy" @cut="copy($event, true)" @paste="paste" />
     <LinkMenu v-if="editing && linkable && catcher" :input="catcher" :draft="draft" :self="active?.item.row?.id" />
     <i v-if="colDrag" class="cl" :style="{ left: colDrag.x + 'px' }" />
     <Popover v-if="pop" :key="pop.item.key + pop.p.id" :anchor="pop.el" :width="pop.p.type === 'date' || pop.p.type === 'formula' ? 'auto' : 300" @close="closePop()"><FormulaEditor v-if="pop.p.type === 'formula'" :prop="pop.p" :row="pop.item.row" @close="closePop()" /><ValueEditor v-else :prop="db.d.props.get(pop.p.id) ?? pop.p" :value="rawOf(rec.get(pop.item.row!.id) ?? pop.item.row!, pop.p)" :row-id="pop.item.row!.id" :initial="pop.initial" @change="setPop" @done="closePop()" /></Popover>
@@ -598,7 +598,7 @@ defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: 
 .cc { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 9px; overflow: hidden; white-space: nowrap; }
 .cc small { color: var(--fg-3); font-size: 12px; } .cc b { font-weight: 550; } .cc .ph { opacity: 0; } .cr:hover .ph { opacity: .8; } .cc:hover { background: var(--bg-hover); } .ct { margin-right: auto; }
 .catch { position: absolute; top: 0; left: 0; z-index: 5; margin: 0; padding: 6px 9px; border: 0; resize: none; opacity: 0; pointer-events: none; font: 14px/1.5 var(--font); background: var(--bg-raise); outline: none; overflow: hidden; }
-.catch.on { opacity: 1; pointer-events: auto; box-shadow: 0 0 0 2px var(--accent), var(--shadow-2); border-radius: 2px; overflow: auto; }
+.catch.on { opacity: 1; pointer-events: auto; box-shadow: inset 0 0 0 2px var(--accent), var(--shadow-2); border-radius: 2px; overflow: auto; }
 .cl { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); z-index: 7; pointer-events: none; }
 @media (max-width: 760px) { .catch { font-size: 16px; } }
 </style>

@@ -8,7 +8,7 @@ import { can } from '@/store/workspace'
 import PageIcon from '@/ui/PageIcon.vue'
 import { createLinked, newTargets, useLinkSearch } from './links'
 
-const p = defineProps<{ q: string; self?: string; exclude?: string[]; linked?: string[] }>()
+const p = defineProps<{ q: string; self?: string; exclude?: string[]; linked?: string[]; soft?: boolean }>()
 const emit = defineEmits<{ pick: [id: string, title: string] }>()
 const { list, busy } = useLinkSearch(toRef(p, 'q'), { self: () => p.self, exclude: () => p.exclude ?? [] })
 const at = ref(0), box = ref<HTMLElement | null>(null), s = computed(() => p.q.trim()), db = computed(() => rec.get(p.self ?? '')?.db_id ?? undefined)
@@ -19,7 +19,9 @@ const makes = computed(() => {
   return out
 })
 const n = computed(() => list.value.length + makes.value.length)
-watch(() => p.q, () => { at.value = 0; waiting = false })
+/** 按回车会不会选中这里的某一项；不会时不高亮，免得误导 */
+const moved = ref(false), armed = computed(() => !p.soft || moved.value || (!!s.value && list.value.length > 0))
+watch(() => p.q, () => { at.value = 0; waiting = moved.value = false })
 function run(i: number) {
   const hit = list.value[i], make = makes.value[i - list.value.length]
   if (hit) emit('pick', hit.id, hit.title)
@@ -29,18 +31,19 @@ function run(i: number) {
 let waiting = false
 watch(busy, (b) => { if (!b && waiting) { waiting = false; run(0) } })
 function key(e: KeyboardEvent): boolean {
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { at.value = n.value ? (at.value + (e.key === 'ArrowDown' ? 1 : -1) + n.value) % n.value : 0; void nextTick(() => box.value?.querySelector('.at')?.scrollIntoView({ block: 'nearest' })); return true }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { moved.value = true; at.value = n.value ? (at.value + (e.key === 'ArrowDown' ? 1 : -1) + n.value) % n.value : 0; void nextTick(() => box.value?.querySelector('.at')?.scrollIntoView({ block: 'nearest' })); return true }
+  if (e.key === 'Enter' && !armed.value) return false
   if (e.key === 'Enter') { if (busy.value && !list.value.length) waiting = true; else run(at.value); return true }
   return false
 }
-defineExpose({ key, count: n })
+defineExpose({ key, count: n, armed })
 </script>
 
 <template>
   <div ref="box" class="ll scroll">
-    <button v-for="(x, i) in list" :key="x.id" class="o" :class="{ at: at === i }" @pointermove="at = i" @click="run(i)"><PageIcon :icon="x.icon" :kind="x.kind" :size="16" /><span class="ellipsis">{{ x.title }}</span><small v-if="x.from" class="ellipsis dimmer">{{ x.from }}</small></button>
+    <button v-for="(x, i) in list" :key="x.id" class="o" :class="{ at: armed && at === i }" @pointermove="at = i; moved = true" @click="run(i)"><PageIcon :icon="x.icon" :kind="x.kind" :size="16" /><span class="ellipsis">{{ x.title }}</span><small v-if="x.from" class="ellipsis dimmer">{{ x.from }}</small></button>
     <i v-if="list.length && makes.length" class="hr" />
-    <button v-for="(x, i) in makes" :key="x.key" class="o" :class="{ at: at === list.length + i }" @pointermove="at = list.length + i" @click="run(list.length + i)"><component :is="x.icon" :size="15" class="dimmer" /><span class="ellipsis">{{ x.label }}</span></button>
+    <button v-for="(x, i) in makes" :key="x.key" class="o" :class="{ at: armed && at === list.length + i }" @pointermove="at = list.length + i; moved = true" @click="run(list.length + i)"><component :is="x.icon" :size="15" class="dimmer" /><span class="ellipsis">{{ x.label }}</span></button>
     <div v-if="!n" class="hint">{{ busy ? t('搜索中…') : t('没有找到') }}</div>
   </div>
 </template>
