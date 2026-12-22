@@ -235,7 +235,7 @@ test('两步验证：开启后登录必须带验证码', async ({ page }) => {
   await page.goto('/login')
   await page.getByLabel('邮箱').fill(`careful-${stamp}@example.com`)
   await page.getByLabel('密码').fill('e2e-password-1')
-  await page.getByRole('button', { name: '登录' }).click()
+  await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByLabel('两步验证码').fill('000000')
   await page.getByRole('button', { name: /登录|验证/ }).click()
   await expect(page.locator('nav.side')).toHaveCount(0)

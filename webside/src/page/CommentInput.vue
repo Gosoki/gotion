@@ -3,6 +3,7 @@
 import { ArrowUp, AtSign, Paperclip, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { t } from '@/lib/i18n'
+import { releaseKeys } from '@/lib/typeahead'
 import { fuzzy, pickFiles } from '@/lib/util'
 import { uploadFile } from '@/store/files'
 import { listed, rec, ws } from '@/store/records'
@@ -19,8 +20,12 @@ const el = ref<HTMLElement | null>(null), files = ref<CommentSeg[]>((p.initial ?
 const chip = (kind: 'user' | 'page', id: string, name: string) => { const s = document.createElement('span'); s.contentEditable = 'false'; s.dataset.kind = kind; s.dataset.id = id; s.className = 'chip'; s.textContent = (kind === 'user' ? '@' : '') + name; return s }
 onMounted(() => {
   for (const s of p.initial ?? []) if (s.t === 'text') el.value!.append(s.v ?? ''); else if (s.t !== 'file') el.value!.append(chip(s.t, s.id!, (s.v ?? '')))
+  // 按下评论快捷键到输入框出现之间敲的字，原样补进来；其中有回车就等于发送
+  const [typed = '', sent] = p.focus ? releaseKeys().split('\n') : ['']
+  if (typed) el.value!.append(typed)
   changed()
   if (p.focus) focus()
+  if (sent !== undefined) void submit()
 })
 function focus() { void nextTick(() => { el.value?.focus({ preventScroll: true }); const r = document.createRange(); r.selectNodeContents(el.value!); r.collapse(false); const s = getSelection()!; s.removeAllRanges(); s.addRange(r) }) }
 defineExpose({ focus })

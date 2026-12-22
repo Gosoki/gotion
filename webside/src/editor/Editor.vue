@@ -14,7 +14,7 @@ import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition,
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import * as Y from 'yjs'
 import { shortId } from '@/lib/ids'
-import { releaseKeys, typeInto } from '@/lib/typeahead'
+import { holdKeys, releaseKeys, typeInto } from '@/lib/typeahead'
 import { t } from '@/lib/i18n'
 import { isUrl, pageIdOf } from '@/lib/links'
 import { debounce } from '@/lib/util'
@@ -115,7 +115,11 @@ function comment() {
   let { from, to } = e.state.selection
   if (from === to || e.state.selection instanceof BlockSelection) { const r = currentRange(e.state); if (!r) return; from = r.from + 1; to = r.to - 1 }
   const rel = (n: number) => Y.relativePositionToJSON(absolutePositionToRelativePosition(n, b.type, b.mapping))
-  draft.value = { pageId: pid, anchor: { from: rel(from), to: rel(to), ...(p.nested ? { doc: p.id } : {}) }, quote: e.state.doc.textBetween(from, to, ' ').slice(0, 300) }
+  const quote = e.state.doc.textBetween(from, to, ' ').slice(0, 300)
+  // 评论框出现前就接着打的字先收起来，否则会盖掉正文里选中的文字
+  if (draft.value?.quote === quote) e.commands.blur()
+  else holdKeys()
+  draft.value = { pageId: pid, anchor: { from: rel(from), to: rel(to), ...(p.nested ? { doc: p.id } : {}) }, quote }
   emit('compose')
 }
 
