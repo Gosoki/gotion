@@ -1,12 +1,16 @@
 """数据库：分批取行、表格导入、自动化、公开表单。"""
+import hmac
+import json
+import secrets
+
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select
 
-from .. import security, serialize, tabular
+from .. import security, serialize, settings, tabular
 from ..db import write_session
 from ..deps import ClientId, CurUser, Db, OptUser
-from ..errors import bad, not_found
+from ..errors import ApiError, bad, not_found
 from ..models import Automation, DbProperty, DbView, Page
 from ..ops import Tx
 from ..perms import CONTENT, EDIT, ROLE_NAMES, VIEW, Access
@@ -15,6 +19,7 @@ from .pages import database_bundle, live_props
 
 router = APIRouter(prefix="/api")
 PAGE = 2000
+HOOK_BYTES = 262_144
 
 
 @router.get("/databases/{did}")
@@ -90,11 +95,14 @@ def _auto(x: Automation) -> dict:
     return {"id": x.id, "database_id": x.database_id, "name": x.name, "trigger": x.trigger, "actions": x.actions, "enabled": x.enabled, "last_run_at": x.last_run_at, "last_error": x.last_error, "created_by": x.created_by}
 
 
-def _check(body: AutomationBody):
-    if body.trigger.get("type") not in ("row_added", "prop_changed", "schedule"):
+def _check(body: AutomationBody, old: dict | None = None):
+    t, more = body.trigger, body.trigger.get("or") or []
+    if t.get("type") not in ("row_added", "prop_changed", "schedule", "webhook") or len(more) > 10 or any(x.get("type") not in ("row_added", "prop_changed") for x in more):
         raise bad("invalid_value", "trigger")
-    if any(x.get("type") not in ("set_props", "create_row", "notify", "webhook") for x in body.actions):
+    if any(x.get("type") not in ("set_props", "edit_rows", "create_row", "archive", "trash", "notify", "webhook") for x in body.actions):
         raise bad("invalid_value", "action")
+    if t["type"] == "webhook":  # 网址里的密钥由服务端生成，改别的设置时保持不变
+        t["secret"] = (old or {}).get("secret") or secrets.token_urlsafe(24)
 
 
 @router.get("/databases/{did}/automations")
@@ -125,9 +133,9 @@ def _find(db, aid: str, user) -> Automation:
 
 @router.put("/automations/{aid}")
 def automation_update(aid: str, body: AutomationBody, user: CurUser):
-    _check(body)
     with write_session() as db:
         x = _find(db, aid, user)
+        _check(body, x.trigger)
         if body.trigger["type"] == "schedule" and (x.trigger != body.trigger or not x.enabled):
             x.last_run_at = now()  # 改了时间或重新启用：从下一个时间点算起，不把今天已过的补跑一次
         # 动作以创建者身份执行，因此改动者必须接管归属，防止借用他人权限
@@ -140,6 +148,41 @@ def automation_delete(aid: str, user: CurUser):
     with write_session() as db:
         db.delete(_find(db, aid, user))
     return {"ok": True}
+
+
+@router.post("/hooks/{aid}/{secret}")
+async def hook(aid: str, secret: str, request: Request):
+    """入站 Webhook：外部系统把 JSON 发到这个网址，就触发对应的自动化。网址本身就是凭据，不需要登录。"""
+    from starlette.concurrency import run_in_threadpool
+    raw = b""
+    async for part in request.stream():
+        raw += part
+        if len(raw) > HOOK_BYTES:
+            raise ApiError(413, "too_large")
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        raise bad("invalid_json") from None
+
+    def work():
+        from ..automations import execute
+        with write_session() as db:
+            x = db.get(Automation, aid)
+            if x is None or not x.enabled or x.trigger.get("type") != "webhook" or not hmac.compare_digest(str(x.trigger.get("secret")).encode(), secret.encode()):
+                raise not_found("hook")
+            limit = settings.get(db, "hook_hourly_max")
+            if not limit:
+                raise ApiError(403, "disabled")
+            security.throttle_check(db, f"hook:{aid}", limit)
+            security.throttle_hit(db, f"hook:{aid}", 3600_000)
+            host = db.get(Page, x.database_id)
+            if host is None or host.trashed_at:
+                raise not_found("hook")
+            t = Tx(db, host.workspace_id, x.created_by, automated=True)
+            execute(t, x, None, payload)
+            t.finish()
+            return {"ok": x.last_error is None, **({"error": x.last_error} if x.last_error else {})}
+    return await run_in_threadpool(work)
 
 
 class ButtonBody(BaseModel):

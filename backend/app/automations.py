@@ -1,18 +1,24 @@
 """数据库自动化：触发器 + 动作。由自动化产生的修改不会再次触发自动化，杜绝死循环。"""
+import json
 import logging
+import re
 import threading
 from calendar import monthrange
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
 from . import net, settings
 from .errors import ApiError
-from .models import Automation, DbProperty, Page
+from .models import Automation, DbProperty, Member, Page, User
 from .notify import notify
+from .perms import CONTENT, EDIT, VIEW
 from .util import new_id, now
+from .values import OptionPool, from_plain, to_plain
 
 log = logging.getLogger("gotion.automations")
+VAR = re.compile(r"\{\{([^{}]{1,200})\}\}")
+MAX_EDIT = 2000  # 一次最多改这么多条，防止一条自动化把服务拖住
 
 
 def run_triggers(tx) -> None:
@@ -22,10 +28,15 @@ def run_triggers(tx) -> None:
     autos = list(tx.db.scalars(select(Automation).where(Automation.database_id.in_(db_ids), Automation.enabled.is_(True))))
     if not autos:
         return
+    done = set()
     for kind, page, diff in list(tx.triggers):
         for a in autos:
-            if a.database_id == page.db_id and _matches(a.trigger, kind, diff):
-                execute(tx, a, page)
+            if a.database_id != page.db_id or (a.id, page.id) in done or not any(_matches(t, kind, diff) for t in [a.trigger, *(a.trigger.get("or") or [])]):
+                continue
+            if not hits(page, a.trigger.get("where"), tx.schema(page.db_id)):
+                continue
+            done.add((a.id, page.id))  # 同一次修改同时命中几个触发条件，也只执行一次
+            execute(tx, a, page)
 
 
 def _matches(trigger: dict, kind: str, diff: dict | None) -> bool:
@@ -42,17 +53,117 @@ def _matches(trigger: dict, kind: str, diff: dict | None) -> bool:
     return True
 
 
-def _value(v, prop: DbProperty, actor: str | None):
-    if v == "$now":
-        return {"start": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:00.000Z")}
-    if v == "$today":
-        return {"start": datetime.now().strftime("%Y-%m-%d")}
-    if v == "$actor":
-        return [actor] if actor else None
-    return v
+def hits(page: Page, conds: list | None, schema: dict, this: str | None = None) -> bool:
+    """条目是否满足全部条件。this：触发自动化的那一条，用来找「链接着它的条目」。"""
+    for c in conds or []:
+        prop = schema.get(c.get("prop"))
+        if prop is None or prop.deleted_at:
+            return False  # 条件用的列已经没了：宁可不执行，也不要改到不该改的条目
+        v, want, op = page.title if prop.type == "title" else (page.props or {}).get(prop.id), c.get("value"), c.get("op")
+        if op in ("empty", "filled"):
+            ok = (v in (None, "", [], False)) == (op == "empty")
+        elif op == "this":
+            ok = this is not None and this in (v if isinstance(v, list) else [])
+        else:
+            if prop.type == "checkbox":
+                same = bool(v) == bool(want)
+            elif prop.type == "date":
+                same = str((v or {}).get("start", ""))[:10] == str((want or {}).get("start", "") if isinstance(want, dict) else want or "")[:10]
+            elif isinstance(v, list):
+                same = any(x in v for x in (want if isinstance(want, list) else [want]))
+            else:
+                same = v == want
+            ok = same == (op != "not")
+        if not ok:
+            return False
+    return True
 
 
-def execute(tx, a: Automation, page: Page | None) -> None:
+class Vars:
+    """动作里的变量：{{标题}} 或任意属性名取自触发的条目，{{body.xxx}} 取自 Webhook 收到的 JSON。"""
+
+    def __init__(self, tx, page: Page | None, payload):
+        self.tx, self.page, self.payload = tx, page, payload
+
+    def today(self, days: int = 0) -> str:
+        """「今天」按自动化创建者所在的时区算，服务器多半跑在 UTC。"""
+        tz = (self.tx.db.scalar(select(User.settings).where(User.id == self.tx.user)) or {}).get("tz_offset")
+        t = datetime.now() if tz is None else datetime.now(timezone.utc) + timedelta(minutes=int(tz))
+        return (t + timedelta(days=days)).strftime("%Y-%m-%d")
+
+    def text(self, s) -> str:
+        return VAR.sub(lambda m: self._one(m[1].strip()), str(s or ""))
+
+    def _one(self, name: str) -> str:
+        if name == "body" or name.startswith("body."):
+            v = self.payload
+            for k in name.split(".")[1:]:
+                v = v.get(k) if isinstance(v, dict) else v[int(k)] if isinstance(v, list) and k.isdigit() and int(k) < len(v) else None
+            return "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        if self.page is None:
+            return ""
+        if name.lower() == "title":
+            return self.page.title
+        prop = next((s for s in self.tx.schema(self.page.db_id).values() if s.name == name and not s.deleted_at), None) if self.page.db_id else None
+        if prop is None:
+            return ""
+        if prop.type == "title":
+            return self.page.title
+        v, db = (self.page.props or {}).get(prop.id), self.tx.db
+        if prop.type == "unique_id":
+            return str(self.page.num or "")
+        if prop.type in ("created_time", "updated_time"):
+            return datetime.fromtimestamp(getattr(self.page, prop.type.replace("time", "at")) / 1000).strftime("%Y-%m-%d %H:%M")
+        if prop.type in ("created_by", "updated_by"):
+            v, kind = [getattr(self.page, prop.type)], "person"
+        else:
+            kind = prop.type
+        users = dict(db.execute(select(User.id, User.name).where(User.id.in_(v))).all()) if kind == "person" and v else {}
+        titles = {i: t for i, t in db.execute(select(Page.id, Page.title).where(Page.id.in_(v)))} if kind in ("relation", "page_ref") and v else {}
+        return to_plain(kind, v, prop.config, users, titles)
+
+    def value(self, v, prop: DbProperty, actor: str | None, row: Page | None):
+        """动作里写的值 → 真正存进属性的值。"""
+        if v == "$now":
+            return {"start": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:00.000Z")}
+        if v == "$today":
+            return {"start": self.today()}
+        if v == "$actor":
+            return [actor] if actor else None
+        if v == "$this":
+            return [self.page.id] if self.page is not None else None
+        if isinstance(v, dict) and "$days" in v:  # 触发当天起第几天
+            return {"start": self.today(int(v["$days"]))}
+        if isinstance(v, dict) and "$add" in v:
+            return ((row.props or {}).get(prop.id) or 0 if row is not None else 0) + v["$add"]
+        if isinstance(v, dict) and "$text" in v:  # 任何类型都可以用文字加变量来写，再按属性类型识别
+            return self._typed(self.text(v["$text"]), prop)
+        return self.text(v) if prop.type in ("text", "url", "email", "phone") and isinstance(v, str) else v
+
+    def _typed(self, s: str, prop: DbProperty):
+        if prop.type in ("text", "url", "email", "phone"):
+            return s
+        db, ws, names, titles = self.tx.db, self.tx.ws, {}, {}
+        parts = [x.strip() for x in re.split(r"[,，]", s) if x.strip()]
+        if prop.type == "person":
+            for i, n, e in db.execute(select(User.id, User.name, User.email).join(Member, Member.user_id == User.id).where(Member.workspace_id == ws)):
+                names |= {n.strip().lower(): i, e.lower(): i}
+        elif prop.type in ("relation", "page_ref"):
+            where = [Page.workspace_id == ws, Page.title.in_(parts), Page.trashed_at.is_(None), Page.is_template.is_(False)]
+            if prop.type == "relation":
+                where.append(Page.db_id == (prop.config or {}).get("database_id"))
+            titles = {t.strip().lower(): i for i, t in db.execute(select(Page.id, Page.title).where(*where).limit(200)) if self.tx.access.role(i) >= VIEW}
+        pool = OptionPool(prop.config) if prop.type in ("select", "status", "multi_select") else None
+        had = len(pool.options) if pool else 0
+        v = from_plain(prop.type, s, pool, names, titles)
+        if pool and len(pool.options) > had:
+            if self.tx.access.role(prop.database_id) < EDIT:
+                raise ApiError(403, "forbidden", "new option")
+            self.tx.prop_options({"database_id": prop.database_id, "id": prop.id, "upsert": pool.options[had:]})
+        return v
+
+
+def execute(tx, a: Automation, page: Page | None, payload=None) -> None:
     """执行一条自动化。某个动作失败只记录错误，不影响用户本身的修改。"""
     from .ops import Tx
 
@@ -60,24 +171,44 @@ def execute(tx, a: Automation, page: Page | None) -> None:
     sub = Tx(tx.db, tx.ws, a.created_by, None, automated=True)
     sub._pages, sub._schemas = tx._pages, tx._schemas
     a.last_run_at, a.last_error = now(), None
+    var = Vars(sub, page, payload)
+
+    def fill(values: dict | None, db_id: str, row: Page | None) -> tuple[dict, str | None]:
+        schema, out, title = sub.schema(db_id), {}, None
+        for k, v in (values or {}).items():
+            if k in schema and not schema[k].deleted_at:
+                if schema[k].type == "title":
+                    title = var.text(v["$text"] if isinstance(v, dict) and "$text" in v else v)
+                else:
+                    out[k] = var.value(v, schema[k], tx.user, row)
+        return out, title
+
+    def edit(row: Page, values: dict | None) -> None:
+        props, title = fill(values, row.db_id, row)
+        sub.page_props({"id": row.id, "set": props})
+        if title is not None:
+            sub.page_update({"id": row.id, "set": {"title": title}})
+
     try:
         for act in a.actions or []:
             t = act.get("type")
             if t == "set_props" and page is not None:
-                schema = sub.schema(page.db_id)
-                sub.page_props({"id": page.id, "set": {k: _value(v, schema[k], tx.user) for k, v in (act.get("set") or {}).items() if k in schema}})
+                edit(page, act.get("set"))
+            elif t == "edit_rows":
+                _edit_rows(sub, a, act, page, edit)
+            elif t in ("archive", "trash") and page is not None:
+                (sub.page_archive if t == "archive" else sub.page_trash)({"id": page.id})
             elif t == "create_row":
                 target = act.get("database_id") or a.database_id
-                schema = sub.schema(target)
-                sub.page_create({"id": new_id(), "db_id": target, "title": _tpl(act.get("title"), page), "template_id": act.get("template_id"),
-                                 "props": {k: _value(v, schema[k], tx.user) for k, v in (act.get("props") or {}).items() if k in schema}})
+                sub.database(target, CONTENT)
+                sub.page_create({"id": new_id(), "db_id": target, "title": var.text(act.get("title")), "template_id": act.get("template_id"), "props": fill(act.get("props"), target, None)[0]})
             elif t == "notify":
                 users = set(act.get("user_ids") or [])
                 if act.get("prop_id") and page is not None:
                     users |= set((page.props or {}).get(act["prop_id"]) or [])
                 for u in users:
                     notify(tx.db, user_id=u, workspace_id=tx.ws, type="automation", page_id=page.id if page else a.database_id, actor_id=None,
-                           data={"title": page.title if page else "", "message": _tpl(act.get("message"), page), "name": a.name})
+                           data={"title": page.title if page else "", "message": var.text(act.get("message")), "name": a.name})
             elif t == "webhook" and act.get("url"):
                 if settings.get(tx.db, "webhook_enabled"):
                     tx.db.info.setdefault("webhooks", []).append((act["url"], {
@@ -91,10 +222,24 @@ def execute(tx, a: Automation, page: Page | None) -> None:
     tx.to_index |= sub.to_index
     tx.unassigned |= sub.unassigned
     tx.views.update(sub.views)
+    tx.props.update(sub.props)
 
 
-def _tpl(s: str | None, page: Page | None) -> str:
-    return (s or "").replace("{{title}}", page.title if page else "")
+def _edit_rows(sub, a: Automation, act: dict, page: Page | None, edit) -> None:
+    """批量改某个数据库里满足条件的条目。没有写条件就不动，免得漏配一项把整张表改掉。"""
+    target = act.get("database_id") or a.database_id
+    schema, conds = sub.schema(target), act.get("where") or []
+    if not conds and not act.get("all"):
+        return
+    sub.database(target, CONTENT)
+    rows = list(sub.db.scalars(select(Page).where(Page.db_id == target, Page.trashed_at.is_(None), Page.archived_at.is_(None), Page.is_template.is_(False)).order_by(Page.position)))
+    picked = [r for r in rows if hits(r, conds, schema, page.id if page is not None else None)]
+    if len(picked) > MAX_EDIT:
+        raise ApiError(400, "too_many_rows", f"{len(picked)} > {MAX_EDIT}")
+    sub.prefetch(r.id for r in picked)
+    for r in picked:
+        if sub.access.role(r.id) >= CONTENT:
+            edit(sub._pages[r.id], act.get("set"))
 
 
 def flush_webhooks(db) -> None:

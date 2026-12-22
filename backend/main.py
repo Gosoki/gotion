@@ -71,7 +71,7 @@ app.add_middleware(Guard)
 async def deny(request: Request) -> JSONResponse | None:
     path = request.url.path
     # CSRF：跨站表单/脚本无法带自定义头；公开 API 用 Bearer 令牌，不依赖 cookie
-    if request.method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/") and not path.startswith("/api/v1/") and request.headers.get("x-gotion") != "1":
+    if request.method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/") and not path.startswith(("/api/v1/", "/api/hooks/")) and request.headers.get("x-gotion") != "1":
         return JSONResponse({"code": "csrf"}, 403)
     if request.headers.get("content-type", "").startswith("multipart/"):
         # 框架会先把整个请求体收完才轮到接口验身份，所以上传在这里就要挡：没登录的、超过上限的都不收

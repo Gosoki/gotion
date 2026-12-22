@@ -15,6 +15,7 @@ SPEC: dict[str, tuple] = {
     "link_preview": (bool, True, None, None),              # 服务端抓取网址标题与封面
     "webhook_enabled": (bool, True, None, None),           # 自动化是否允许发 Webhook
     "webhook_allow_private": (bool, False, None, None),    # Webhook/预览是否允许访问内网地址
+    "hook_hourly_max": (int, 600, 0, 100_000),             # 每个入站 Webhook 每小时最多触发几次，0 = 全部关闭
     "login_max_attempts": (int, 10, 3, 1000),              # 15 分钟内允许的登录失败次数
     # 地图：默认用 OpenStreetMap 的公共服务，流量大时应换成自己的或付费的
     "map_tiles": (str, "https://tile.openstreetmap.org/{z}/{x}/{y}.png", None, 500),

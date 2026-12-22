@@ -367,6 +367,50 @@ def test_automation(owner, member):
     assert not automations.due({"type": "schedule", "every": "day", "at": "00:00"}, int(time.time() * 1000), 0)
 
 
+def test_automation_actions(owner, member):
+    """多触发条件、附加条件、变量、加减、批量改条目、归档，以及入站 Webhook。"""
+    st = {"options": [{"id": "todo", "name": "待办"}, {"id": "done", "name": "完成"}]}
+    proj = owner.database("项目", [{"id": "n", "name": "完成数", "type": "number"}, {"id": "log", "name": "记录", "type": "text"}])
+    d = owner.database("任务", [{"id": "st", "name": "状态", "type": "status", "config": st}, {"id": "p", "name": "项目", "type": "page_ref"}, {"id": "own", "name": "负责人", "type": "person"},
+                             {"id": "due", "name": "截止", "type": "date"}, {"id": "tag", "name": "标签", "type": "multi_select", "config": {"options": []}}])
+    owner.tx({"op": "prop.create", "database_id": proj, "id": "tasks", "name": "任务", "type": "page_ref"})
+    a = row(owner, proj, "官网")
+    make = lambda **kw: owner.req("POST", f"/databases/{d}/automations", json={"name": "x", "actions": [], **kw})  # noqa: E731
+    owner.req("POST", f"/databases/{d}/automations", 400, json={"name": "x", "trigger": {"type": "row_added", "or": [{"type": "schedule"}]}, "actions": []})
+    make(trigger={"type": "prop_changed", "prop_id": "st", "to": "done", "or": [{"type": "row_added"}], "where": [{"prop": "st", "op": "is", "value": "done"}, {"prop": "p", "op": "filled"}]},
+         actions=[{"type": "edit_rows", "database_id": proj, "where": [{"prop": "tasks", "op": "this"}], "set": {"n": {"$add": 1}, "log": "{{title}}（{{负责人}}）→ {{状态}}"}}, {"type": "archive"}])
+    t1, t2 = row(owner, d, "写首页", st="todo", p=[a], own=[owner.id]), row(owner, d, "别的", st="todo")
+    owner.tx({"op": "page.props", "id": a, "set": {"tasks": [t1]}})
+    other = row(owner, proj, "没有链接的项目")
+    assert "n" not in rows(owner, proj)[a]["props"]  # 新建时状态不是完成
+    owner.tx({"op": "page.props", "id": t2, "set": {"st": "done"}})
+    assert "archived_at" not in rows(owner, d)[t2]  # 没填项目，条件不满足
+    owner.tx({"op": "page.props", "id": t1, "set": {"st": "done", "due": {"start": "2026-01-01"}}})
+    got = rows(owner, proj)
+    assert got[a]["props"]["n"] == 1 and got[a]["props"]["log"] == "写首页（owner）→ 完成" and "n" not in got[other].get("props", {})
+    assert rows(owner, d)[t1]["archived_at"]
+    # 没写条件的批量修改不执行，除非明说是全部
+    for all_ in (False, True):
+        x = make(trigger={"type": "webhook"}, actions=[{"type": "edit_rows", "database_id": proj, "all": all_, "set": {"n": 9}}])
+        url = f"/api/hooks/{x['id']}/{x['trigger']['secret']}"
+        assert TestClient(app).post(url).json() == {"ok": True}
+        assert {r["props"].get("n") for r in rows(owner, proj).values() if r.get("props")} == ({9} if all_ else {1})
+    # 入站 Webhook：按 JSON 建条目，文字自动认成各种类型
+    x = make(trigger={"type": "webhook", "secret": "自己写的不算"}, actions=[{"type": "create_row", "title": "{{body.issue.title}}", "props": {
+        "st": {"$text": "{{body.state}}"}, "tag": {"$text": "{{body.labels.0}}, 外部"}, "own": {"$text": "{{body.who}}"}, "due": {"$text": "{{body.due}}"}, "p": {"$text": "官网"}}}])
+    secret = x["trigger"]["secret"]
+    assert len(secret) > 20
+    web = TestClient(app)
+    assert web.post(f"/api/hooks/{x['id']}/wrong", json={}).status_code == 404 and web.post(f"/api/hooks/{x['id']}/{secret}", content="{坏").status_code == 400
+    r = web.post(f"/api/hooks/{x['id']}/{secret}", json={"issue": {"title": "登录报错"}, "state": "待办", "labels": ["bug"], "who": "Owner", "due": "2026-05-01"})
+    assert r.json() == {"ok": True}
+    new = next(r for r in rows(owner, d).values() if r["title"] == "登录报错")["props"]
+    names = {o["id"]: o["name"] for o in next(p for p in owner.get(f"/databases/{d}")["props"] if p["id"] == "tag")["config"]["options"]}
+    assert (new["st"], new["own"], new["due"]["start"], new["p"], [names[i] for i in new["tag"]]) == ("todo", [owner.id], "2026-05-01", [a], ["bug", "外部"])
+    again = owner.req("PUT", f"/automations/{x['id']}", json={"name": "改名", "trigger": {"type": "webhook"}, "actions": [], "enabled": False})
+    assert again["trigger"]["secret"] == secret and web.post(f"/api/hooks/{x['id']}/{secret}").status_code == 404
+
+
 def test_scheduled_isolation(owner, monkeypatch):
     """一条定时自动化出错，不影响排在后面的，也不会每一轮都重来。"""
     d = owner.database("定时", [])

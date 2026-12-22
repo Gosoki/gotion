@@ -34,6 +34,8 @@ async function boot() {
   // 直接打开页面链接时由 PageRoute 按页面所属工作区加载，这里只负责默认工作区
   try { await openWorkspace(id) } catch { failed.value = true }
 }
+// 搜索面板提前取好：第一次按 ⌘K 就立刻打字，不能丢字
+onMounted(() => (window.requestIdleCallback ?? setTimeout)(() => void import('./CommandPalette.vue')))
 onMounted(async () => {
   await boot()
   // 空闲时先把编辑器和数据库的代码取回来，第一次打开页面就不用等
