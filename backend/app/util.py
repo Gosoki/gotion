@@ -1,0 +1,138 @@
+"""通用小工具：时间、ID、排序键、文本。"""
+import re
+import secrets
+import time
+import unicodedata
+
+ID_RE = re.compile(r"^[0-9a-f]{32}$")
+POS_RE = re.compile(r"^[0-9A-Za-z]{1,200}$")
+_B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def now() -> int:
+    """毫秒时间戳。全库统一用整数毫秒，前后端无需转换。"""
+    return time.time_ns() // 1_000_000
+
+
+def new_id() -> str:
+    """UUIDv7（32 位 hex）：按时间有序，B 树索引友好；前端用同样的格式本地生成。"""
+    ms = now()
+    rand = secrets.randbits(74)
+    value = (ms << 80) | (0x7 << 76) | ((rand >> 62) << 64) | (0b10 << 62) | (rand & ((1 << 62) - 1))
+    return f"{value:032x}"
+
+
+def valid_id(v) -> bool:
+    return isinstance(v, str) and bool(ID_RE.match(v))
+
+
+def pos_between(a: str | None, b: str | None) -> str:
+    """返回严格位于 a、b 之间的排序键（base62 小数），插入任意位置都只需改一行。"""
+    a = a or ""
+    if b is not None and a >= b:
+        b = None
+    out, i = [], 0
+    while True:
+        lo = _B62.index(a[i]) if i < len(a) else 0
+        hi = _B62.index(b[i]) if b is not None and i < len(b) else 62
+        if lo == hi:
+            out.append(_B62[lo])
+        elif hi - lo > 1:
+            out.append(_B62[(lo + hi) // 2])
+            return "".join(out)
+        else:
+            out.append(_B62[lo])
+            b = None
+        i += 1
+
+
+def pos_sequence(n: int, after: str | None = None) -> list[str]:
+    """批量生成 n 个递增的定长排序键，避免连续追加时键越来越长。"""
+    width = 1
+    while 62**width < (n + 1) * 2:
+        width += 1
+    step = 62**width // (n + 1)
+    prefix = f"{after}V" if after else ""
+    out = []
+    for i in range(1, n + 1):
+        v, s = i * step, ""
+        for _ in range(width):
+            v, r = divmod(v, 62)
+            s = _B62[r] + s
+        out.append(prefix + s + "V")
+    return out
+
+
+def _is_cjk(ch: str) -> bool:
+    o = ord(ch)
+    return (
+        0x3040 <= o <= 0x30FF or 0x3400 <= o <= 0x4DBF or 0x4E00 <= o <= 0x9FFF
+        or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF or 0x20000 <= o <= 0x3FFFF or o == 0x3005
+    )
+
+
+_KATA = {c: c - 0x60 for c in range(0x30A1, 0x30F7)}  # 片假名 → 平假名，搜索时不分假名
+
+
+def normalize(text: str) -> str:
+    return unicodedata.normalize("NFKC", text or "").lower().translate(_KATA)
+
+
+def _runs(text: str):
+    """切成 (是否CJK, 片段) 序列。"""
+    buf, cjk = "", False
+    for ch in normalize(text):
+        if _is_cjk(ch):
+            if buf and not cjk:
+                yield False, buf
+                buf = ""
+            cjk, buf = True, buf + ch
+        elif ch.isalnum() or ch == "_":
+            if buf and cjk:
+                yield True, buf
+                buf = ""
+            cjk, buf = False, buf + ch
+        elif buf:
+            yield cjk, buf
+            buf = ""
+    if buf:
+        yield cjk, buf
+
+
+def search_tokens(text: str) -> str:
+    """索引用分词：中日韩按二元组切，西文按词切，结果以空格相连交给数据库全文索引。"""
+    out: list[str] = []
+    for cjk, run in _runs(text):
+        if cjk:
+            out.extend(run[i:i + 2] for i in range(len(run)))
+        else:
+            out.append(run)
+    return " ".join(out)
+
+
+def query_terms(q: str) -> list[tuple[str, bool]]:
+    """查询用分词，返回 (词, 是否前缀匹配)。"""
+    runs = list(_runs(q))
+    out: list[tuple[str, bool]] = []
+    for cjk, run in runs:
+        if not cjk:
+            out.append((run, True))
+        elif len(run) == 1:
+            out.append((run, True))
+        else:
+            out.extend((run[i:i + 2], False) for i in range(len(run) - 1))
+    return out
+
+
+def snippet(text: str, q: str, width: int = 120) -> str:
+    """截取命中位置附近的原文。"""
+    if not text:
+        return ""
+    low = text.lower()
+    pos = low.find(q.lower().strip())
+    if pos < 0:
+        hits = [low.find(w) for w in q.lower().split() if low.find(w) >= 0]
+        pos = min(hits) if hits else 0
+    start = max(0, pos - width // 3)
+    end = start + width
+    return ("…" if start else "") + text[start:end].replace("\n", " ").strip() + ("…" if end < len(text) else "")

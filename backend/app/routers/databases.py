@@ -1,0 +1,245 @@
+"""数据库：分批取行、表格导入、自动化、公开表单。"""
+from fastapi import APIRouter, File, Form, Request, UploadFile
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, or_, select
+
+from .. import security, serialize, tabular
+from ..db import write_session
+from ..deps import ClientId, CurUser, Db, OptUser
+from ..errors import bad, not_found
+from ..models import Automation, DbProperty, DbView, Page
+from ..ops import Tx
+from ..perms import CONTENT, EDIT, VIEW, Access
+from ..util import new_id, now
+from .pages import database_bundle, live_props
+
+router = APIRouter(prefix="/api")
+PAGE = 2000
+
+
+@router.get("/databases/{did}")
+def database(did: str, db: Db, user: OptUser):
+    a = Access(db, user.id if user else None)
+    a.require_live(did)
+    p = db.get(Page, did)
+    if p.kind != "database":
+        raise bad("not_a_database")
+    b = database_bundle(db, did, a.outsider(did))
+    return {"page": serialize.page(p), **b, **_rows(db, a, did, None, b)}
+
+
+@router.get("/databases/{did}/rows")
+def rows(did: str, db: Db, user: OptUser, after: str | None = None):
+    a = Access(db, user.id if user else None)
+    a.require_live(did)
+    return _rows(db, a, did, after, None)
+
+
+def _rows(db, a: Access, did: str, after: str | None, bundle: dict | None = None) -> dict:
+    where = [Page.db_id == did, Page.trashed_at.is_(None)]
+    if after:
+        pos, _, pid = after.partition("~")
+        where.append(or_(Page.position > pos, and_(Page.position == pos, Page.id > pid)))
+    out = serialize.pages_where(db, *where, order=(Page.position, Page.id), limit=PAGE)
+    cursor = f"{out[-1]['position']}~{out[-1]['id']}" if len(out) == PAGE else None
+    # 绝大多数行直接继承数据库权限；只有关闭了继承的行需要单独判断
+    restricted = [r["id"] for r in out if r.get("inherit") is False]
+    if restricted:
+        a.preload(restricted)
+        hidden = {i for i in restricted if a.role(i) < VIEW}
+        out = [r for r in out if r["id"] not in hidden]
+    res = {"rows": out, "cursor": cursor}
+    if a.outsider(did):
+        b = bundle or database_bundle(db, did, True)
+        live_props(out, b["props"])
+        res["people"] = serialize.people(db, out, b["props"], b["views"])
+    return res
+
+
+# ── 导入 CSV / Excel ─────────────────────────────────────
+@router.post("/databases/{did}/import")
+async def import_rows(did: str, user: CurUser, cid: ClientId, file: UploadFile = File(...), has_header: bool = Form(True)):
+    data = await file.read()
+    from starlette.concurrency import run_in_threadpool
+
+    def work():
+        headers, body = tabular.parse(file.filename or "", data, has_header)
+        with write_session() as db:
+            a = Access(db, user.id)
+            a.require(did, CONTENT)
+            ws = a.node(did).workspace_id
+            t = Tx(db, ws, user.id, cid)
+            res = tabular.import_rows(t, did, headers, body)
+            t.finish()
+            return res
+    return await run_in_threadpool(work)
+
+
+# ── 自动化 ───────────────────────────────────────────────
+class AutomationBody(BaseModel):
+    name: str = Field("", max_length=200)
+    trigger: dict
+    actions: list[dict] = Field(max_length=20)
+    enabled: bool = True
+
+
+def _auto(x: Automation) -> dict:
+    return {"id": x.id, "database_id": x.database_id, "name": x.name, "trigger": x.trigger, "actions": x.actions, "enabled": x.enabled, "last_run_at": x.last_run_at, "last_error": x.last_error, "created_by": x.created_by}
+
+
+def _check(body: AutomationBody):
+    if body.trigger.get("type") not in ("row_added", "prop_changed", "schedule"):
+        raise bad("invalid_value", "trigger")
+    if any(x.get("type") not in ("set_props", "create_row", "notify", "webhook") for x in body.actions):
+        raise bad("invalid_value", "action")
+
+
+@router.get("/databases/{did}/automations")
+def automations(did: str, db: Db, user: CurUser):
+    Access(db, user.id).require(did, EDIT)
+    return [_auto(x) for x in db.scalars(select(Automation).where(Automation.database_id == did).order_by(Automation.created_at))]
+
+
+@router.post("/databases/{did}/automations")
+def automation_create(did: str, body: AutomationBody, user: CurUser):
+    _check(body)
+    with write_session() as db:
+        Access(db, user.id).require(did, EDIT)
+        x = Automation(id=new_id(), database_id=did, name=body.name, trigger=body.trigger, actions=body.actions, enabled=body.enabled, created_by=user.id, created_at=now(),
+                       last_run_at=now() if body.trigger["type"] == "schedule" else None)
+        db.add(x)
+        db.flush()
+        return _auto(x)
+
+
+def _find(db, aid: str, user) -> Automation:
+    x = db.get(Automation, aid)
+    if x is None:
+        raise not_found("automation")
+    Access(db, user.id).require(x.database_id, EDIT)
+    return x
+
+
+@router.put("/automations/{aid}")
+def automation_update(aid: str, body: AutomationBody, user: CurUser):
+    _check(body)
+    with write_session() as db:
+        x = _find(db, aid, user)
+        if body.trigger["type"] == "schedule" and (x.trigger != body.trigger or not x.enabled):
+            x.last_run_at = now()  # 改了时间或重新启用：从下一个时间点算起，不把今天已过的补跑一次
+        # 动作以创建者身份执行，因此改动者必须接管归属，防止借用他人权限
+        x.name, x.trigger, x.actions, x.enabled, x.created_by, x.last_error = body.name, body.trigger, body.actions, body.enabled, user.id, None
+        return _auto(x)
+
+
+@router.delete("/automations/{aid}")
+def automation_delete(aid: str, user: CurUser):
+    with write_session() as db:
+        db.delete(_find(db, aid, user))
+    return {"ok": True}
+
+
+class ButtonBody(BaseModel):
+    page_id: str
+    prop_id: str
+
+
+@router.post("/buttons/run")
+def run_button(body: ButtonBody, user: CurUser, cid: ClientId):
+    """按钮属性：对当前行执行预设动作，以点击者自己的权限运行。"""
+    from ..automations import execute
+    with write_session() as db:
+        a = Access(db, user.id)
+        a.require(body.page_id, CONTENT)
+        t = Tx(db, a.node(body.page_id).workspace_id, user.id, cid)
+        page = t.page(body.page_id, CONTENT)
+        prop = db.get(DbProperty, (page.db_id, body.prop_id)) if page.db_id else None
+        if prop is None or prop.type != "button":
+            raise not_found("button")
+        x = Automation(id=new_id(), database_id=page.db_id, name=prop.name, trigger={}, actions=(prop.config or {}).get("actions", []), created_by=user.id, created_at=now())
+        execute(t, x, page)
+        out = t.finish()
+        if x.last_error:
+            out["error"] = x.last_error
+        return out
+
+
+# ── 表单 ─────────────────────────────────────────────────
+def _blank(v) -> bool:
+    return v is None or v is False or v == "" or v == []  # 数字 0 是有效回答
+
+
+FORM_TYPES = {"title", "text", "number", "select", "multi_select", "status", "date", "checkbox", "url", "email", "phone"}
+
+
+def _form(db, vid: str) -> tuple[DbView, Page]:
+    v = db.get(DbView, vid)
+    if v is None or v.type != "form" or not (v.config or {}).get("public"):
+        raise not_found("form")
+    p = db.get(Page, v.database_id)
+    if p is None or Access(db, None).trashed(p.id):
+        raise not_found("form")
+    return v, p
+
+
+def _questions(db, v: DbView) -> list[tuple[dict, DbProperty]]:
+    schema = {p.id: p for p in db.scalars(select(DbProperty).where(DbProperty.database_id == v.database_id, DbProperty.deleted_at.is_(None)))}
+    qs = (v.config or {}).get("questions") or [{"id": p.id} for p in sorted(schema.values(), key=lambda p: p.position)]
+    return [(x, schema[x["id"]]) for x in qs if x.get("id") in schema and schema[x["id"]].type in FORM_TYPES and not x.get("hidden")]
+
+
+def _visible(qs: list[tuple[dict, DbProperty]], vals: dict) -> list[tuple[dict, DbProperty]]:
+    """按条件显示后真正要回答的题目。规则与前端 questions.ts 保持一致。"""
+    ids, hidden, out = {s.id for _, s in qs}, set(), []
+    for x, s in qs:
+        w = x.get("when") or {}
+        if w.get("id") in ids:
+            v = vals.get(w["id"])
+            hit = any(i in w["any"] for i in (v if isinstance(v, list) else [v])) if w.get("any") else not _blank(v)
+            if not hit or w["id"] in hidden:
+                hidden.add(s.id)
+                continue
+        out.append((x, s))
+    return out
+
+
+@router.get("/forms/{vid}")
+def form_get(vid: str, db: Db):
+    v, p = _form(db, vid)
+    c = v.config or {}
+    return {"id": v.id, "title": c.get("title") or v.name or p.title, "description": c.get("description") or "", "icon": p.icon, "cover": p.cover, "submit_label": c.get("submit_label"), "done_message": c.get("done_message"),
+            "questions": [{"id": s.id, "type": s.type, "name": x.get("label") or s.name, "description": x.get("description") or s.description or "", "required": bool(x.get("required")), "long": bool(x.get("long")), "when": x.get("when"),
+                           "options": (s.config or {}).get("options", [])} for x, s in _questions(db, v)]}
+
+
+class FormSubmit(BaseModel):
+    values: dict
+
+
+@router.post("/forms/{vid}")
+def form_submit(vid: str, body: FormSubmit, request: Request, user: OptUser):
+    with write_session() as db:
+        v, p = _form(db, vid)
+        key = f"form:{security.client_ip(request)}"
+        security.throttle_check(db, key, 60)
+        security.throttle_hit(db, key, 3600_000)
+        title, props = "", {}
+        for x, s in _visible(_questions(db, v), body.values):
+            val = body.values.get(s.id)
+            if x.get("required") and _blank(val):
+                raise bad("field_required", s.id)
+            if _blank(val):
+                continue
+            if s.type == "title":
+                title = str(val)
+                continue
+            if s.type in ("select", "status", "multi_select"):
+                valid = {o["id"] for o in (s.config or {}).get("options", [])}
+                if not set(val if isinstance(val, list) else [val]) <= valid:
+                    raise bad("invalid_value", s.id)
+            props[s.id] = val
+        # 以视图创建者的身份写入；提交者本身不需要任何权限
+        t = Tx(db, p.workspace_id, v.created_by)
+        t.page_create({"id": new_id(), "db_id": p.id, "title": title, "props": props})
+        t.finish()
+    return {"ok": True}

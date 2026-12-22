@@ -1,0 +1,244 @@
+"""权限计算。
+
+规则：从页面向上走，沿途对当前用户生效的授权取最大值；遇到 inherit=False 的页面停止继承。
+走到根页面时，再叠加它所在的团队空间 / 私人区的基础权限。
+"""
+from collections import defaultdict
+
+from sqlalchemy import literal, select
+
+from .errors import ApiError, forbidden, not_found
+from .models import Group, GroupMember, Member, Page, PagePermission, Teamspace, TeamspaceMember
+
+NONE, VIEW, COMMENT, CONTENT, EDIT, FULL = range(6)
+ROLES = {"view": VIEW, "comment": COMMENT, "content": CONTENT, "edit": EDIT, "full": FULL}
+ROLE_NAMES = {v: k for k, v in ROLES.items()}
+MAX_DEPTH = 100  # 页面最多嵌套的层数；下面两个递归查询能走 200 层，留足余量
+
+
+def ancestors_cte(ids):
+    """给定一批页面，递归取出它们以及全部祖先的 id。"""
+    base = select(Page.id, Page.parent_id, literal(0).label("depth")).where(Page.id.in_(ids)).cte("chain", recursive=True)
+    return base.union(select(Page.id, Page.parent_id, base.c.depth + 1).join(base, Page.id == base.c.parent_id).where(base.c.depth < 200))
+
+
+def descendants_cte(ids):
+    base = select(Page.id, literal(0).label("depth")).where(Page.id.in_(ids)).cte("subtree", recursive=True)
+    return base.union_all(select(Page.id, base.c.depth + 1).join(base, Page.parent_id == base.c.id).where(base.c.depth < 200))
+
+
+def chunks(seq, n=500):
+    seq = list(seq)
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
+
+
+class _Node:
+    __slots__ = ("id", "workspace_id", "parent_id", "db_id", "inherit", "teamspace_id", "owner_id", "trashed_at", "kind")
+
+    def __init__(self, row):
+        for k, v in zip(self.__slots__, row):
+            setattr(self, k, v)
+
+
+class Access:
+    """一个用户（或匿名访客）的权限视角，请求内缓存。"""
+
+    def __init__(self, db, user_id: str | None):
+        self.db, self.user_id = db, user_id
+        self._nodes: dict[str, _Node | None] = {}
+        self._perms: dict[str, list[tuple[str, int]]] = {}
+        self._roles: dict[str, int] = {}
+        self._member: dict[str, str | None] = {}
+        self._ts: dict[str, tuple | None] = {}
+        self._ts_roles: dict[str, str] | None = None
+        self._groups: set[str] | None = None
+
+    # ── 基础数据 ──
+    def member_role(self, ws_id: str) -> str | None:
+        if self.user_id is None:
+            return None
+        if ws_id not in self._member:
+            m = self.db.get(Member, (ws_id, self.user_id))
+            self._member[ws_id] = m.role if m else None
+        return self._member[ws_id]
+
+    def groups(self) -> set[str]:
+        if self._groups is None:
+            self._groups = set(self.db.scalars(select(GroupMember.group_id).join(Group, Group.id == GroupMember.group_id)
+                                               .where(GroupMember.user_id == self.user_id))) if self.user_id else set()
+        return self._groups
+
+    def teamspace_role(self, ts_id: str) -> int:
+        if ts_id not in self._ts:
+            t = self.db.get(Teamspace, ts_id)
+            self._ts[ts_id] = (t.workspace_id, t.access, t.default_role) if t else None
+        info = self._ts[ts_id]
+        if info is None or self.user_id is None:
+            return NONE
+        ws_id, access, default_role = info
+        role = self.member_role(ws_id)
+        if role is None:
+            return NONE
+        if self._ts_roles is None:
+            self._ts_roles = dict(self.db.execute(select(TeamspaceMember.teamspace_id, TeamspaceMember.role).where(TeamspaceMember.user_id == self.user_id)).all())
+        mine = self._ts_roles.get(ts_id)
+        if mine == "owner":
+            return FULL
+        if role in ("owner", "admin") and access != "private":
+            return FULL
+        if mine or (access == "open" and role != "guest"):
+            return ROLES[default_role]
+        return NONE
+
+    # ── 页面 ──
+    def preload(self, ids) -> None:
+        """一次性把这批页面及其祖先链、授权记录全部读入缓存。"""
+        missing = [i for i in set(ids) if i and i not in self._nodes]
+        cols = [getattr(Page, s) for s in _Node.__slots__]
+        for part in chunks(missing):
+            chain = ancestors_cte(part)
+            for row in self.db.execute(select(*cols).where(Page.id.in_(select(chain.c.id)))):
+                self._nodes[row[0]] = _Node(row)
+                self._perms.setdefault(row[0], [])
+            found = [i for i in part if i in self._nodes]
+            chain2 = ancestors_cte(found)
+            fresh = defaultdict(list)
+            for pid, principal, role in self.db.execute(select(PagePermission.page_id, PagePermission.principal, PagePermission.role)
+                                                        .where(PagePermission.page_id.in_(select(chain2.c.id)))):
+                fresh[pid].append((principal, ROLES.get(role, NONE)))
+            self._perms.update(fresh)
+            for i in part:
+                self._nodes.setdefault(i, None)
+
+    def preload_tree(self, ws_id: str) -> list[str]:
+        """一次读入整个工作区的页面树（不含数据库行），返回未进回收站的页面 id。"""
+        cols = [getattr(Page, s) for s in _Node.__slots__]
+        ids = []
+        for row in self.db.execute(select(*cols).where(Page.workspace_id == ws_id, Page.db_id.is_(None))):
+            self._nodes[row[0]] = n = _Node(row)
+            self._perms[row[0]] = []
+            if not n.trashed_at:
+                ids.append(row[0])
+        for pid, principal, role in self.db.execute(select(PagePermission.page_id, PagePermission.principal, PagePermission.role)
+                                                    .join(Page, Page.id == PagePermission.page_id).where(Page.workspace_id == ws_id, Page.db_id.is_(None))):
+            self._perms[pid].append((principal, ROLES.get(role, NONE)))
+        # 数据库行下面的子页：父行不在上面那批里，一次补齐，避免逐个查
+        self.preload([n.parent_id for n in list(self._nodes.values()) if n and n.parent_id and n.parent_id not in self._nodes])
+        return ids
+
+    def node(self, pid: str) -> _Node | None:
+        if pid not in self._nodes:
+            self.preload([pid])
+        return self._nodes.get(pid)
+
+    def _explicit(self, node: _Node) -> int:
+        best = NONE
+        for principal, role in self._perms.get(node.id, ()):
+            if role <= best:
+                continue
+            if principal == "public":
+                ok = True
+            elif self.user_id is None:
+                ok = False
+            elif principal == "workspace":
+                ok = self.member_role(node.workspace_id) not in (None, "guest")
+            elif principal.startswith("user:"):
+                ok = principal[5:] == self.user_id
+            else:
+                ok = principal[6:] in self.groups()
+            if ok:
+                best = role
+        return best
+
+    def role(self, pid: str) -> int:
+        # 先向上收集到根（或已算过的祖先），再自上而下结算。不用递归：嵌得再深也不会爆栈
+        chain, seen, r = [], set(), NONE
+        while pid and pid not in seen:
+            if pid in self._roles:
+                r = self._roles[pid]
+                break
+            seen.add(pid)
+            node = self.node(pid)
+            if node is None:
+                break
+            chain.append(node)
+            pid = node.parent_id
+        for node in reversed(chain):
+            up, r = r, self._explicit(node)
+            if node.inherit:
+                r = max(r, up if node.parent_id else self.teamspace_role(node.teamspace_id) if node.teamspace_id else NONE)
+            if not node.parent_id and node.owner_id and node.owner_id == self.user_id and self.member_role(node.workspace_id):
+                r = FULL
+            self._roles[node.id] = r
+        return r
+
+    def root(self, pid: str) -> _Node | None:
+        """所在的根页面：决定这一页属于哪个团队空间或谁的私人区。"""
+        seen, last = set(), None
+        while pid and pid not in seen:
+            seen.add(pid)
+            n = self.node(pid)
+            if n is None:
+                break
+            last, pid = n, n.parent_id
+        return last
+
+    def depth(self, pid: str | None) -> int:
+        n, seen = 0, set()
+        while pid and pid not in seen:
+            seen.add(pid)
+            n += 1
+            node = self.node(pid)
+            pid = node.parent_id if node else None
+        return n
+
+    def trashed(self, pid: str) -> bool:
+        """自己或任一祖先在回收站里。"""
+        seen = set()
+        while pid and pid not in seen:
+            seen.add(pid)
+            n = self.node(pid)
+            if n is None or n.trashed_at:
+                return True
+            pid = n.parent_id
+        return False
+
+    def require(self, pid: str, need: int) -> int:
+        node = self.node(pid)
+        if node is None:
+            raise not_found()
+        r = self.role(pid)
+        if r == NONE:
+            raise not_found()  # 无权限与不存在同样回应，不泄露页面是否存在
+        if r < need:
+            raise forbidden(f"need {ROLE_NAMES[need]}")
+        return r
+
+    def require_live(self, pid: str, need: int = VIEW) -> int:
+        """同 require；另外，移进回收站的页面只有能恢复它的人还看得到（公开链接、只读者随即失效）。"""
+        r = self.require(pid, need)
+        if r < CONTENT and self.trashed(pid):
+            raise not_found()
+        return r
+
+    def outsider(self, pid: str) -> bool:
+        """不是所在工作区的成员：匿名访客，或从公开链接进来的其他用户。"""
+        n = self.node(pid)
+        return n is None or self.member_role(n.workspace_id) is None
+
+    def require_member(self, ws_id: str, *roles: str) -> str:
+        r = self.member_role(ws_id)
+        if r is None:
+            raise ApiError(404, "not_found", "workspace")
+        if roles and r not in roles:
+            raise forbidden("workspace role")
+        return r
+
+    def invalidate(self, ids=None) -> None:
+        if ids is None:
+            self._nodes.clear(); self._perms.clear(); self._roles.clear()
+        else:
+            for i in ids:
+                self._nodes.pop(i, None); self._perms.pop(i, None)
+            self._roles.clear()

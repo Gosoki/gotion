@@ -1,0 +1,186 @@
+"""正文变更后的派生处理：全文索引、反向链接、提及通知、提醒、历史版本、增量压缩。"""
+from datetime import timedelta
+
+from sqlalchemy import delete, func, select
+
+from . import events, fts, serialize, settings, ydoc
+from .models import DbProperty, Doc, DocUpdate, Page, PageLink, PageText, PageVersion, Reminder
+from .notify import activity, notify
+from .perms import VIEW, chunks
+from .render import Refs, extract_refs, parse_when, to_text
+from .util import new_id, now
+from .values import LINK, link_ids
+
+MIN = 60_000
+OFFSETS = {"at": 0, "5m": 5 * MIN, "15m": 15 * MIN, "30m": 30 * MIN, "1h": 60 * MIN, "1d": 1440 * MIN, "2d": 2880 * MIN, "1w": 10080 * MIN}
+
+
+def props_text(props: dict, schema: dict[str, DbProperty]) -> str:
+    """行属性里可搜索的文字。"""
+    out = []
+    for pid, v in props.items():
+        p = schema.get(pid)
+        if p is None or v in (None, "", []):
+            continue
+        if p.type in ("text", "url", "email", "phone"):
+            out.append(LINK.sub(" ", str(v)))  # 链接的标题不进索引：能搜到这一行的人不一定能看对方
+        elif p.type in ("select", "status", "multi_select"):
+            names = {o["id"]: o.get("name", "") for o in (p.config or {}).get("options", [])}
+            out += [names.get(i, "") for i in (v if isinstance(v, list) else [v])]
+        elif p.type == "files":
+            out += [f.get("name", "") for f in v if isinstance(f, dict)]
+    return "\n".join(filter(None, out))
+
+
+def reindex(db, page: Page, body: str | None = None, schema=None) -> None:
+    if body is None:
+        row = db.get(PageText, page.id)
+        body = row.text if row else ""
+    if page.db_id and page.props and schema is None:
+        schema = {p.id: p for p in db.scalars(select(DbProperty).where(DbProperty.database_id == page.db_id, DbProperty.deleted_at.is_(None)))}
+    fts.index(db, page.id, page.title or "", "\n".join(filter(None, (props_text(page.props, schema) if page.db_id and page.props else "", body))))
+
+
+def sync_links(db, pages: list[Page], schema: dict[str, DbProperty]) -> None:
+    """把同一个库里这些行的属性链接记进反向链接。"""
+    want = {(p.id, t) for p in pages if not p.is_template for t in link_ids(p.props or {}, schema) if t != p.id}
+    have: set[tuple[str, str]] = set()
+    for part in chunks([p.id for p in pages]):
+        have |= {tuple(r) for r in db.execute(select(PageLink.source_id, PageLink.target_id).where(PageLink.source_id.in_(part), PageLink.kind == "prop"))}
+    for s, t in have - want:
+        db.execute(delete(PageLink).where(PageLink.source_id == s, PageLink.target_id == t, PageLink.kind == "prop"))
+    db.add_all(PageLink(source_id=s, target_id=t, kind="prop") for s, t in want - have)
+    db.flush()
+    if pages:
+        emit_links(db, pages[0].workspace_id, {t for _, t in want ^ have})
+
+
+def emit_links(db, workspace_id: str, targets: set[str]) -> None:
+    """这些页面「被谁链接」有变化。只通知 id，内容由客户端按自己的权限去取。"""
+    ids = sorted(targets)
+    for part in chunks(ids[:5000]):
+        events.emit(db, f"ws:{workspace_id}", {"type": "links", "targets": part})
+
+
+def backlink_map(db, access, did: str) -> dict[str, list[str]]:
+    """整张表每一行被谁链接：{行: [来源页面]}，只含看得到的来源。"""
+    pairs = db.execute(select(PageLink.target_id, PageLink.source_id).join(Page, Page.id == PageLink.target_id).where(Page.db_id == did, Page.trashed_at.is_(None), PageLink.kind != "user").distinct().limit(50_000)).all()
+    access.preload(list({s for _, s in pairs}))
+    out: dict[str, list[str]] = {}
+    for target, source in pairs:
+        if access.role(source) >= VIEW and not access.trashed(source):
+            out.setdefault(target, []).append(source)
+    return out
+
+
+def reminder_time(start: str, remind: str, tz_offset_min: int = 0) -> int | None:
+    """tz_offset_min：用户时区相对 UTC 的分钟数，只用于「全天」日期（按当地 9 点提醒）。"""
+    parsed = parse_when(start)
+    if parsed is None or remind not in OFFSETS:
+        return None
+    d, has_time = parsed
+    if not has_time:
+        d = d + timedelta(hours=9) - timedelta(minutes=tz_offset_min)
+    return int(d.timestamp() * 1000) - OFFSETS[remind]
+
+
+def sync_reminders(db, page_id: str, prefix: str, wanted: dict[str, int]) -> None:
+    """wanted: {来源键|用户: 触发时间}。时间没变的保留（含已发送状态），过期的旧提醒不补发。"""
+    existing = {r.id: r for r in db.scalars(select(Reminder).where(Reminder.page_id == page_id, Reminder.source.like(f"{prefix}%")))}
+    keep = set()
+    for key, at in wanted.items():
+        source, user_id = key.rsplit("|", 1)
+        rid = f"{page_id}:{source}:{user_id}"[:100]
+        keep.add(rid)
+        r = existing.get(rid)
+        if r is None:
+            db.add(Reminder(id=rid, page_id=page_id, user_id=user_id, source=source[:80], remind_at=at, sent_at=now() if at < now() - 5 * MIN else None))
+        elif r.remind_at != at:
+            r.remind_at, r.sent_at = at, (now() if at < now() - 5 * MIN else None)
+    for rid, r in existing.items():
+        if rid not in keep:
+            db.delete(r)
+
+
+def derive(db, doc_id: str, actor: str | None, *, force_version: bool = False, quiet: bool = False) -> None:
+    doc = db.get(Doc, doc_id)
+    if doc is None:
+        return
+    page = db.get(Page, doc.page_id)
+    if page is None:
+        return
+    seq = db.scalar(select(func.max(DocUpdate.id)).where(DocUpdate.doc_id == doc_id)) or 0
+    state = ydoc.load_state(db, page.id)
+    js = ydoc.original(ydoc.to_json(state))
+    refs, body = extract_refs(js), to_text(js)
+    for sid in db.scalars(select(Doc.id).where(Doc.page_id == page.id, Doc.id != page.id)):
+        sub = ydoc.original(ydoc.to_json(ydoc.load_state(db, sid)))
+        extra: Refs = extract_refs(sub)
+        refs.pages |= extra.pages
+        refs.users |= extra.users
+        refs.reminders += extra.reminders
+        body += "\n" + to_text(sub)
+    body = body.replace("\x00", "")
+
+    row = db.get(PageText, page.id)
+    if row is None:
+        db.add(PageText(page_id=page.id, text=body))
+    else:
+        row.text = body
+
+    old = set(db.execute(select(PageLink.target_id, PageLink.kind).where(PageLink.source_id == page.id, PageLink.kind != "prop")).all())
+    new = {(t, "page") for t in refs.pages if t != page.id} | {(u, "user") for u in refs.users}
+    for t, k in {tuple(o) for o in old} - new:
+        db.execute(delete(PageLink).where(PageLink.source_id == page.id, PageLink.target_id == t, PageLink.kind == k))
+    added = new - {tuple(o) for o in old}
+    for t, k in added:
+        db.add(PageLink(source_id=page.id, target_id=t, kind=k))
+    emit_links(db, page.workspace_id, {t for t, k in new ^ {tuple(o) for o in old} if k == "page"})
+
+    if actor:
+        from .models import User
+        u = db.get(User, actor)
+        tz = int((u.settings or {}).get("tz_offset", 0)) if u else 0
+        targets = refs.users or {actor}
+        wanted = {}
+        for key, start, remind in refs.reminders:
+            at = reminder_time(start, remind, tz)
+            if at:
+                wanted.update({f"{key}|{t}": at for t in targets})
+        sync_reminders(db, page.id, "m:", wanted)
+        if not quiet:
+            for t, k in added:
+                if k == "user":
+                    notify(db, user_id=t, workspace_id=page.workspace_id, type="mention", page_id=page.id, actor_id=actor, data={"title": page.title})
+            activity(db, page.workspace_id, page.id, actor, "content")
+            page.updated_at, page.updated_by = now(), actor
+
+    reindex(db, page, body)
+    _snapshot(db, page, state, actor, force_version)
+    doc.derived_seq = max(doc.derived_seq or 0, seq)
+    doc.updated_at = now()
+    db.flush()
+    ydoc.compact(db, doc_id)
+    if actor and not quiet:
+        emit_page(db, page)
+
+
+def _snapshot(db, page: Page, state: bytes | None, actor: str | None, force: bool) -> None:
+    """每个时间窗口保留一个版本；窗口内持续更新，窗口过后另起新版本。"""
+    if not state or not actor:
+        return
+    last = db.scalars(select(PageVersion).where(PageVersion.page_id == page.id).order_by(PageVersion.created_at.desc()).limit(1)).first()
+    window = settings.get(db, "history_interval_min") * MIN
+    if last is not None and not force and now() - last.created_at < window and last.created_by == actor:
+        last.state, last.title, last.icon, last.props = state, page.title, page.icon, dict(page.props or {})
+    elif last is None or last.state != state:
+        db.add(PageVersion(id=new_id(), page_id=page.id, title=page.title, icon=page.icon, props=dict(page.props or {}), state=state, created_by=actor, created_at=now()))
+
+
+def emit_page(db, page: Page, origin: str | None = None) -> None:
+    rec = serialize.page(page)
+    if page.db_id:
+        events.emit(db, f"db:{page.db_id}", {"type": "records", "pages": [rec], "origin": origin})
+    else:
+        events.emit(db, f"ws:{page.workspace_id}", {"type": "records", "pages": [rec], "origin": origin})
+    events.emit(db, f"page:{page.id}", {"type": "records", "pages": [rec], "origin": origin})

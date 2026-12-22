@@ -1,145 +1,178 @@
-# -*- coding: utf-8 -*-
-"""GameCharTable 后端入口"""
-
+"""Gotion 后端入口。开发：python main.py；生产：同一进程同时提供 API、WebSocket 与前端静态文件。"""
+import asyncio
+import base64
+import hashlib
+import logging
+import re
+import sys
 from contextlib import asynccontextmanager
+from html import escape
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
 
-from src.API import router as api_router
-from src.db_manage.database import DatabaseManager
-from src.db_manage.models.gotion_table import GotionTable
-from src.db_manage.models.gotion_column import GotionColumn
-from src.db_manage.models.gotion_row import GotionRow
+from app import config, events, jobs, migrate, security, settings
+from app.db import read_session, write_session
+from app.errors import ApiError
+from app.models import Page, PageText, Publish, User
+from app.perms import VIEW, Access
+from app.realtime import hub
+from app.routers import admin, auth, comments, databases, exchange, files, inbox, pages, public_api, search, workspaces
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    GotionTable.ensure_table_exists()
-    GotionColumn.ensure_table_exists()
-    GotionRow.ensure_table_exists()
-    print('[GameCharTable] 数据库就绪')
+async def lifespan(_: FastAPI):
+    await run_in_threadpool(migrate.upgrade)
+    await hub.start()
+    await run_in_threadpool(events.start_listener)
+    task = asyncio.create_task(jobs.loop())
     yield
+    task.cancel()
+    await hub.stop()
 
 
-app = FastAPI(title='GameCharTable', version='1.0.0', lifespan=lifespan)
-
-# 本应用不使用 cookie 凭证；'*' 与 allow_credentials=True 组合无效，浏览器会拒绝
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=['*'],
-    allow_credentials=False,
-    allow_methods=['*'],
-    allow_headers=['*'],
-)
-
-# 注册 API 路由
-app.include_router(api_router, prefix='/api')
+app = FastAPI(title="Gotion API", version="2.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+app.add_middleware(GZipMiddleware, minimum_size=1500, compresslevel=5)
 
 
-@app.get('/api/health')
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path
+    # CSRF：跨站表单/脚本无法带自定义头；公开 API 用 Bearer 令牌，不依赖 cookie
+    if request.method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/") and not path.startswith("/api/v1/") and request.headers.get("x-gotion") != "1":
+        return JSONResponse({"code": "csrf"}, 403)
+    if request.headers.get("content-type", "").startswith("multipart/"):
+        # 框架会先把整个请求体收完才轮到接口验身份，所以上传在这里就要挡：没登录的、超过上限的都不收
+        def limit() -> int | None:
+            with read_session() as db:
+                return settings.get(db, "max_upload_mb") if security.user_from_token(db, request.cookies.get(security.COOKIE)) else None
+        mb = await run_in_threadpool(limit)
+        if mb is None:
+            return JSONResponse({"code": "unauthorized"}, 401)
+        size = request.headers.get("content-length", "")
+        if not size.isdigit() or int(size) > (mb + 1) * 1048576:
+            return JSONResponse({"code": "file_too_large", "max_mb": mb}, 413)
+    res = await call_next(request)
+    res.headers.setdefault("X-Content-Type-Options", "nosniff")
+    res.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if path.startswith("/api/") and "cache-control" not in res.headers:
+        res.headers["Cache-Control"] = "no-store"
+    return res
+
+
+@app.exception_handler(ApiError)
+async def on_api_error(_: Request, e: ApiError):
+    return JSONResponse({"code": e.code, "detail": e.detail, **e.extra}, e.status)
+
+
+@app.exception_handler(RequestValidationError)
+async def on_validation(_: Request, e: RequestValidationError):
+    first = e.errors()[0] if e.errors() else {}
+    return JSONResponse({"code": "invalid_value", "detail": f"{'.'.join(map(str, first.get('loc', ())))}: {first.get('msg', '')}"}, 422)
+
+
+for r in (auth, workspaces, pages, databases, comments, search, files, inbox, exchange, admin, public_api):
+    app.include_router(r.router)
+
+
+@app.get("/api/health")
 def health():
-    return {'status': 'ok'}
-
-# ── 示例数据初始化 ────────────────────────────────────────────
-
-@app.get('/api/init-demo')
-def init_demo():
-    """初始化演示数据：游戏列表（父表）+ 两个角色子表"""
-    import json
-
-    # 若已存在则跳过
-    existing = GotionTable.find_all()
-    if existing:
-        return {'ok': False, 'msg': '已存在数据，跳过初始化'}
-
-    with DatabaseManager().transaction():
-        return _create_demo_data(json)
+    with read_session() as db:
+        db.connection()
+    return {"status": "ok"}
 
 
-def _create_demo_data(json):
-    # ── 创建「原神」角色表（子表）─────────────
-    t_genshin = GotionTable(name='原神 角色表', icon='🌟', parent_id=None, sort_order=0)
-    t_genshin.save()
-    GotionColumn(table_id=t_genshin.id, name='日语名', key='ja_name',
-                 type='text', sort_order=0, width=200).save()
-    GotionColumn(table_id=t_genshin.id, name='中文名', key='zh_name',
-                 type='text', sort_order=1, width=200).save()
-    GotionColumn(table_id=t_genshin.id, name='标签', key='tags',
-                 type='tags', sort_order=2, width=180,
-                 config=json.dumps({'options': [
-                     {'label': '主角', 'color': '#409eff'},
-                     {'label': '五星', 'color': '#e6a23c'},
-                     {'label': '四星', 'color': '#909399'},
-                 ]}, ensure_ascii=False)).save()
-    for row_data in [
-        {'ja_name': 'トラベラー', 'zh_name': '旅行者', 'tags': ['主角', '五星']},
-        {'ja_name': 'パイモン',   'zh_name': '派蒙',   'tags': []},
-        {'ja_name': 'ディルック', 'zh_name': '迪卢克', 'tags': ['五星']},
-        {'ja_name': '胡桃',       'zh_name': '胡桃',   'tags': ['五星']},
-    ]:
-        GotionRow(table_id=t_genshin.id, data=json.dumps(row_data, ensure_ascii=False),
-                  sort_order=GotionRow.get_next_sort_order(t_genshin.id)).save()
+@app.websocket("/api/ws")
+async def ws(socket: WebSocket, workspace: str, client: str = ""):
+    # 浏览器的 WebSocket 不受同源策略限制，必须自己校验来源
+    origin, host = socket.headers.get("origin"), socket.headers.get("host")
+    if origin and origin.split("://", 1)[-1] != host:
+        await socket.close(4403)
+        return
 
-    # ── 创建「崩坏：星穹铁道」角色表（子表）─────────────
-    t_sr = GotionTable(name='崩坏：星穹铁道 角色表', icon='🚄', parent_id=None, sort_order=1)
-    t_sr.save()
-    GotionColumn(table_id=t_sr.id, name='日语名', key='ja_name',
-                 type='text', sort_order=0, width=200).save()
-    GotionColumn(table_id=t_sr.id, name='中文名', key='zh_name',
-                 type='text', sort_order=1, width=200).save()
-    GotionColumn(table_id=t_sr.id, name='稀有度', key='rarity',
-                 type='select', sort_order=2, width=120,
-                 config=json.dumps({'options': [
-                     {'label': '五星', 'color': '#e6a23c'},
-                     {'label': '四星', 'color': '#909399'},
-                 ]}, ensure_ascii=False)).save()
-    for row_data in [
-        {'ja_name': '三月なのか', 'zh_name': '三月七',   'rarity': '四星'},
-        {'ja_name': 'ダン・ヘン', 'zh_name': '丹恒',     'rarity': '四星'},
-        {'ja_name': 'ブローニャ', 'zh_name': '布洛妮娅', 'rarity': '五星'},
-    ]:
-        GotionRow(table_id=t_sr.id, data=json.dumps(row_data, ensure_ascii=False),
-                  sort_order=GotionRow.get_next_sort_order(t_sr.id)).save()
-
-    # ── 创建「游戏列表」主表（父表，包含上面两张子表）─────────────
-    t_main = GotionTable(name='游戏列表', icon='🎮', parent_id=None, sort_order=0)
-    t_main.save()
-
-    # 将原神和崩坏表设为游戏列表的子表
-    t_genshin._data['parent_id'] = t_main.id
-    t_genshin._data['sort_order'] = 0
-    t_genshin.save()
-
-    t_sr._data['parent_id'] = t_main.id
-    t_sr._data['sort_order'] = 1
-    t_sr.save()
-
-    # 为主表添加列
-    GotionColumn(table_id=t_main.id, name='游戏名称', key='game_name',
-                 type='text', sort_order=0, width=220).save()
-    GotionColumn(table_id=t_main.id, name='平台', key='platform',
-                 type='select', sort_order=1, width=140,
-                 config=json.dumps({'options': [
-                     {'label': 'PC',      'color': '#409eff'},
-                     {'label': '手游',    'color': '#67c23a'},
-                     {'label': 'PS5',     'color': '#0070cc'},
-                 ]}, ensure_ascii=False)).save()
-    GotionColumn(table_id=t_main.id, name='角色表', key='char_table',
-                 type='table_ref', sort_order=2, width=180).save()
-
-    # 为主表添加行（table_ref 指向子表）
-    for row_data in [
-        {'game_name': '原神',           'platform': '手游', 'char_table': t_genshin.id},
-        {'game_name': '崩坏：星穹铁道', 'platform': '手游', 'char_table': t_sr.id},
-    ]:
-        GotionRow(table_id=t_main.id, data=json.dumps(row_data, ensure_ascii=False),
-                  sort_order=GotionRow.get_next_sort_order(t_main.id)).save()
-
-    return {'ok': True, 'msg': '示例数据初始化完成',
-            'tables': [t_main.id, t_genshin.id, t_sr.id]}
+    def check():
+        with read_session() as db:
+            hit = security.user_from_token(db, socket.cookies.get(security.COOKIE))
+            return (hit[0].id, hit[1].id) if hit and Access(db, hit[0].id).member_role(workspace) else None
+    who = await run_in_threadpool(check)
+    await socket.accept()
+    if who is None:
+        await socket.close(4401)
+        return
+    await hub.handle(socket, *who, workspace, client[:64])
 
 
-if __name__ == '__main__':
-    from src.server import run
-    run(app)
+@app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+def api_404(path: str):
+    raise ApiError(404, "not_found", path)
+
+
+# ── 前端静态文件（生产模式）──────────────────────────────
+# 脚本只允许本站：即使将来某处漏过了富文本过滤，注入的脚本也跑不起来。图片/媒体/内嵌网页来自用户内容，放开。
+# index.html 里防止深色模式闪白的那段内联脚本，用内容哈希单独放行。
+CSP = ("default-src 'self'; script-src 'self'{inline}; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src * blob:; frame-src *; font-src 'self' data:; "
+       "connect-src 'self' ws: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'")
+
+
+def _index(meta: str = "", title: str = "") -> HTMLResponse:
+    f = config.WEB_DIST / "index.html"
+    if not f.exists():
+        return HTMLResponse("<p>前端尚未构建：在 webside 目录执行 npm run build，或使用开发服务器。</p>", 503)
+    html = f.read_text("utf-8")
+    inline = "".join(f" 'sha256-{base64.b64encode(hashlib.sha256(m.encode()).digest()).decode()}'" for m in re.findall(r"<script>(.*?)</script>", html, re.S))
+    if title:
+        html = html.replace("<title>Gotion</title>", f"<title>{escape(title)}</title>")
+    return HTMLResponse(html.replace("</head>", meta + "</head>", 1), headers={"Cache-Control": "no-cache", "X-Frame-Options": "SAMEORIGIN", "Content-Security-Policy": CSP.format(inline=inline)})
+
+
+@app.get("/s/{slug}", include_in_schema=False)
+def published(slug: str):
+    """公开页面：把标题和摘要写进 HTML，搜索引擎与聊天软件的链接卡片才能识别。"""
+    with read_session() as db:
+        from sqlalchemy import select
+        pub = db.scalars(select(Publish).where(Publish.slug == slug.lower())).first()
+        a = Access(db, None)
+        if pub is None or a.role(pub.page_id) < VIEW or a.trashed(pub.page_id):
+            return _index('<meta name="robots" content="noindex">')
+        p, tx = db.get(Page, pub.page_id), db.get(PageText, pub.page_id)
+        desc = escape((tx.text if tx else "")[:180].replace("\n", " "), quote=True)
+        title = p.title or "Untitled"
+        meta = f'<meta name="description" content="{desc}"><meta property="og:title" content="{escape(title, quote=True)}"><meta property="og:description" content="{desc}"><meta property="og:type" content="article">'
+        if not pub.indexable:
+            meta += '<meta name="robots" content="noindex">'
+        return _index(meta, title)
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def spa(path: str):
+    if path:
+        f = (config.WEB_DIST / path).resolve()
+        if f.is_relative_to(config.WEB_DIST.resolve()) and f.is_file():
+            immutable = path.startswith("assets/")
+            return FileResponse(f, headers={"Cache-Control": "public, max-age=31536000, immutable" if immutable else "no-cache"})
+        if path.startswith("assets/"):
+            return JSONResponse({"code": "not_found"}, 404)
+    return _index()
+
+
+def reset_link(email: str) -> str:
+    """所有管理员都进不去时的退路：python main.py reset 邮箱"""
+    with write_session() as db:
+        u = db.scalars(select(User).where(User.email == email.strip().lower())).first()
+        return f"/reset/{security.new_reset(db, u.id)}" if u else ""
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["reset"]:
+        path = reset_link(" ".join(sys.argv[2:]))
+        print(f"在浏览器打开「你的网址」加上这段路径，24 小时内有效：\n{path}" if path else "没有这个邮箱的账号")
+        sys.exit(not path)
+    import uvicorn
+    uvicorn.run(app, host=config.HOST, port=config.PORT, proxy_headers=True, ws_max_size=32 * 1024 * 1024)

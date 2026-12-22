@@ -1,0 +1,435 @@
+"""导入与导出：Markdown / HTML / CSV / Notion 导出包 ↔ 页面。"""
+import csv
+import io
+import re
+import tempfile
+import zipfile
+from pathlib import PurePosixPath
+from urllib.parse import unquote
+
+from fastapi import APIRouter, File, Form, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+from sqlalchemy import select
+from starlette.background import BackgroundTask
+
+from .. import derive, files, markdown_in, render, settings, tabular, ydoc
+from ..db import read_session, write_session
+from ..deps import ClientId, CurUser, Db
+from ..derive import backlink_map
+from ..errors import bad
+from ..models import DbProperty, Doc, Member, Page, User
+from ..models import File as FileRow
+from ..ops import Tx
+from ..perms import EDIT, VIEW, Access, chunks, descendants_cte
+from ..util import new_id
+from ..values import LINK, to_plain
+
+router = APIRouter(prefix="/api")
+UNZIP_RATIO = 5  # 一次导入解压后的总量上限 = 单文件上传上限的几倍
+
+
+class Exporter:
+    def __init__(self, db, user_id: str, root: Page, fmt: str, subpages: bool):
+        self.db, self.fmt, self.a = db, fmt, Access(db, user_id)
+        self.users = dict(db.execute(select(User.id, User.name).join(Member, Member.user_id == User.id).where(Member.workspace_id == root.workspace_id)).all())
+        sub = descendants_cte([root.id])
+        pages = [root] if not subpages else list(db.scalars(select(Page).where(Page.id.in_(select(sub.c.id)), Page.is_template.is_(False)).order_by(Page.position)))
+        self.a.preload([p.id for p in pages])
+        self.pages = {p.id: p for p in pages if p.id == root.id or (self.a.role(p.id) >= VIEW and not self.a.trashed(p.id))}
+        self.root = root
+        self.paths: dict[str, str] = {}
+        self.assets: dict[str, str] = {}
+        self._used: set[str] = set()
+        self._next: dict[str, int] = {}
+        self._schemas: dict[str, list[DbProperty]] = {}
+        self.linked: dict[str, dict[str, list[str]]] = {}
+        self._kids: dict[str | None, list[Page]] = {}
+        for p in self.pages.values():
+            self._kids.setdefault(p.parent_id, []).append(p)
+        self.titles = {p.id: p.title for p in self.pages.values()}
+        self._place(root, "")
+
+    def _unique(self, path: str, ext: str) -> str:
+        key = (path + ext).lower()
+        out, i = path + ext, self._next.get(key, 2)
+        while out.lower() in self._used:
+            out, i = f"{path} ({i}){ext}", i + 1
+        self._used.add(out.lower())
+        self._next[key] = i
+        return out
+
+    def _place(self, p: Page, folder: str) -> None:
+        base = folder + render.slug_name(p.title, "Untitled")
+        ext = ".csv" if p.kind == "database" else (".html" if self.fmt == "html" else ".md")
+        self.paths[p.id] = self._unique(base, ext)
+        stem = self.paths[p.id][: -len(ext)]
+        for c in self._kids.get(p.id, ()):
+            if c.id != p.id:
+                self._place(c, stem + "/")
+
+    def _rel(self, src: str, dst: str) -> str:
+        up = len(PurePosixPath(src).parts) - 1
+        return "../" * up + render.q(dst)
+
+    def ctx(self, page_id: str) -> render.Ctx:
+        here = self.paths[page_id]
+
+        def file_href(src: str) -> str:
+            m = re.match(r"^/api/files/([0-9a-f]{32})/", src)
+            if not m:
+                return src
+            fid = m.group(1)
+            if fid not in self.assets:
+                f = self.db.get(FileRow, fid)
+                if f is None or not files.blob_path(f.sha256).exists() or f.workspace_id != self.root.workspace_id:
+                    return src
+                name, dot, ext = f.name.rpartition(".")
+                self.assets[fid] = self._unique("assets/" + render.slug_name(name if dot else f.name, fid[-6:]), f".{ext}" if dot else "")
+            return self._rel(here, self.assets[fid])
+
+        def synced(doc_id):
+            d = self.db.get(Doc, doc_id)
+            return ydoc.original(ydoc.to_json(ydoc.load_state(self.db, doc_id))) if d and self.a.role(d.page_id) >= VIEW else None
+
+        return render.Ctx(self.titles, self.users, lambda pid: self._rel(here, self.paths[pid]) if pid in self.paths else f"/p/{pid}", file_href, synced)
+
+    def schema(self, db_id: str) -> list[DbProperty]:
+        if db_id not in self._schemas:
+            self._schemas[db_id] = list(self.db.scalars(select(DbProperty).where(DbProperty.database_id == db_id, DbProperty.deleted_at.is_(None)).order_by(DbProperty.position)))
+        return self._schemas[db_id]
+
+    def cell(self, p: Page, s: DbProperty) -> str:
+        if s.type == "title":
+            return p.title
+        if s.type in ("created_time", "updated_time"):
+            from datetime import datetime, timezone
+            return datetime.fromtimestamp((p.created_at if s.type == "created_time" else p.updated_at) / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
+        if s.type in ("created_by", "updated_by"):
+            return self.users.get(p.created_by if s.type == "created_by" else p.updated_by, "")
+        if s.type == "unique_id":
+            prefix = (s.config or {}).get("prefix")
+            return f"{prefix}-{p.num}" if prefix else str(p.num or "")
+        v = (p.props or {}).get(s.id)
+        if s.type == "backlinks":
+            if p.db_id not in self.linked:
+                self.linked[p.db_id] = backlink_map(self.db, self.a, p.db_id)
+            v = self.linked[p.db_id].get(p.id)
+        if s.type in ("relation", "page_ref", "backlinks", "text") and v:
+            lack = [i for i in (LINK.findall(v) if s.type == "text" else v) if i not in self.titles]
+            for part in chunks(lack):
+                self.a.preload(part)
+                self.titles.update({i: t for i, t in self.db.execute(select(Page.id, Page.title).where(Page.id.in_(part))) if self.a.role(i) >= VIEW})
+        return to_plain(s.type, v, s.config or {}, self.users, self.titles)
+
+    def body(self, p: Page) -> dict:
+        return ydoc.original(ydoc.to_json(ydoc.load_state(self.db, p.id)))
+
+    def document(self, p: Page) -> str:
+        ctx, js = self.ctx(p.id), self.body(p)
+        lack = [i for i in render.extract_refs(js).pages if i not in self.titles]
+        if lack:
+            self.a.preload(lack)
+            self.titles.update({i: t for i, t in self.db.execute(select(Page.id, Page.title).where(Page.id.in_(lack))) if self.a.role(i) >= VIEW})
+        meta = [(s.name, self.cell(p, s)) for s in self.schema(p.db_id) if s.type != "title"] if p.db_id else []
+        meta = [(k, v) for k, v in meta if v]
+        if self.fmt == "html":
+            from html import escape
+            props = f"<dl class='props'>{''.join(f'<dt>{escape(k)}</dt><dd>{escape(v)}</dd>' for k, v in meta)}</dl>" if meta else ""
+            return render.html_page(p.title, p.icon, render.to_html(js, ctx), props)
+        head = f"# {p.icon + ' ' if p.icon and not p.icon.startswith(('lucide:', '/')) else ''}{p.title or 'Untitled'}\n\n"
+        return head + ("".join(f"{k}: {v}\n" for k, v in meta) + "\n" if meta else "") + render.to_markdown(js, ctx)
+
+    def table(self, p: Page) -> str:
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        cols = [s for s in self.schema(p.id) if s.type not in ("formula", "rollup", "button")]
+        cols.sort(key=lambda s: s.type != "title")
+        w.writerow([s.name for s in cols])
+        for r in self.db.scalars(select(Page).where(Page.db_id == p.id, Page.trashed_at.is_(None), Page.is_template.is_(False)).order_by(Page.position)):
+            if self.a.role(r.id) >= VIEW:
+                # 以 = + - @ 开头的单元格在 Excel 里会被当公式执行，加前导单引号
+                w.writerow([("'" + c if re.match(r"^[=+@]|^-(?!\d)", c) else c) for c in (self.cell(r, s) for s in cols)])
+        return "\ufeff" + buf.getvalue()
+
+    def write(self, z: zipfile.ZipFile) -> None:
+        for pid, path in self.paths.items():
+            p = self.pages[pid]
+            if p.kind == "database":
+                z.writestr(path, self.table(p))
+                if self.db.get(Doc, pid):
+                    z.writestr(path[:-4] + (".html" if self.fmt == "html" else ".md"), self.document(p))
+            else:
+                z.writestr(path, self.document(p))
+        for fid, path in self.assets.items():
+            z.write(files.blob_path(self.db.get(FileRow, fid).sha256), path)
+
+
+def _zip_response(name: str, build) -> FileResponse:
+    tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        build(z)
+    tmp.close()
+    import os
+    return FileResponse(tmp.name, media_type="application/zip", filename=f"{name}.zip", background=BackgroundTask(os.unlink, tmp.name))
+
+
+@router.get("/pages/{pid}/export")
+def export_page(pid: str, db: Db, user: CurUser, format: str = "md", subpages: bool = False):
+    if format not in ("md", "html", "csv"):
+        raise bad("invalid_value")
+    Access(db, user.id).require(pid, VIEW)
+    e = Exporter(db, user.id, db.get(Page, pid), format, subpages)
+    return _zip_response(render.slug_name(e.root.title, "Untitled"), e.write)
+
+
+@router.get("/pages/{pid}/markdown")
+def page_markdown(pid: str, db: Db, user: CurUser):
+    Access(db, user.id).require(pid, VIEW)
+    return {"markdown": Exporter(db, user.id, db.get(Page, pid), "md", False).document(db.get(Page, pid))}
+
+
+@router.get("/pages/{pid}/print", response_class=HTMLResponse)
+def page_html(pid: str, db: Db, user: CurUser):
+    Access(db, user.id).require(pid, VIEW)
+    e = Exporter(db, user.id, db.get(Page, pid), "html", False)
+    p = e.root
+    return render.html_page(p.title, p.icon, render.to_html(e.body(p), render.Ctx(e.titles, e.users)))
+
+
+@router.get("/workspaces/{ws_id}/export")
+def export_workspace(ws_id: str, db: Db, user: CurUser, format: str = "md"):
+    a = Access(db, user.id)
+    a.require_member(ws_id, "owner", "admin", "member")
+    roots = [p for p in db.scalars(select(Page).where(Page.workspace_id == ws_id, Page.parent_id.is_(None), Page.trashed_at.is_(None)).order_by(Page.position)) if a.role(p.id) >= VIEW]
+
+    def build(z):
+        used = set()
+        for r in roots:
+            e = Exporter(db, user.id, r, "html" if format == "html" else "md", True)
+            top = render.slug_name(r.title, "Untitled")
+            while top.lower() in used:
+                top += "_"
+            used.add(top.lower())
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as inner:
+                e.write(inner)
+            with zipfile.ZipFile(buf) as inner:
+                for n in inner.namelist():
+                    z.writestr(f"{top}/{n}", inner.read(n))
+    return _zip_response("gotion-export", build)
+
+
+# ── 导入 ─────────────────────────────────────────────────
+_NOTION_ID = re.compile(r"\s[0-9a-f]{32}(?=$|/|\.)")
+
+
+def _clean_name(path: str) -> str:
+    return _NOTION_ID.sub("", path)
+
+
+class Importer:
+    """把一批文件变成页面树。文件夹 = 子页面；CSV = 数据库；与 CSV 同名文件夹里的 .md = 该行正文。"""
+
+    def __init__(self, tx: Tx, parent: dict, limit: int, locale: str = "zh"):
+        self.tx, self.parent, self.limit, self.locale = tx, parent, limit, locale
+        self.created: list[str] = []
+        self.links: dict[str, str] = {}
+        self.docs: dict[str, tuple[str, dict]] = {}
+        self.files: dict[str, bytes] = {}
+
+    def run(self, entries: dict[str, bytes]) -> None:
+        # Notion 的「包中包」
+        for n in [n for n in entries if n.lower().endswith(".zip")]:
+            data = entries.pop(n)
+            entries |= read_zip(data, self.limit * UNZIP_RATIO - sum(map(len, entries.values())))
+        names = [n for n in entries if not n.startswith("__MACOSX") and not PurePosixPath(n).name.startswith(".")]
+        self.files = {n: entries[n] for n in names}
+        csvs = [n for n in names if n.lower().endswith(".csv") and not n.lower().endswith("_all.csv")]
+        alls = {n[:-8] + ".csv": n for n in names if n.lower().endswith("_all.csv")}
+        docs = [n for n in names if n.lower().endswith((".md", ".markdown", ".txt", ".html", ".htm"))]
+        rows_of: dict[str, dict[str, str]] = {}
+        # 文件夹 → 页面。Notion 新版导出里文件名带 ID、对应的文件夹不带，所以去掉 ID 的路径也登记一份
+        dirs: dict[str, str] = {}
+        # 按层级由浅入深建，保证父级先存在；同一层先建数据库，下一层的 .md 才能认领自己对应的行
+        for path in sorted(csvs + docs, key=lambda n: (n.count("/"), n not in csvs, n)):
+            stem = path.rsplit(".", 1)[0]
+            if path in csvs:
+                pid = self._make(PurePosixPath(_clean_name(stem)).name, self._parent_of(path, dirs), "database")
+                self._claim(dirs, stem, pid)
+                headers, body = tabular.parse("x.csv", self.files[alls.get(path, path)])
+                tabular.import_rows(self.tx, pid, headers, body, fresh=True, locale=self.locale)
+                self.tx.db.flush()
+                titles = {t.strip().lower(): i for i, t in self.tx.db.execute(select(Page.id, Page.title).where(Page.db_id == pid))}
+                for key in {stem, _clean_name(stem)}:
+                    rows_of[key] = {**titles, **rows_of.get(key, {})}
+                self.links[path] = pid
+                continue
+            title, js = self._parse(path)
+            folder = str(PurePosixPath(path).parent)
+            row = (rows_of.get(folder) or rows_of.get(_clean_name(folder)) or {}).get((title or "").strip().lower())
+            if row:
+                pid, js = row, _strip_props(js)
+            elif stem in dirs:
+                pid = dirs[stem]
+            else:
+                pid = self._make(title or PurePosixPath(_clean_name(stem)).name, self._parent_of(path, dirs), "page")
+                self._claim(dirs, stem, pid)
+            self.links[path] = pid
+            self.docs[path] = (pid, js)
+        for path, (pid, js) in self.docs.items():
+            js = self._relink(path, pid, js)
+            if js.get("content"):
+                ydoc.set_state(self.tx.db, pid, pid, ydoc.from_json(js))
+                derive.derive(self.tx.db, pid, self.tx.user, quiet=True)
+
+    @staticmethod
+    def _claim(dirs: dict[str, str], stem: str, pid: str) -> None:
+        dirs[stem] = pid
+        dirs.setdefault(_clean_name(stem), pid)
+
+    def _parent_of(self, path: str, dirs: dict[str, str]) -> str | None:
+        cur = PurePosixPath(path).parent
+        while str(cur) not in (".", "/"):
+            if pid := dirs.get(str(cur)) or dirs.get(_clean_name(str(cur))):
+                return pid
+            has_doc = any(f"{cur}{ext}" in self.files for ext in (".md", ".html", ".csv"))
+            if not has_doc:
+                pid = self._make(_clean_name(cur.name), self._parent_of(str(cur), dirs), "page")
+                dirs[str(cur)] = pid
+                return pid
+            cur = cur.parent
+        return None
+
+    def _make(self, title: str, parent: str | None, kind: str) -> str:
+        pid = new_id()
+        place = {"parent_id": parent} if parent else self.parent
+        extra = {"properties": [{"id": "title", "name": "Name", "type": "title"}]} if kind == "database" else {}
+        self.tx.page_create({"id": pid, "kind": kind, "title": title, **place, **extra})
+        if not parent:
+            self.created.append(pid)
+        return pid
+
+    def _parse(self, path: str) -> tuple[str, dict]:
+        raw = self.files[path]
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("gb18030", "replace")
+        low = path.lower()
+        if low.endswith((".html", ".htm")):
+            from ..html_in import parse_html
+            title, js = parse_html(text)
+            return title, js
+        if low.endswith(".txt"):
+            return "", {"type": "doc", "content": [{"type": "paragraph", **({"content": [{"type": "text", "text": ln}]} if ln else {})} for ln in text.splitlines()[:20000]]}
+        js = markdown_in.parse(text)
+        first = (js["content"] or [{}])[0]
+        if first.get("type") == "heading" and first["attrs"]["level"] == 1:
+            js["content"].pop(0)
+            return "".join(x.get("text", "") for x in first.get("content") or ()), js
+        return "", js
+
+    def _relink(self, path: str, pid: str, js: dict) -> dict:
+        base = PurePosixPath(path).parent
+
+        def resolve(href: str) -> str | None:
+            if not href or re.match(r"^[a-z]+:|^[/#]", href, re.I):
+                return None
+            parts: list[str] = [] if str(base) == "." else list(base.parts)
+            for seg in unquote(href.split("#")[0]).split("/"):
+                if seg == "..":
+                    parts = parts[:-1]
+                elif seg not in (".", ""):
+                    parts.append(seg)
+            return "/".join(parts)
+
+        def upload(target: str) -> dict | None:
+            data = self.files.get(target)
+            if data is None:
+                return None
+            f = files.store(self.tx.db, self.tx.ws, self.tx.user, PurePosixPath(target).name, [data], page_id=pid, max_bytes=self.limit)
+            return files.to_json(f)
+
+        def visit(n: dict) -> dict:
+            if n.get("type") == "image":
+                a = dict(n["attrs"])
+                t = resolve(a.get("src") or "")
+                f = upload(t) if t else None
+                if f:
+                    a["src"], a["name"] = f["url"], f["name"]
+                return {**n, "attrs": a}
+            for m in n.get("marks") or ():
+                if m["type"] == "link":
+                    t = resolve(m["attrs"].get("href") or "")
+                    if t in self.links:
+                        return {"type": "mention", "attrs": {"kind": "page", "id": self.links[t], "label": n.get("text", "")}}
+            if n.get("content"):
+                n = {**n, "content": [visit(c) for c in n["content"]]}
+                c = n["content"]
+                if n["type"] == "paragraph" and len(c) == 1 and c[0]["type"] == "mention" and c[0]["attrs"]["kind"] == "page":
+                    return {"type": "pageLink", "attrs": {"pageId": c[0]["attrs"]["id"]}}
+            return n
+        return visit(js)
+
+
+def _strip_props(js: dict) -> dict:
+    """Notion 导出的行页面开头是「属性: 值」文本，这些已经在 CSV 里了。"""
+    c = list(js.get("content") or [])
+    if c and c[0]["type"] == "paragraph" and re.match(r"^[^:\n]{1,60}: ", "".join(x.get("text", "") for x in c[0].get("content") or ())):
+        c = c[1:]
+    return {**js, "content": c}
+
+
+def read_zip(data: bytes, room: int) -> dict[str, bytes]:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            infos = [i for i in z.infolist() if not i.is_dir()]
+            if len(infos) > 50_000 or sum(i.file_size for i in infos) > room:
+                raise bad("too_large")
+            out = {}
+            for i in infos:
+                name = i.filename
+                if not i.flag_bits & 0x800:  # 未标 UTF-8 的旧 zip，中文名按 cp437 误读，尝试还原
+                    try:
+                        name = name.encode("cp437").decode("utf-8")
+                    except (UnicodeDecodeError, UnicodeEncodeError):
+                        try:
+                            name = i.filename.encode("cp437").decode("gb18030")
+                        except (UnicodeDecodeError, UnicodeEncodeError):
+                            name = i.filename
+                out[name.replace("\\", "/").lstrip("/")] = z.read(i)
+            return out
+    except zipfile.BadZipFile as e:
+        raise bad("parse_failed", "zip") from e
+
+
+@router.post("/workspaces/{ws_id}/import")
+def import_files(ws_id: str, user: CurUser, cid: ClientId, upload: list[UploadFile] = File(...), parent_id: str | None = Form(None), teamspace_id: str | None = Form(None)):
+    with read_session() as db:
+        limit = settings.get(db, "max_upload_mb") * 1048576
+    entries: dict[str, bytes] = {}
+    for f in upload:
+        data = f.file.read(limit + 1)
+        if len(data) > limit:
+            raise bad("file_too_large")
+        name = f.filename or "file"
+        if name.lower().endswith(".zip"):
+            entries |= read_zip(data, limit * UNZIP_RATIO - sum(map(len, entries.values())))
+        elif name.lower().endswith((".xlsx", ".xlsm")):
+            headers, body = tabular.parse(name, data)
+            buf = io.StringIO()
+            csv.writer(buf).writerows([headers, *body])
+            entries[name.rsplit(".", 1)[0] + ".csv"] = buf.getvalue().encode()
+        else:
+            entries[name] = data
+    with write_session() as db:
+        t = Tx(db, ws_id, user.id, None)
+        if parent_id:
+            t.page(parent_id, EDIT)
+        t.automated = True
+        imp = Importer(t, {"parent_id": parent_id} if parent_id else {"teamspace_id": teamspace_id} if teamspace_id else {}, limit, (user.settings or {}).get("locale", "zh"))
+        imp.run(entries)
+        if not imp.created:
+            raise bad("nothing_to_import")
+        t.finish()
+        return {"pages": imp.created, "count": len(imp.links)}

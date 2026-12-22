@@ -1,0 +1,461 @@
+"""页面：事务提交、详情、正文、分享、历史、反向链接、收藏与浏览记录。"""
+import re
+
+from fastapi import APIRouter, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, select
+
+from .. import derive, events, serialize, ydoc
+from ..db import write_session
+from ..deps import ClientId, CurUser, Db, OptUser
+from ..derive import backlink_map
+from ..errors import ApiError, bad, forbidden, not_found
+from ..models import (Activity, DbProperty, DbView, Discussion, Doc, Favorite, Member, Page, PageLink, PagePermission, PageVersion, Publish, Reminder, Subscription, User, Visit)
+from ..notify import activity, notify
+from ..ops import Tx, run_tx
+from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks
+from ..util import new_id, now, pos_between, valid_id
+from ..values import link_ids
+
+router = APIRouter(prefix="/api")
+
+
+class TxBody(BaseModel):
+    workspace_id: str
+    ops: list[dict] = Field(max_length=5000)
+
+
+@router.post("/tx")
+def tx(body: TxBody, user: CurUser, cid: ClientId):
+    with write_session() as db:
+        Access(db, user.id).require_member(body.workspace_id)
+        return run_tx(db, body.workspace_id, user.id, body.ops, cid)
+
+
+def database_bundle(db, page_id: str, outsider: bool = False) -> dict:
+    """outsider：给工作区以外的人看。已删除的列、按钮动作（可能含 Webhook 地址和密钥）都不给。"""
+    props = [serialize.prop(p) for p in db.scalars(select(DbProperty).where(DbProperty.database_id == page_id).order_by(DbProperty.position, DbProperty.id)) if not (outsider and p.deleted_at)]
+    if outsider:
+        for p in props:
+            p["config"] = {k: v for k, v in p["config"].items() if k != "actions"}
+    return {"props": props,
+            "views": [serialize.view(v) for v in db.scalars(select(DbView).where(DbView.database_id == page_id).order_by(DbView.position, DbView.id))]}
+
+
+def live_props(rows: list[dict], props: list[dict]) -> None:
+    """去掉行里属于已删除列的值。"""
+    ok = {p["id"] for p in props}
+    for r in rows:
+        if r.get("props"):
+            r["props"] = {k: v for k, v in r["props"].items() if k in ok}
+
+
+@router.get("/pages/{pid}")
+def page_detail(pid: str, db: Db, user: OptUser):
+    a = Access(db, user.id if user else None)
+    role = a.require_live(pid)
+    p = db.get(Page, pid)
+    chain, cur, seen = [], p.parent_id, {pid}
+    while cur and cur not in seen:
+        seen.add(cur)
+        if a.role(cur) >= VIEW:
+            q = db.get(Page, cur)
+            chain.append({"id": q.id, "title": q.title, "icon": q.icon, "kind": q.kind})
+        cur = a.node(cur).parent_id if a.node(cur) else None
+    out = {"page": serialize.page(p), "role": ROLE_NAMES[role], "ancestors": chain[::-1], "trashed": a.trashed(pid), "member": a.member_role(p.workspace_id) if user else None}
+    target = pid if p.kind == "database" else p.db_id
+    if target:
+        b = database_bundle(db, target, out["member"] is None)
+        out["database"] = {"page": serialize.page(db.get(Page, target)), **b} if a.role(target) >= VIEW else {"page": None, "props": b["props"], "views": []}
+        if out["member"] is None and p.db_id:
+            live_props([out["page"]], b["props"])
+            out["people"] = serialize.people(db, [out["page"]], out["database"]["props"], [])
+    pub = db.get(Publish, pid)
+    if pub:
+        out["publish"] = {"slug": pub.slug, "indexable": pub.indexable, "allow_duplicate": pub.allow_duplicate, "expires_at": pub.expires_at}
+    if user:
+        sub = db.get(Subscription, (user.id, pid))
+        out["subscription"] = sub.level if sub else "all"
+        out["backlinks"] = db.scalar(select(func.count(PageLink.source_id.distinct())).join(Page, Page.id == PageLink.source_id).where(PageLink.target_id == pid, PageLink.kind != "user", Page.trashed_at.is_(None))) or 0
+        out["open_comments"] = db.scalar(select(func.count()).select_from(Discussion).where(Discussion.page_id == pid, Discussion.resolved_at.is_(None))) or 0
+    else:
+        out["children"] = [c for c in serialize.pages_where(db, Page.parent_id == pid, Page.db_id.is_(None), Page.trashed_at.is_(None), order=Page.position) if a.role(c["id"]) >= VIEW]
+    return out
+
+
+@router.get("/docs/{doc_id}")
+def doc_state(doc_id: str, db: Db, user: OptUser):
+    """正文的 Yjs 全量状态：公开页面与预览用，只给原文，不含未采纳的建议；协作编辑走 WebSocket。"""
+    d = db.get(Doc, doc_id) if valid_id(doc_id) else None
+    Access(db, user.id if user else None).require_live(d.page_id if d else doc_id)
+    return Response(ydoc.original_state(ydoc.load_state(db, doc_id)) or b"", media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+
+class Ids(BaseModel):
+    ids: list[str] = Field(max_length=2000)
+
+
+@router.post("/pages/lookup")
+def lookup(body: Ids, db: Db, user: OptUser):
+    """批量取标题与图标（提及、关联、反链用）；无权限的一律不返回。"""
+    a = Access(db, user.id if user else None)
+    ids = [i for i in body.ids if valid_id(i)]
+    a.preload(ids)
+    ok = [i for i in ids if a.role(i) >= VIEW]
+    out = [p for part in chunks(ok) for p in serialize.pages_where(db, Page.id.in_(part))]
+    for p in out:
+        if a.outsider(p["id"]):
+            p.pop("props", None)
+    return out
+
+
+# ── 分享 ─────────────────────────────────────────────────
+def grant(db, page_id: str, principal: str, role: str | None, by: str) -> None:
+    row = db.get(PagePermission, (page_id, principal))
+    if role is None:
+        if row:
+            db.delete(row)
+    elif row:
+        row.role = role
+    else:
+        db.add(PagePermission(page_id=page_id, principal=principal, role=role, created_by=by, created_at=now()))
+    db.flush()
+
+
+@router.get("/pages/{pid}/share")
+def share_info(pid: str, db: Db, user: CurUser):
+    a = Access(db, user.id)
+    role = a.require(pid, VIEW)
+    p = db.get(Page, pid)
+    own = db.execute(select(PagePermission.principal, PagePermission.role).where(PagePermission.page_id == pid)).all()
+    inherited, cur, inherit, root = {}, p.parent_id, p.inherit, p
+    while inherit and cur:
+        q = db.get(Page, cur)
+        if q is None:
+            break
+        for principal, r in db.execute(select(PagePermission.principal, PagePermission.role).where(PagePermission.page_id == cur)):
+            if ROLES[r] > ROLES.get(inherited.get(principal, {}).get("role"), 0):
+                inherited[principal] = {"role": r, "from": cur}
+        root, inherit, cur = q, q.inherit, q.parent_id
+    pub = db.get(Publish, pid)
+    return {"role": ROLE_NAMES[role], "inherit": p.inherit, "has_parent": bool(p.parent_id or p.teamspace_id), "permissions": [{"principal": x, "role": r} for x, r in own],
+            "inherited": [{"principal": k, **v} for k, v in inherited.items()],
+            "base": ({"teamspace_id": root.teamspace_id} if root.teamspace_id else {"owner_id": root.owner_id}) if inherit and not cur else None,
+            "publish": {"slug": pub.slug, "indexable": pub.indexable, "allow_duplicate": pub.allow_duplicate, "expires_at": pub.expires_at} if pub else None}
+
+
+class ShareBody(BaseModel):
+    principal: str
+    role: str | None = None
+    message: str | None = Field(None, max_length=1000)
+
+
+@router.put("/pages/{pid}/share")
+def share_set(pid: str, body: ShareBody, user: CurUser):
+    kind, _, ident = body.principal.partition(":")
+    if kind not in ("user", "group", "workspace", "public") or (body.role is not None and body.role not in ROLES):
+        raise bad("invalid_value")
+    if kind == "public" and body.role in ("edit", "full", "content"):
+        raise bad("invalid_role", "public can only view or comment")
+    with write_session() as db:
+        a = Access(db, user.id)
+        a.require(pid, FULL)
+        p = db.get(Page, pid)
+        if kind == "user" and db.get(Member, (p.workspace_id, ident)) is None:
+            raise not_found("member")
+        is_new = body.role and db.get(PagePermission, (pid, body.principal)) is None
+        grant(db, pid, body.principal, body.role, user.id)
+        _assert_still_full(db, pid, user.id)
+        if is_new and kind == "user":
+            notify(db, user_id=ident, workspace_id=p.workspace_id, type="share", page_id=pid, actor_id=user.id, data={"title": p.title, "message": body.message or ""})
+        if kind == "public" and body.role is None:
+            db.execute(delete(Publish).where(Publish.page_id == pid))
+        events.emit(db, f"ws:{p.workspace_id}", {"type": "perms"})
+    return {"ok": True}
+
+
+def _assert_still_full(db, pid: str, uid: str) -> None:
+    db.flush()
+    if Access(db, uid).role(pid) < FULL:
+        raise bad("would_lose_access")
+
+
+class InheritBody(BaseModel):
+    inherit: bool
+
+
+@router.put("/pages/{pid}/inherit")
+def share_inherit(pid: str, body: InheritBody, user: CurUser):
+    """关闭继承：只保留直接授权。先把自己写成完全访问，避免把自己锁在门外。"""
+    with write_session() as db:
+        Access(db, user.id).require(pid, FULL)
+        p = db.get(Page, pid)
+        if not body.inherit:
+            grant(db, pid, f"user:{user.id}", "full", user.id)
+        p.inherit = body.inherit
+        _assert_still_full(db, pid, user.id)
+        events.emit(db, f"ws:{p.workspace_id}", {"type": "perms"})
+        derive.emit_page(db, p)
+    return {"ok": True}
+
+
+SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,80}$")
+
+
+class PublishBody(BaseModel):
+    enabled: bool
+    slug: str | None = None
+    indexable: bool = False
+    allow_duplicate: bool = False
+    expires_at: int | None = None
+
+
+@router.put("/pages/{pid}/publish")
+def publish(pid: str, body: PublishBody, user: CurUser):
+    with write_session() as db:
+        Access(db, user.id).require(pid, FULL)
+        p, pub = db.get(Page, pid), db.get(Publish, pid)
+        if not body.enabled:
+            if pub:
+                db.delete(pub)
+            grant(db, pid, "public", None, user.id)
+        else:
+            slug = (body.slug or "").strip().lower() or (pub.slug if pub else pid[-12:])
+            if not SLUG.match(slug):
+                raise bad("invalid_slug")
+            other = db.scalar(select(Publish.page_id).where(Publish.slug == slug))
+            if other and other != pid:
+                raise ApiError(409, "slug_taken")
+            if pub is None:
+                pub = Publish(page_id=pid, slug=slug, created_by=user.id, created_at=now())
+                db.add(pub)
+            pub.slug, pub.indexable, pub.allow_duplicate, pub.expires_at = slug, body.indexable, body.allow_duplicate, body.expires_at
+            if db.get(PagePermission, (pid, "public")) is None:
+                grant(db, pid, "public", "view", user.id)
+        db.flush()
+        events.emit(db, f"ws:{p.workspace_id}", {"type": "perms"})
+        return {"slug": pub.slug if body.enabled else None}
+
+
+@router.get("/public/{slug}")
+def public_page(slug: str, db: Db):
+    pub = db.scalars(select(Publish).where(Publish.slug == slug.lower())).first()
+    if pub is None:
+        raise not_found()
+    Access(db, None).require_live(pub.page_id)
+    return {"page_id": pub.page_id, "allow_duplicate": pub.allow_duplicate}
+
+
+class CopyTo(BaseModel):
+    workspace_id: str
+
+
+@router.post("/pages/{pid}/copy-to")
+def copy_to_workspace(pid: str, body: CopyTo, user: CurUser, cid: ClientId):
+    """把（公开或有权访问的）页面复制到自己的某个工作区。"""
+    with write_session() as db:
+        a = Access(db, user.id)
+        a.require_live(pid)
+        if a.require_member(body.workspace_id) == "guest":
+            raise forbidden()
+        src = db.get(Page, pid)
+        pub = db.get(Publish, pid)
+        if a.member_role(src.workspace_id) is None and not (pub and pub.allow_duplicate):
+            raise forbidden("duplicate not allowed")
+        if src.db_id:
+            raise bad("cannot_copy_row")
+        t = Tx(db, src.workspace_id, user.id, cid)
+        nid = new_id()
+        last = db.scalar(select(func.max(Page.position)).where(Page.workspace_id == body.workspace_id, Page.owner_id == user.id))
+        t.clone([src], {pid: nid}, dict(parent_id=None, db_id=None, teamspace_id=None, owner_id=user.id), position=pos_between(last, None), target_ws=body.workspace_id)
+        t.ws = body.workspace_id
+        t.finish()
+        return {"id": nid}
+
+
+# ── 历史 ─────────────────────────────────────────────────
+@router.get("/pages/{pid}/versions")
+def versions(pid: str, db: Db, user: CurUser):
+    Access(db, user.id).require(pid, CONTENT)
+    rows = db.execute(select(PageVersion.id, PageVersion.title, PageVersion.icon, PageVersion.created_by, PageVersion.created_at).where(PageVersion.page_id == pid).order_by(PageVersion.created_at.desc()).limit(500)).all()
+    return [dict(zip(("id", "title", "icon", "created_by", "created_at"), r)) for r in rows]
+
+
+def _version(db, pid: str, vid: str) -> PageVersion:
+    v = db.get(PageVersion, vid)
+    if v is None or v.page_id != pid:
+        raise not_found("version")
+    return v
+
+
+@router.get("/pages/{pid}/versions/{vid}")
+def version_state(pid: str, vid: str, db: Db, user: CurUser):
+    Access(db, user.id).require(pid, CONTENT)
+    return Response(_version(db, pid, vid).state, media_type="application/octet-stream")
+
+
+@router.post("/pages/{pid}/versions/{vid}/restore")
+def version_restore(pid: str, vid: str, user: CurUser):
+    """还原 = 追加一次「整体替换」的编辑，正在协作的人会实时看到，历史也不会丢。"""
+    with write_session() as db:
+        Access(db, user.id).require(pid, CONTENT)
+        v, p = _version(db, pid, vid), db.get(Page, pid)
+        target = ydoc.to_json(v.state)
+        ydoc.ensure_doc(db, pid, pid)
+        data = ydoc.replace_content(ydoc.load_state(db, pid), target)
+        ydoc.append_update(db, pid, data, user.id)
+        p.title, p.icon = v.title, v.icon
+        events.emit(db, f"doc:{pid}", {"type": "doc", "kind": 2, "doc": pid, "data": data, "origin": None})
+        activity(db, p.workspace_id, pid, user.id, "version_restored", {"at": v.created_at}, merge_ms=0)
+        derive.derive(db, pid, user.id, force_version=True)
+    return {"ok": True}
+
+
+@router.get("/pages/{pid}/activity")
+def page_activity(pid: str, db: Db, user: CurUser):
+    a = Access(db, user.id)
+    a.require(pid, CONTENT if a.outsider(pid) else VIEW)  # 动态里有属性的新旧值，公开页的外部访客不该看到
+    rows = db.scalars(select(Activity).where(Activity.page_id == pid).order_by(Activity.created_at.desc()).limit(200))
+    return [{"id": x.id, "type": x.type, "user_id": x.user_id, "data": x.data, "created_at": x.created_at} for x in rows]
+
+
+@router.get("/pages/{pid}/viewers")
+def page_viewers(pid: str, db: Db, user: CurUser):
+    """谁看过这一页。在偏好里关掉浏览记录的人不会出现。"""
+    Access(db, user.id).require(pid, CONTENT)
+    rows = db.execute(select(Visit, User.settings).join(User, User.id == Visit.user_id).where(Visit.page_id == pid).order_by(Visit.visited_at.desc()).limit(500))
+    return [{"user_id": v.user_id, "visited_at": v.visited_at, "count": v.count} for v, s in rows if v.user_id == user.id or not (s or {}).get("hide_visits")]
+
+
+@router.get("/pages/{pid}/backlinks")
+def backlinks(pid: str, db: Db, user: CurUser):
+    a = Access(db, user.id)
+    a.require(pid, VIEW)
+    kinds: dict[str, set[str]] = {}
+    for i, k in db.execute(select(PageLink.source_id, PageLink.kind).where(PageLink.target_id == pid, PageLink.kind != "user").limit(1000)):
+        kinds.setdefault(i, set()).add(k)
+    a.preload(list(kinds))
+    ids = [i for i in kinds if a.role(i) >= VIEW and not a.trashed(i)]
+    pages = serialize.pages_where(db, Page.id.in_(ids), order=Page.updated_at.desc()) if ids else []
+    schemas: dict[str, dict] = {}
+    for s in db.scalars(select(DbProperty).where(DbProperty.database_id.in_({p["db_id"] for p in pages if p.get("db_id")}), DbProperty.deleted_at.is_(None))):
+        schemas.setdefault(s.database_id, {})[s.id] = s
+    out = []
+    for p in pages:
+        sc = schemas.get(p.get("db_id"), {})
+        via = [sc[k].name for k, v in (p.get("props") or {}).items() if k in sc and pid in link_ids({k: v}, sc)]
+        if via or "page" in kinds[p["id"]]:  # 只剩已删除的属性在引用，就不算
+            out.append({"page": p, "via": via})
+    return out
+
+
+@router.get("/databases/{did}/backlinks")
+def database_backlinks(did: str, db: Db, user: CurUser):
+    """供「反向链接」列使用。"""
+    a = Access(db, user.id)
+    a.require(did, VIEW)
+    return backlink_map(db, a, did)
+
+
+# ── 个人状态 ─────────────────────────────────────────────
+class FavBody(BaseModel):
+    on: bool
+    position: str | None = None
+
+
+@router.put("/pages/{pid}/favorite")
+def favorite(pid: str, body: FavBody, user: CurUser):
+    with write_session() as db:
+        Access(db, user.id).require(pid, VIEW)
+        f = db.get(Favorite, (user.id, pid))
+        if not body.on:
+            if f:
+                db.delete(f)
+            return {"ok": True}
+        pos = body.position or pos_between(db.scalar(select(func.max(Favorite.position)).where(Favorite.user_id == user.id)), None)
+        if f:
+            f.position = pos[:200]
+        else:
+            db.add(Favorite(user_id=user.id, page_id=pid, position=pos[:200]))
+        return {"ok": True, "position": pos}
+
+
+@router.put("/pages/{pid}/visit")
+def visit(pid: str, user: CurUser):
+    with write_session() as db:
+        if Access(db, user.id).role(pid) == NONE:
+            return {"ok": False}
+        v = db.get(Visit, (user.id, pid))
+        if v:
+            v.visited_at, v.count = now(), v.count + 1
+        else:
+            db.add(Visit(user_id=user.id, page_id=pid, visited_at=now(), count=1))
+    return {"ok": True}
+
+
+class SubBody(BaseModel):
+    level: str
+
+
+@router.put("/pages/{pid}/subscription")
+def subscription(pid: str, body: SubBody, user: CurUser):
+    if body.level not in ("all", "mentions", "off"):
+        raise bad("invalid_value")
+    with write_session() as db:
+        Access(db, user.id).require(pid, VIEW)
+        s = db.get(Subscription, (user.id, pid))
+        if s:
+            s.level = body.level
+        else:
+            db.add(Subscription(user_id=user.id, page_id=pid, level=body.level))
+    return {"ok": True}
+
+
+# ── 回收站 ───────────────────────────────────────────────
+@router.get("/workspaces/{ws_id}/trash")
+def trash(ws_id: str, db: Db, user: CurUser, q: str = ""):
+    a = Access(db, user.id)
+    a.require_member(ws_id)
+    where = [Page.workspace_id == ws_id, Page.trashed_at.is_not(None)]
+    if q.strip():
+        where.append(func.lower(Page.title).contains(q.strip().lower(), autoescape=True))
+    rows = serialize.pages_where(db, *where, order=Page.trashed_at.desc(), limit=500)
+    a.preload([r["id"] for r in rows])
+    return [r for r in rows if a.role(r["id"]) >= CONTENT]
+
+
+# ── 首页 ─────────────────────────────────────────────────
+@router.get("/workspaces/{ws_id}/home")
+def home(ws_id: str, db: Db, user: CurUser):
+    """我的任务（分配给我的行）与即将到来的提醒。"""
+    a = Access(db, user.id)
+    a.require_member(ws_id)
+    person = {}
+    for p in db.scalars(select(DbProperty).join(Page, Page.id == DbProperty.database_id).where(Page.workspace_id == ws_id, Page.trashed_at.is_(None), DbProperty.type == "person", DbProperty.deleted_at.is_(None))):
+        person.setdefault(p.database_id, []).append(p.id)
+    a.preload(person)
+    dbs = [d for d in person if a.role(d) >= VIEW and not a.trashed(d)]
+    from sqlalchemy import String, cast
+    tasks = []
+    for part in chunks(dbs, 100):
+        rows = serialize.pages_where(db, Page.db_id.in_(part), Page.trashed_at.is_(None), Page.is_template.is_(False), cast(Page.props, String).contains(user.id), order=Page.updated_at.desc(), limit=300)
+        tasks += [r for r in rows if any(user.id in (r.get("props", {}).get(k) or []) for k in person[r["db_id"]])]
+    a.preload([r["id"] for r in tasks if r.get("inherit") is False])
+    tasks = [r for r in tasks if r.get("inherit") is not False or a.role(r["id"]) >= VIEW]
+    bundles = {d: database_bundle(db, d)["props"] for d in {t["db_id"] for t in tasks}}
+    reminders = db.execute(select(Reminder.page_id, Reminder.remind_at, Page.title, Page.icon).join(Page, Page.id == Reminder.page_id)
+                           .where(Reminder.user_id == user.id, Reminder.sent_at.is_(None), Page.workspace_id == ws_id, Page.trashed_at.is_(None)).order_by(Reminder.remind_at).limit(20)).all()
+    a.preload([r.page_id for r in reminders])
+    reminders = [r for r in reminders if a.role(r.page_id) >= VIEW]
+    names = dict(db.execute(select(Page.id, Page.title).where(Page.id.in_(bundles))).all()) if bundles else {}
+    return {"tasks": tasks[:100], "props": bundles, "databases": names, "reminders": [dict(zip(("page_id", "remind_at", "title", "icon"), r)) for r in reminders]}
+
+
+@router.get("/users/lookup")
+def users_lookup(ids: str, db: Db, user: CurUser):
+    """已离开工作区的历史作者也要能显示名字。仅限与自己有共同工作区或共同页面痕迹的 id。"""
+    want = [i for i in ids.split(",") if valid_id(i)][:200]
+    mine = select(Member.workspace_id).where(Member.user_id == user.id)
+    seen = set(db.scalars(select(Member.user_id).where(Member.workspace_id.in_(mine), Member.user_id.in_(want))))
+    seen |= set(db.scalars(select(Page.created_by).where(Page.workspace_id.in_(mine), Page.created_by.in_(want)).distinct()))
+    return [{"id": i, "name": n, "avatar": av} for i, n, av in db.execute(select(User.id, User.name, User.avatar).where(User.id.in_(seen)))]
