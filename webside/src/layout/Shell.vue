@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError } from '@/lib/api'
+import { source } from '@/lib/clip'
 import { t } from '@/lib/i18n'
 import { isInput, mod } from '@/lib/util'
 import { activePageId, currentPageId, openPage, peek, peekStep, stepPeek } from '@/store/nav'
@@ -24,6 +25,7 @@ const SettingsDialog = defineAsyncComponent(() => import('./SettingsDialog.vue')
 const AskDialog = defineAsyncComponent(() => import('@/ai/AskDialog.vue'))
 const TemplatesDialog = defineAsyncComponent(() => import('./TemplatesDialog.vue'))
 const ImportDialog = defineAsyncComponent(() => import('./ImportDialog.vue'))
+const ClipDialog = defineAsyncComponent(() => import('./ClipDialog.vue'))
 const HistoryDialog = defineAsyncComponent(() => import('./HistoryDialog.vue'))
 const Presenter = defineAsyncComponent(() => import('./Presenter.vue')), ViewersDialog = defineAsyncComponent(() => import('./ViewersDialog.vue'))
 const RecorderBar = defineAsyncComponent(() => import('@/ai/RecorderBar.vue'))
@@ -44,7 +46,7 @@ onMounted(async () => {
   const { settings, sso_error, detail, ...rest } = router.currentRoute.value.query
   if (settings) panels.settings = String(settings)
   if (sso_error) toastError(new ApiError(0, String(sso_error), String(detail ?? '')))
-  if (settings || sso_error) void router.replace({ query: rest })
+  if (router.currentRoute.value.name === 'clip') { panels.clip = source(router.currentRoute.value.query); void router.replace('/') } else if (settings || sso_error) void router.replace({ query: rest })
   await boot()
   // 空闲时先把编辑器和数据库的代码取回来，第一次打开页面就不用等
   const idle = window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 400))
@@ -106,6 +108,7 @@ watch(unread, (n) => { if ('setAppBadge' in navigator) void (n ? navigator.setAp
     <AskDialog v-if="panels.ask !== null" :first="panels.ask" @close="panels.ask = null" />
     <TemplatesDialog v-if="panels.templates" :place="panels.templates" @close="panels.templates = null" />
     <ImportDialog v-if="panels.importer" :place="panels.importer" @close="panels.importer = null" />
+    <ClipDialog v-if="panels.clip && ws.loaded" :from="panels.clip" @close="panels.clip = null" />
     <HistoryDialog v-if="panels.history" :id="panels.history" @close="panels.history = null" />
     <ViewersDialog v-if="panels.viewers" :id="panels.viewers" @close="panels.viewers = null" />
     <Presenter v-if="panels.presenting" :id="panels.presenting" @close="panels.presenting = null" />

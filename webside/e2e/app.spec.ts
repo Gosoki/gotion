@@ -831,3 +831,57 @@ test('操作记录：分享和发布都查得到，按类型筛选', async ({ pa
   await pane.getByLabel('类型').selectOption({ label: '页面' })
   await expect(pane.locator('li')).toHaveCount(2)
 })
+
+test('新建表格：起名回车就能一条条往下记，手快也不丢字', async ({ page }) => {
+  await signUp(page, 'jotter')
+  await page.getByRole('button', { name: '新数据库' }).first().click()
+  await page.locator('.tbl').waitFor()
+  for (const x of ['随手记', '买牛奶', '给小王回电话', '看《沙丘》']) { await page.keyboard.type(x); await page.keyboard.press('Enter') }
+  await expect(page.locator('h1.title')).toHaveText('随手记')
+  await expect(page.locator('.tbl .tr')).toContainText(['买牛奶', '给小王回电话', '看《沙丘》', ''])
+  // 已经有内容的表：回车只离开标题，不会改到第一条
+  await page.locator('h1.title').click()
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('乱打')
+  await expect(page.locator('h1.title')).toHaveText('随手记')
+  await expect(page.locator('.tbl .tr').first()).toContainText('买牛奶')
+})
+
+test('存网页：书签按钮挑出正文存进表格，网址归到网址列；系统分享也能存', async ({ page }) => {
+  // 冒充一个外面的网站：不同来源，正文混在导航和广告里，还带着脚本
+  const site = createServer((_, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(`<!doctype html><title>三种咖啡豆 - 某网站</title><nav><a href="/a">首页</a><a href="/b">广告位</a></nav><article><h1>三种咖啡豆</h1>${['埃塞俄比亚的豆子花香明显，适合手冲，水温不要太高。', '哥伦比亚的豆子味道均衡，冷热都好喝，适合每天喝。', '曼特宁口感厚重，几乎没有酸味，适合加奶。'].map((x) => `<p>${x.repeat(5)}</p>`).join('')}<h2>怎么保存</h2><ul><li>避光</li><li>密封</li></ul><p>另见<a href="/more">这一篇</a>。</p><img data-src="/bean.png" src="data:," onerror="window.hacked=1"><script>window.hacked=1<\/script></article><footer>版权所有</footer>`) })
+  await new Promise<void>((r) => site.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/coffee`
+  try {
+    await signUp(page, 'clipper')
+    const db = await page.evaluate(async () => { const id = '0199dddddddd70008000000000000001'; await fetch('/api/tx', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gotion': '1' }, body: JSON.stringify({ workspace_id: localStorage.getItem('gotion:last-ws'), ops: [{ op: 'page.create', id, kind: 'database', title: '收藏夹', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'u', name: '网址', type: 'url' }] }] }) }); return id })
+    await openSettings(page, '偏好')
+    const mark = (await page.getByRole('link', { name: '存到 Gotion' }).getAttribute('href'))!
+    const web = await page.context().newPage()
+    await web.goto(url)
+    const opened = web.waitForEvent('popup')
+    await web.evaluate((s) => { location.href = s }, mark)
+    const clip = await opened
+    await expect(clip.getByRole('switch', { name: '保存正文' })).toContainText('埃塞俄比亚')
+    await expect(clip.getByLabel('标题')).toHaveValue(/三种咖啡豆/)
+    expect(await clip.evaluate(() => (window as any).hacked)).toBeUndefined()
+    await clip.getByRole('button', { name: /存到/ }).click()
+    await clip.getByPlaceholder('搜索表格或页面…').fill('收藏')
+    await clip.keyboard.press('Enter')
+    await Promise.all([clip.waitForEvent('close'), clip.getByRole('button', { name: '保存', exact: true }).click()])
+    const row = await page.evaluate(async (id) => (await (await fetch(`/api/databases/${id}`)).json()).rows[0], db)
+    expect(row.props.u).toBe(url)
+    await page.goto('/p/' + row.id)
+    await expect(doc(page).locator('h2')).toHaveText('怎么保存')
+    await expect(doc(page).locator('li')).toHaveText(['避光', '密封'])
+    await expect(doc(page).locator('a', { hasText: '这一篇' })).toHaveAttribute('href', new URL('/more', url).href)
+    await expect(doc(page)).not.toContainText('广告位')
+    // 手机「分享」：网址混在文字里
+    await page.goto('/clip?text=' + encodeURIComponent('好文章 https://example.com/post'))
+    await expect(page.getByLabel('标题')).toHaveValue('好文章')
+    await expect(page.getByRole('button', { name: /存到/ })).toContainText('收藏夹')
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(page.locator('.toast')).toContainText('已存到「收藏夹」')
+    expect(await page.evaluate(async (id) => (await (await fetch(`/api/databases/${id}`)).json()).rows.map((r: any) => r.props.u), db)).toEqual([url, 'https://example.com/post'])
+  } finally { site.close() }
+})

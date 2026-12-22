@@ -1,5 +1,6 @@
 {
   "name": "Gotion", "short_name": "Gotion", "start_url": "/", "display": "standalone",
+  "share_target": { "action": "/clip", "method": "GET", "params": { "title": "title", "text": "text", "url": "url" } },
   "background_color": "#ffffff", "theme_color": "#2f6f62",
   "icons": [
     { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },

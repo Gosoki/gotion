@@ -13,6 +13,7 @@
   "dependencies": {
     "@floating-ui/dom": "^1.8.1",
     "@lucide/vue": "^1.95.0",
+    "@mozilla/readability": "^0.6.0",
     "@tiptap/core": "^3.35.3",
     "@tiptap/extension-code-block-lowlight": "^3.35.3",
     "@tiptap/extension-collaboration": "^3.35.3",

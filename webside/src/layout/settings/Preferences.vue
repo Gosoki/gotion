@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { Check, Monitor, Moon, Sun } from '@lucide/vue'
+import { BookmarkPlus, Check, Copy, Monitor, Moon, Sun } from '@lucide/vue'
 import { ref } from 'vue'
+import { bookmarklet } from '@/lib/clip'
 import { LOCALES, locale, t, type Locale } from '@/lib/i18n'
+import { copyText } from '@/lib/util'
 import { ACCENTS } from '@/store/commands'
 import { saveMe, session, setLanguage } from '@/store/session'
 import { prefs, toast } from '@/store/ui'
@@ -9,6 +11,8 @@ import { prefs, toast } from '@/store/ui'
 defineOptions({ inheritAttrs: false })
 
 const THEMES = () => [{ id: 'system' as const, icon: Monitor, name: t('跟随系统') }, { id: 'light' as const, icon: Sun, name: t('浅色') }, { id: 'dark' as const, icon: Moon, name: t('深色') }]
+const mark = bookmarklet()
+const copyShort = async () => { await copyText(`${location.origin}/clip?url=`); toast(t('网址已复制')) }
 const perm = ref('Notification' in window ? Notification.permission : 'denied')
 async function notify() { perm.value = await Notification.requestPermission(); if (perm.value === 'denied') toast(t('浏览器拒绝了通知权限，请在地址栏的网站设置里打开'), { kind: 'error' }) }
 </script>
@@ -24,6 +28,9 @@ async function notify() { perm.value = await Notification.requestPermission(); i
   <div class="set"><div class="grow"><b>{{ t('一周从哪天开始') }}</b><small>{{ t('影响日历、时间线和日期选择') }}</small></div><select class="input" :value="prefs.weekStart" @change="prefs.weekStart = Number(($event.target as HTMLSelectElement).value) as 0 | 1"><option :value="1">{{ t('周一') }}</option><option :value="0">{{ t('周日') }}</option></select></div>
   <h3>{{ t('编辑') }}</h3>
   <button role="switch" :aria-checked="!!(prefs.spellcheck)" class="set" style="width: 100%" @click="prefs.spellcheck = !prefs.spellcheck"><span class="grow"><b>{{ t('拼写检查') }}</b><small>{{ t('用浏览器自带的英文拼写检查') }}</small></span><i class="switch" :class="{ on: prefs.spellcheck }" /></button>
+  <h3>{{ t('存网页') }}</h3>
+  <div class="set"><div class="grow"><b>{{ t('书签按钮') }}</b><small>{{ t('把右边的按钮拖到浏览器的书签栏。看到想留的网页点一下，就能连正文一起存进来；先选中一段再点，就只存那一段') }}</small></div><a class="btn" :href="mark" draggable="true" @click.prevent="toast(t('把它拖到书签栏，不是在这里点'))"><BookmarkPlus :size="15" />{{ t('存到 Gotion') }}</a></div>
+  <div class="set"><div class="grow"><b>{{ t('手机') }}</b><small>{{ t('安卓：把 Gotion 安装到桌面后，在别的应用里点「分享」就能选它。iPhone：在「快捷指令」里新建一条「打开 URL」，网址填右边这个，再接上「快捷指令输入」，并打开「在共享表单中显示」') }}</small></div><button class="btn" @click="copyShort"><Copy :size="14" />{{ t('复制网址') }}</button></div>
   <h3>{{ t('隐私') }}</h3>
   <button role="switch" :aria-checked="!session.user?.settings.hide_visits" class="set" style="width: 100%" @click="saveMe({ settings: { hide_visits: session.user?.settings.hide_visits ? null : true } })"><span class="grow"><b>{{ t('显示我的浏览记录') }}</b><small>{{ t('关掉后，别人在「谁看过」里看不到你') }}</small></span><i class="switch" :class="{ on: !session.user?.settings.hide_visits }" /></button>
   <h3>{{ t('通知') }}</h3>
