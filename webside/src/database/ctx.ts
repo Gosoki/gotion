@@ -3,7 +3,7 @@ import { computed, inject, reactive, ref, shallowRef, watch, type ComputedRef, t
 import { useRouter } from 'vue-router'
 import { t } from '@/lib/i18n'
 import { newId, posBetween, shortId } from '@/lib/ids'
-import { clickMode, openPage, type OpenMode } from '@/store/nav'
+import { clickMode, openPage, peekOrder, type OpenMode } from '@/store/nav'
 import { dbState, dbViews, liveProps, rec, type DbState } from '@/store/records'
 import { commit } from '@/store/tx'
 import { can, defaultOptions, viewLabel } from '@/store/workspace'
@@ -134,6 +134,8 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
   function open(id: string, e?: MouseEvent | KeyboardEvent, mode?: OpenMode) {
     const outer = o.openMode()
     const base: OpenMode = mode ?? (outer !== 'full' ? outer : (config.value.open_in ?? page.value?.settings?.open_in ?? (['gallery', 'board'].includes(type.value) ? 'center' : 'side')))
+    const seen = new Set<string>()
+    peekOrder.value = (groups.value ? groups.value.flatMap((g) => g.rows) : rows.value).map((r) => r.id).filter((x) => !seen.has(x) && seen.add(x))
     openPage(id, e ? clickMode(e as MouseEvent, base) : base)
   }
   function toggleProp(id: string, on = !isShown(id)) {

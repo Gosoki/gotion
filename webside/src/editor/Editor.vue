@@ -6,10 +6,11 @@
 import { Extension } from '@tiptap/core'
 import Collaboration, { isChangeOrigin } from '@tiptap/extension-collaboration'
 import { Placeholder } from '@tiptap/extensions'
+import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { Editor, EditorContent } from '@tiptap/vue-3'
-import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, yCursorPlugin, ySyncPluginKey } from '@tiptap/y-tiptap'
+import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, yCursorPlugin, ySyncPluginKey, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import * as Y from 'yjs'
 import { shortId } from '@/lib/ids'
@@ -31,6 +32,7 @@ import BubbleBar from './BubbleBar.vue'
 import { blockMenu } from './blockMenu'
 import { BlockSelection, currentRange, selectRange } from './blocks'
 import { CTX } from './context'
+import { diffDocs } from './diff'
 import { Keys } from './keys'
 import { looksMarkdown, mdToHtml, toMarkdown } from './markdown'
 import MobileBar from './MobileBar.vue'
@@ -48,8 +50,8 @@ import { insertFiles } from './uploads'
 import { nodeViews } from './views'
 import '@/styles/editor.css'
 
-const p = withDefaults(defineProps<{ id: string; pageId?: string; editable?: boolean; nested?: boolean; spellcheck?: boolean; state?: Uint8Array; placeholder?: string }>(), { editable: true })
-const emit = defineEmits<{ empty: [v: boolean]; refs: [s: Set<string>]; thread: [id: string]; title: []; compose: [] }>()
+const p = withDefaults(defineProps<{ id: string; pageId?: string; editable?: boolean; nested?: boolean; spellcheck?: boolean; state?: Uint8Array; /** 与这个更早的状态对比，标出改动 */ base?: Uint8Array; placeholder?: string }>(), { editable: true })
+const emit = defineEmits<{ empty: [v: boolean]; refs: [s: Set<string>]; thread: [id: string]; title: []; compose: []; diff: [d: { added: number; removed: number }] }>()
 const pid = p.pageId ?? p.id
 const openMode = inject<ComputedRef<OpenMode>>('openMode', computed(() => 'full' as const))
 const scroller = inject<Ref<HTMLElement | null>>('scroller', ref(null))
@@ -91,6 +93,18 @@ const CommentMarks = Extension.create({
     },
     props: { decorations(s) { return commentKey.getState(s) }, handleClick: (_v, _pos, ev) => { const id = (ev.target as HTMLElement).closest?.('[data-thread]')?.getAttribute('data-thread'); if (id && id !== 'draft') { activeThread.value = id; emit('thread', id) } return false } },
   })],
+})
+// ── 与更早的版本对比 ─────────────────────────────────────
+// 内容由协作插件分几步放进来，每次文档变了就重新比一次
+const DiffMarks = Extension.create({
+  name: 'diffMarks',
+  addProseMirrorPlugins() {
+    const old = new Y.Doc()
+    if (p.base!.length) Y.applyUpdate(old, p.base!)
+    const before = yXmlFragmentToProseMirrorRootNode(old.getXmlFragment('default'), this.editor.schema)
+    const compare = (after: PMNode) => { const d = diffDocs(before, after); emit('diff', { added: d.added, removed: d.removed }); return DecorationSet.create(after, d.decorations) }
+    return [new Plugin<DecorationSet>({ state: { init: (_, st) => compare(st.doc), apply: (tr, old_) => (tr.docChanged ? compare(tr.doc) : old_) }, props: { decorations(s) { return this.getState(s) } } })]
+  },
 })
 function comment() {
   const e = editor.value!, b = binding()
@@ -157,6 +171,7 @@ function create() {
         },
       }),
       CommentMarks,
+      ...(p.base ? [DiffMarks] : []),
       ...(live ? [
         Suggest, UndoSteps, Suggesting.configure({ on: () => suggesting.has(pid) && editable.value }),
         Keys.configure({ onTitle: () => emit('title'), onLink: () => bubble.value?.openLink(), onComment: comment, onMenu: () => showBlockMenu(), lastColor: () => bubble.value?.last ?? null }),

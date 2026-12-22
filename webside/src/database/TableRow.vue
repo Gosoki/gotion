@@ -5,7 +5,7 @@ import { t } from '@/lib/i18n'
 import type { Page, Prop } from '@/types'
 import Cell from './Cell.vue'
 
-export interface Col { p: Prop; w: number; left: number | null; last: boolean }
+export interface Col { p: Prop; w: number; left: number | null; last: boolean; wrap?: boolean }
 defineProps<{ row: Page; k: string; n: number; cols: Col[]; gutter: number; depth: number; kids: number; open: boolean; sel?: [number, number] | null; act: number; corner: number; picked: boolean; wrap?: boolean; h: number; writable: boolean; drop: string; comments?: number; tree: boolean; tint?: { row?: string; cells: Record<string, string> } }>()
 const bg = (c?: string) => (c ? { '--bg': `var(--b-${c})` } : undefined)
 const emit = defineEmits<{ toggle: [p: Prop]; open: [e: MouseEvent]; expand: []; pick: [e: MouseEvent]; dragstart: [e: DragEvent] }>()
@@ -17,10 +17,10 @@ const emit = defineEmits<{ toggle: [p: Prop]; open: [e: MouseEvent]; expand: [];
     <div v-for="(c, i) in cols" :key="c.p.id" class="td" role="gridcell" :data-c="c.p.id" :data-i="i" :class="{ gh: c.p.id === '+', fz: c.left !== null, last: c.last, in: sel && i >= sel[0] && i <= sel[1], act: act === i, ti: c.p.type === 'title', multi: h > 40 }" :style="[{ width: c.w + 'px', left: c.left === null ? undefined : c.left + 'px' }, bg(c.p.id === '+' ? undefined : tint?.cells[c.p.id] ?? tint?.row)]">
       <template v-if="c.p.type === 'title'">
         <span v-if="tree" class="tree" :style="{ paddingLeft: depth * 20 + 'px' }"><button class="tw" :class="{ open, off: !kids }" :aria-label="t('展开子项')" @click.stop="emit('expand')"><ChevronRight :size="14" /></button></span>
-        <Cell :row="row" :prop="c.p" :wrap="wrap || h > 40" class="grow" /><span v-if="comments" class="cm"><MessageSquareText :size="13" />{{ comments }}</span>
+        <Cell :row="row" :prop="c.p" :wrap="c.wrap || h > 40" class="grow" /><span v-if="comments" class="cm"><MessageSquareText :size="13" />{{ comments }}</span>
         <button class="op" tabindex="-1" @click.stop="emit('open', $event)" @pointerdown.stop><PanelRight :size="13" />{{ t('打开') }}</button>
       </template>
-      <Cell v-else-if="c.p.id !== '+'" :row="row" :prop="c.p" :wrap="wrap || h > 40" :writable="writable" links @toggle="emit('toggle', c.p)" />
+      <Cell v-else-if="c.p.id !== '+'" :row="row" :prop="c.p" :wrap="c.wrap || h > 40" :writable="writable" links @toggle="emit('toggle', c.p)" />
       <i v-if="corner === i && writable" class="fill" data-fill />
     </div>
   </div>

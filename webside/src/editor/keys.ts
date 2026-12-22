@@ -2,6 +2,7 @@
 import { Extension, type Editor } from '@tiptap/core'
 import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { isChangeOrigin } from '@tiptap/extension-collaboration'
 import { goToNextCell } from '@tiptap/pm/tables'
 import { redo as globalRedo, undo as globalUndo } from '@/store/tx'
 import { BlockSelection, blockAt, currentRange, deleteBlocks, duplicateBlocks, isItem, isList, moveBlocks, selectRange, setBlockAttr, turnInto, nodesIn } from './blocks'
@@ -62,6 +63,13 @@ export const Keys = Extension.create<KeyOptions>({
       'Mod-/': () => { const r = range(); if (!r) return false; run(e, selectRange(e.state.tr, r)); o.onMenu(); return true },
       'Mod-Shift-h': () => { const c = o.lastColor(); return !!c && e.commands.toggleMark(c.mark, { color: c.color }) },
       'Mod-Shift-e': () => { const { from, to, empty } = e.state.selection; if (empty) return false; return e.commands.insertContentAt({ from, to }, { type: 'mathInline', attrs: { latex: e.state.doc.textBetween(from, to, ' ') } }) },
+      'Mod-Alt-t': () => {  // 有展开的就全部收起，否则全部展开
+        const l: { id: string; def: boolean }[] = []
+        e.state.doc.descendants((n) => { if (n.type.name === 'toggle') l.push({ id: n.attrs.id, def: n.attrs.open === true }); return !n.isTextblock })
+        const on = !l.some((x) => isOpen(x.id, x.def))
+        for (const x of l) setOpen(x.id, on)
+        return l.length > 0
+      },
       'Mod-Enter': () => {
         const { $from } = e.state.selection
         for (let d = $from.depth; d > 0; d--) {
@@ -139,6 +147,18 @@ export const Keys = Extension.create<KeyOptions>({
     const editor = this.editor
     return [new Plugin({
       key: new PluginKey('blockSelection'),
+      // 选中整块时别人的改动到了：协作插件只会按文字选区恢复，这里换回整块选区，否则接着按退格会误删
+      appendTransaction: (trs, old, st) => {
+        const s = st.selection
+        if (!(old.selection instanceof BlockSelection) || s instanceof BlockSelection || s.empty || !trs.some((x) => isChangeOrigin(x))) return null
+        return st.tr.setSelection(BlockSelection.between(st.doc, s.from, s.to) ?? Selection.near(s.$to, -1)).setMeta('addToHistory', false)
+      },
+      // 编辑区没有焦点时整块选区没了：浏览器里还留着旧选区，下次点进来光标放不下去
+      view: () => ({ update: (view, old) => {
+        if (!(old.selection instanceof BlockSelection) || view.state.selection instanceof BlockSelection || view.hasFocus()) return
+        const d = getSelection()
+        if (d?.anchorNode && view.dom.contains(d.anchorNode)) d.removeAllRanges()
+      } }),
       props: {
         decorations: (state) => {
           const s = state.selection

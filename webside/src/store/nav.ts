@@ -1,5 +1,5 @@
 /** 页面导航：整页、侧边预览（可当分屏用）、居中预览、新标签页。预览状态写进网址，可后退、可分享。 */
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { router } from '@/router'
 import { mod } from '@/lib/util'
 import { isId } from '@/lib/ids'
@@ -33,6 +33,10 @@ export function openPage(id: string, mode: OpenMode = 'full', hash = '') {
   if (id === currentPageId.value) return
   void router.push({ query: { ...route.value.query, peek: id, as: mode === 'center' ? 'center' : undefined }, hash: hash ? '#' + hash : '' })
 }
+/** 从表格里打开一条时，记下当时看到的顺序，预览里可以直接翻到上一条、下一条。 */
+export const peekOrder = shallowRef<string[]>([])
+export const peekStep = computed(() => { const id = peek.value?.id, l = peekOrder.value, i = id ? l.indexOf(id) : -1; return i < 0 || l.length < 2 ? null : { prev: l[i - 1], next: l[i + 1] } })
+export function stepPeek(d: -1 | 1) { const id = d < 0 ? peekStep.value?.prev : peekStep.value?.next; if (id) void router.replace({ query: { ...route.value.query, peek: id } }) }
 export function closePeek() {
   const { peek: _, as: __, ...q } = route.value.query
   void router.push({ query: q })

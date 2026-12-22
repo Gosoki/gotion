@@ -10,7 +10,7 @@ export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.ma
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 export const mod = (e: KeyboardEvent | MouseEvent) => (isMac ? e.metaKey : e.ctrlKey)
 /** 快捷键显示：'mod+shift+k' → ⌘⇧K / Ctrl+Shift+K */
-export const keyLabel = (s: string) => s.split('+').map((k) => ({ mod: isMac ? '⌘' : 'Ctrl', shift: isMac ? '⇧' : 'Shift', alt: isMac ? '⌥' : 'Alt', enter: '↵', esc: 'Esc' } as Record<string, string>)[k] ?? k.toUpperCase()).join(isMac ? '' : '+')
+export const keyLabel = (s: string) => s.split('+').map((k) => ({ mod: isMac ? '⌘' : 'Ctrl', ctrl: isMac ? '⌃' : 'Ctrl', shift: isMac ? '⇧' : 'Shift', alt: isMac ? '⌥' : 'Alt', enter: '↵', esc: 'Esc' } as Record<string, string>)[k] ?? k.toUpperCase()).join(isMac ? '' : '+')
 
 export async function copyText(s: string) {
   try { await navigator.clipboard.writeText(s) } catch {

@@ -84,6 +84,7 @@ mark { color: inherit; border-radius: 3px; padding: .08em 0; }
 .seg { display: flex; }
 .mm { padding: 34px 18px 18px; text-align: center; overflow: auto; }
 .mm svg { max-width: 100%; height: auto; }
+.hp { padding: 34px 8px 8px; min-width: 0; } .hp iframe { display: block; width: 100%; border: 0; border-radius: var(--r-2); background: #fff; }
 .mm-err { color: var(--danger); font: 12px var(--mono); text-align: left; }
 .m-split { display: grid; grid-template-columns: 1fr 1fr; }
 .hljs-comment, .hljs-quote { color: var(--fg-3); font-style: italic; } .hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-literal { color: var(--c-purple); } .hljs-string, .hljs-attr, .hljs-addition, .hljs-regexp { color: var(--c-green); } .hljs-number, .hljs-symbol, .hljs-variable, .hljs-template-variable { color: var(--c-orange); }
@@ -177,6 +178,9 @@ mark { color: inherit; border-radius: 3px; padding: .08em 0; }
 /* 建议编辑 */
 .doc .sug-ins { text-decoration: underline; text-decoration-color: var(--c-green); text-decoration-thickness: 1.5px; text-underline-offset: 3px; background: color-mix(in srgb, var(--c-green) 11%, transparent); color: inherit; border-radius: 2px; }
 .doc .sug-del { text-decoration: line-through; text-decoration-color: var(--c-red); color: var(--fg-3); background: color-mix(in srgb, var(--c-red) 9%, transparent); border-radius: 2px; }
+.doc .dif-fmt { background: color-mix(in srgb, var(--c-blue) 12%, transparent); border-radius: 2px; }
+.doc .dif-b-fmt { position: relative; }
+.doc .dif-b-fmt::after { content: ""; position: absolute; left: -10px; top: 3px; bottom: 3px; width: 3px; border-radius: 2px; background: var(--c-blue); pointer-events: none; }
 .doc .sug-b-ins, .doc .sug-b-del { position: relative; }
 .doc .sug-b-ins::after, .doc .sug-b-del::after { content: ""; position: absolute; left: -10px; top: 3px; bottom: 3px; width: 3px; border-radius: 2px; background: var(--c-green); pointer-events: none; }
 .doc .sug-b-del::after { background: var(--c-red); }

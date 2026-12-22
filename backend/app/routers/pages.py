@@ -10,7 +10,7 @@ from ..db import write_session
 from ..deps import ClientId, CurUser, Db, OptUser
 from ..derive import backlink_map
 from ..errors import ApiError, bad, forbidden, not_found
-from ..models import (Activity, DbProperty, DbView, Discussion, Doc, Favorite, Member, Page, PageLink, PagePermission, PageVersion, Publish, Reminder, Subscription, User, Visit)
+from ..models import (Activity, DbProperty, DbView, Discussion, Doc, Favorite, Member, Page, PageLink, PagePermission, PageText, PageVersion, Publish, Reminder, Subscription, User, Visit)
 from ..notify import activity, notify
 from ..ops import Tx, run_tx
 from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks
@@ -276,6 +276,18 @@ def copy_to_workspace(pid: str, body: CopyTo, user: CurUser, cid: ClientId):
         t.ws = body.workspace_id
         t.finish()
         return {"id": nid}
+
+
+class Ids(BaseModel):
+    ids: list[str] = Field(max_length=300)
+
+
+@router.post("/pages/excerpts")
+def excerpts(body: Ids, db: Db, user: OptUser):
+    """卡片上的正文预览。看不到的页面直接略过。"""
+    a = Access(db, user.id if user else None)
+    ok = [i for i in dict.fromkeys(body.ids) if a.role(i) >= VIEW and not a.trashed(i)]
+    return {i: x.strip() for i, x in db.execute(select(PageText.page_id, func.substr(PageText.text, 1, 600)).where(PageText.page_id.in_(ok)))}
 
 
 # ── 历史 ─────────────────────────────────────────────────

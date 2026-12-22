@@ -46,11 +46,13 @@ const GHOST = '+', ADDW = 116
 const cols = computed<Col[]>(() => {
   const n = isMobile.value ? 0 : (c.value.freeze ?? 1)
   let left = gutter.value
-  const out = db.shown.value.map((p, i) => { const w = widthOf(p), x: Col = { p, w, left: i < n ? left : null, last: i === n - 1 }; left += w; return x })
+  const out = db.shown.value.map((p, i) => { const w = widthOf(p), x: Col = { p, w, left: i < n ? left : null, last: i === n - 1, wrap: c.value.wraps?.[p.id] ?? c.value.wrap }; left += w; return x })
   if (db.structural.value && db.writable.value) out.push({ p: { id: GHOST, database_id: db.id, name: '', type: 'text', config: {}, position: '' }, w: ADDW, left: null, last: false })
   return out
 })
 const real = computed(() => cols.value.filter((x) => x.p.id !== GHOST))
+/** 有任何一列换行，行高就要按内容量 */
+const wrapping = computed(() => real.value.some((x) => x.wrap))
 const width = computed(() => gutter.value + real.value.reduce((s, x) => s + x.w, 0))
 const saveWidth = (id: string, w: number) => { db.set({ widths: { ...c.value.widths, [id]: Math.round(w) } }, t('调整列宽')); const { [id]: _, ...r } = live.value; live.value = r }
 function resize(e: PointerEvent, p: Prop) {
@@ -134,7 +136,7 @@ const items = computed<Item[]>(() => {
 const nav = computed(() => items.value.filter((x) => x.k === 'row')), index = computed(() => new Map(nav.value.map((x, i) => [x.key, i])))
 const rowH = computed(() => ({ short: isMobile.value ? 40 : 34, medium: 56, tall: 88 })[c.value.row_height ?? 'short'])
 const v = useVirtual({ count: () => items.value.length, key: (i) => items.value[i]!.key, size: (i) => { const x = items.value[i]!; return x.k === 'row' ? rowH.value : x.k === 'group' ? 46 : 34 }, el: rowsEl, scroller: () => outer.value ?? document.scrollingElement as HTMLElement })
-watch(() => [c.value.wrap, rowH.value], v.forget)
+watch(() => [c.value.wrap, c.value.wraps, rowH.value], v.forget)
 const calcs = computed(() => { const m = new Map<string, string>(); for (const x of items.value) if (x.k === 'calc') for (const [id, fn] of Object.entries(c.value.calc ?? {})) { const p = db.d.props.get(id); if (p) m.set(x.key + id, showCalc(fn, calc(fn, x.g?.rows ?? db.rows.value, p), p)) } return m })
 const toggleGroup = (g: Group) => db.set({ collapsed: collapsed.value.has(g.key) ? c.value.collapsed!.filter((x: string) => x !== g.key) : [...(c.value.collapsed ?? []), g.key] }, t('折叠分组'))
 const groupMenu = (e: MouseEvent, g: Group) => openMenu(e, [{ icon: EyeOff, label: t('隐藏此组'), run: () => db.set({ group: { ...c.value.group!, hidden: [...(c.value.group!.hidden ?? []), g.key] } }) }, { label: t('全部折叠'), run: () => db.set({ collapsed: db.groups.value!.map((x) => x.key) }) }, { label: t('全部展开'), run: () => db.set({ collapsed: undefined }) }])
@@ -290,7 +292,7 @@ function key(e: KeyboardEvent) {
     case 'Escape': e.preventDefault(); e.stopPropagation(); clear(); catcher.value?.blur(); break
     case 'Delete': case 'Backspace': e.preventDefault(); if (m) { pickRange() } else wipe(); break
     default:
-      if (m && e.key.toLowerCase() === 'a') { e.preventDefault(); anc.value = { key: nav.value[0]!.key, col: cols.value[0]!.p.id }; cur.value = { key: nav.value[last]!.key, col: cols.value[lc]!.p.id } } else if (m && e.key.toLowerCase() === 'd') { e.preventDefault(); fillDown() }
+      if (m && e.key.toLowerCase() === 'a') { e.preventDefault(); anc.value = { key: nav.value[0]!.key, col: cols.value[0]!.p.id }; cur.value = { key: nav.value[last]!.key, col: cols.value[lc]!.p.id } } else if (m && e.key.toLowerCase() === 'd') { e.preventDefault(); fillDown() } else if (m && !e.shiftKey && e.key.toLowerCase() === 'r' && r.c0 !== r.c1) { e.preventDefault(); fillRight() }
       return
   }
   e.stopPropagation()
@@ -370,6 +372,16 @@ async function paste(e: ClipboardEvent) {
   void nextTick(() => { const x = nav.value[Math.min(r.r0 + H - 1, nav.value.length - 1)], k = real.value[Math.min(r.c0 + W - 1, real.value.length - 1)]; if (x && k) { anc.value = { key: nav.value[r.r0]!.key, col: cols.value[r.c0]!.p.id }; cur.value = { key: x.key, col: k.p.id } } })
 }
 function fillDown() { const r = range.value!; if (!db.writable.value || r.r0 === r.r1) return; const src = nav.value[r.r0]!.row!, ps = cells().ps.filter(isEditable); setMany(nav.value.slice(r.r0 + 1, r.r1 + 1).flatMap((x) => ps.map((p) => ({ id: x.row!.id, p, v: rawOf(src, p) ?? null }))), [], t('向下填充')) }
+/** 向右填充：每行最左一格的内容写到右边，等同于复制后粘贴 */
+function fillRight() {
+  if (!db.writable.value) return
+  const { rows, ps } = cells(), [src, ...to] = ps, pool = new Pool()
+  if (!src) return
+  let skipped = 0
+  const list = rows.flatMap((r) => to.filter(isEditable).flatMap((p) => { const v = fromClip({ t: toText(r, src), type: src.type, prop: src.id, db: db.id, v: rawOf(r, src) ?? null }, p, pool); if (v === undefined) { skipped++; return [] } return [{ id: r.id, p, v }] }))
+  setMany(list, pool.ops(), t('向右填充'))
+  if (skipped) toast(t('有 {n} 个单元格的内容与属性类型不符，已跳过', { n: skipped }))
+}
 
 // ── 鼠标 ─────────────────────────────────────────────────
 const hitCell = (x: number, y: number) => { const el = document.elementFromPoint(x, y), td = el?.closest<HTMLElement>('.td'), tr = el?.closest<HTMLElement>('.tr'); return td && tr && rowsEl.value?.contains(tr) ? { n: Number(tr.dataset.n), i: Number(td.dataset.i) } : null }
@@ -523,7 +535,7 @@ defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: 
       <div ref="rowsEl" class="rows" :style="{ height: v.total.value + 'px', minWidth: width + ADDW + 'px' }">
         <div :style="{ height: v.offsets.value[v.range.value[0]] + 'px' }" />
         <template v-for="x in visible" :key="x.key">
-          <TableRow v-if="x.k === 'row'" :ref="(el: any) => c.wrap && v.measure(el?.$el ?? null, x.key)" :row="x.row!" :k="x.key" :n="x.n" :cols="cols" :gutter="gutter" :depth="x.depth" :kids="x.kids" :open="x.open" :tree="!!sub" :sel="selOf(x.n)" :act="actOf(x.n)" :corner="range && !editing && fillTo === null && x.n === range.r1 && range.c1 < real.length ? range.c1 : -1" :picked="picked.has(x.row!.id)" :wrap="c.wrap" :h="rowH" :writable="db.writable.value" :drop="dropOf(x.key)" :comments="props.comments[x.row!.id]" :tint="db.tint(x.row!)" @toggle="setValue(x.row!.id, $event, !rawOf(x.row!, $event))" @open="db.open(x.row!.id, $event)" @expand="expand(x.row!.id)" @pick="pick(x, $event)" @dragstart="dragRow(x, $event)" />
+          <TableRow v-if="x.k === 'row'" :ref="(el: any) => wrapping && v.measure(el?.$el ?? null, x.key)" :row="x.row!" :k="x.key" :n="x.n" :cols="cols" :gutter="gutter" :depth="x.depth" :kids="x.kids" :open="x.open" :tree="!!sub" :sel="selOf(x.n)" :act="actOf(x.n)" :corner="range && !editing && fillTo === null && x.n === range.r1 && range.c1 < real.length ? range.c1 : -1" :picked="picked.has(x.row!.id)" :wrap="wrapping" :h="rowH" :writable="db.writable.value" :drop="dropOf(x.key)" :comments="props.comments[x.row!.id]" :tint="db.tint(x.row!)" @toggle="setValue(x.row!.id, $event, !rawOf(x.row!, $event))" @open="db.open(x.row!.id, $event)" @expand="expand(x.row!.id)" @pick="pick(x, $event)" @dragstart="dragRow(x, $event)" />
           <div v-else-if="x.k === 'group'" class="gr" :data-g="x.key" :class="{ over: dropOf(x.key) }"><div class="stick" :style="{ left: (inline ? 4 : gutter - 26) + 'px' }"><button class="icon-btn sm" :aria-label="t('折叠')" @click="toggleGroup(x.g!)"><component :is="x.open ? ChevronDown : ChevronRight" :size="16" /></button><GroupLabel :group="x.g!" /><span class="dimmer num">{{ x.g!.rows.length }}</span><span class="ga"><button v-if="db.writable.value" class="icon-btn sm" :aria-label="t('在此组新建')" @click="insertRow({ group: x.g })"><Plus :size="15" /></button><button class="icon-btn sm" :aria-label="t('更多')" @click="groupMenu($event, x.g!)"><MoreHorizontal :size="15" /></button></span></div></div>
           <div v-else-if="x.k === 'new'" class="nr" :data-g="x.key" :class="{ over: dropOf(x.key) }" :style="{ paddingLeft: gutter + 'px' }"><button :style="{ left: gutter + 'px', paddingLeft: 9 + x.depth * 20 + 'px' }" @click="insertRow({ group: x.g, parent: x.parent })"><Plus :size="15" />{{ x.parent ? t('新建子项') : t('新建') }}</button></div>
           <div v-else class="cr"><div class="gut" :style="{ width: gutter + 'px' }" /><button v-for="(k, i) in real" :key="k.p.id" class="cc" :class="{ fz: k.left !== null, set: c.calc?.[k.p.id] }" :style="{ width: k.w + 'px', left: k.left === null ? undefined : k.left + 'px' }" @click="openMenu($event, () => calcMenu(db, k.p), { placement: 'top-start' })"><template v-if="c.calc?.[k.p.id]"><small>{{ calcLabel(c.calc[k.p.id]!) }}</small><b class="num">{{ calcs.get(x.key + k.p.id) }}</b></template><small v-else-if="i === 0 && !x.g" class="num ct">{{ t('{n} 项', { n: db.total.value }) }}</small><small v-else class="ph">{{ t('统计') }}</small></button></div>

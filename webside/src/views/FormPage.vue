@@ -4,15 +4,16 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, get, post } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { coverStyle } from '@/page/covers'
+import { session } from '@/store/session'
 import { toastError } from '@/store/ui'
 import FormField, { type Question } from '@/database/FormField.vue'
 import { visible } from '@/database/questions'
 import PageIcon from '@/ui/PageIcon.vue'
 
 const p = defineProps<{ id: string }>()
-const form = ref<{ title: string; description: string; icon?: string; cover?: string; submit_label?: string; done_message?: string; questions: Question[] } | null>(null), missing = ref(false), done = ref(false), busy = ref(false)
+const form = ref<{ title: string; description: string; icon?: string; cover?: string; submit_label?: string; done_message?: string; record_user?: boolean; questions: Question[] } | null>(null), missing = ref(false), done = ref(false), busy = ref(false)
 const vals = reactive<Record<string, any>>({}), errors = reactive<Record<string, string>>({})
-onMounted(async () => { try { form.value = await get(`/forms/${p.id}`, { quiet401: true }); document.title = form.value!.title } catch { missing.value = true } })
+onMounted(async () => { try { form.value = await get(`/forms/${p.id}`, { quiet401: true }); document.title = form.value!.title } catch (e) { if ((e as ApiError).code === 'login_required') location.href = `/login?next=${encodeURIComponent(location.pathname)}`; else missing.value = true } })
 const asked = computed(() => visible(form.value?.questions ?? [], vals))
 async function submit() {
   for (const k of Object.keys(errors)) delete errors[k]
@@ -36,6 +37,7 @@ function again() { for (const k of Object.keys(vals)) delete vals[k]; done.value
           <header><PageIcon v-if="form.icon" :icon="form.icon" :size="52" /><h1>{{ form.title }}</h1><p v-if="form.description" class="dim">{{ form.description }}</p></header>
           <div v-for="q in asked" :id="'f-' + q.id" :key="q.id"><FormField :q="q" :model-value="vals[q.id]" :error="errors[q.id]" @update:model-value="vals[q.id] = $event; delete errors[q.id]" /></div>
           <button class="btn primary lg" :disabled="busy" style="justify-self: start">{{ form.submit_label || t('提交') }}</button>
+          <small v-if="form.record_user && session.user" class="dim">{{ t('以 {name} 的身份提交', { name: session.user.name }) }}</small>
         </template>
       </form>
       <footer>{{ t('由 Gotion 提供 · 请不要在表单里填写密码') }}</footer>

@@ -129,6 +129,22 @@ async def ws(socket: WebSocket, workspace: str, client: str = ""):
     await hub.handle(socket, *who, workspace, client[:64])
 
 
+# 代码块里的 HTML 预览：放进独立来源的沙箱页，脚本能跑，但读不到 Cookie、也碰不到外面的页面
+SANDBOX = """<!doctype html><meta charset="utf-8"><script>
+addEventListener("message", (e) => {
+  document.open()
+  document.write(e.data + "<script>new ResizeObserver(() => parent.postMessage({ gotionHeight: Math.ceil(document.documentElement.getBoundingClientRect().height) }, '*')).observe(document.documentElement)<\\/script>")
+  document.close()
+}, { once: true })
+parent.postMessage({ gotionReady: true }, "*")
+</script>"""
+
+
+@app.get("/api/sandbox", include_in_schema=False)
+def sandbox():
+    return HTMLResponse(SANDBOX, headers={"Cache-Control": "public, max-age=3600", "X-Frame-Options": "SAMEORIGIN", "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-modals; frame-ancestors 'self'"})
+
+
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
 def api_404(path: str):
     raise ApiError(404, "not_found", path)

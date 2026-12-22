@@ -55,6 +55,11 @@ defineExpose({ insertRow: () => db.create({ open: true }) })
           <div v-if="cur === q.id" class="row acts"><button role="switch" :aria-checked="!!(q.required)" class="sw" @click.stop="upd(q.id, { required: !q.required || undefined })"><i class="switch" :class="{ on: q.required }" />{{ t('必填') }}</button><button role="switch" :aria-checked="!!(q.long)" v-if="db.d.props.get(q.id)!.type === 'text'" class="sw" @click.stop="upd(q.id, { long: !q.long || undefined })"><i class="switch" :class="{ on: q.long }" />{{ t('长回答') }}</button><span class="grow" /><button class="icon-btn sm" :aria-label="t('隐藏')" @click.stop="upd(q.id, { hidden: !q.hidden || undefined })"><component :is="q.hidden ? EyeOff : Eye" :size="15" /></button><button class="icon-btn sm" :aria-label="t('从表单移除')" @click.stop="save(qs.filter((x) => x.id !== q.id))"><X :size="15" /></button></div>
         </div>
         <button class="btn" style="justify-self: start" @click="add"><Plus :size="15" />{{ t('添加问题') }}</button>
+        <div v-if="c.public" class="who">
+          <button role="switch" :aria-checked="!!c.members_only" class="sw" @click="db.set({ members_only: c.members_only ? undefined : true })"><i class="switch" :class="{ on: c.members_only }" />{{ t('只有空间成员能填') }}</button>
+          <button role="switch" :aria-checked="!!c.record_user" class="sw" @click="db.set({ record_user: c.record_user ? undefined : true })"><i class="switch" :class="{ on: c.record_user }" />{{ t('记录是谁填的') }}</button>
+          <small class="dim">{{ t('打开后，登录成员提交的条目，创建者记为提交的人；没登录的人提交的，算在表单创建者名下') }}</small>
+        </div>
         <div class="foot"><label class="field"><span class="label">{{ t('提交按钮') }}</span><input class="input sm" :value="c.submit_label" :placeholder="t('提交')" @change="db.set({ submit_label: val($event) || undefined })"></label><label class="field"><span class="label">{{ t('提交后显示') }}</span><input class="input sm" :value="c.done_message" :placeholder="t('已收到，谢谢！')" @change="db.set({ done_message: val($event) || undefined })"></label></div>
       </template>
     </div>
@@ -72,6 +77,7 @@ h2, .tt { font-size: 26px; font-weight: 700; } .tt, .ds { width: 100%; border: 0
 .grip { position: absolute; left: -14px; top: 16px; color: var(--fg-4); cursor: grab; opacity: 0; } .q:hover .grip { opacity: 1; }
 .acts { gap: 16px; } .sw { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg-2); }
 .when { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 13px; } .when .input { width: auto; max-width: 260px; } .chip { height: 26px; padding: 0 10px; border-radius: 13px; box-shadow: 0 0 0 1px var(--line-2); } .chip.on { background: var(--accent-soft); color: var(--accent-text); box-shadow: 0 0 0 1px var(--accent); }
+.who { display: flex; flex-wrap: wrap; gap: 8px 20px; border-top: 1px solid var(--line); padding-top: 18px; } .who small { flex-basis: 100%; } .who + .foot { border-top: 0; padding-top: 0; }
 .foot { display: grid; grid-template-columns: 1fr 1.6fr; gap: 14px; border-top: 1px solid var(--line); padding-top: 18px; }
 @media (max-width: 760px) { .fv { padding-inline: 12px; } .sheet { padding: 22px 20px; } }
 </style>

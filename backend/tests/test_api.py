@@ -10,7 +10,7 @@ from sqlalchemy import update
 
 from app import automations, jobs, ydoc
 from app.db import read_session, write_session
-from app.models import Automation, Page, Reminder
+from app.models import Automation, Page, PageText, Reminder
 from app.util import new_id, now, pos_between, pos_sequence, query_terms, search_tokens
 from tests.conftest import TestClient, User, app
 
@@ -458,6 +458,35 @@ def test_form(owner):
     assert [r["title"] for r in rows(owner, d).values()] == ["小明"]
     owner.tx({"op": "view.update", "id": v, "set": {"config": {"public": None}}})
     assert anon.get(f"/api/forms/{v}").status_code == 404
+
+
+def test_form_records_member(owner, member, outsider):
+    """登录成员提交时可以记为本人；也可以只让空间成员填。"""
+    d, v = owner.database("报销"), new_id()
+    owner.tx({"op": "view.create", "database_id": d, "id": v, "type": "form", "name": "表单", "config": {"public": True}})
+    anon = TestClient(app, headers={"X-Gotion": "1"})
+    send = lambda c, title: c.post(f"/api/forms/{v}", json={"values": {"title": title}}).status_code
+    assert send(member.http, "默认") == 200
+    owner.tx({"op": "view.update", "id": v, "set": {"config": {"record_user": True}}})
+    assert [send(member.http, "成员"), send(outsider.http, "外人"), send(anon, "匿名")] == [200, 200, 200]
+    assert {r["title"]: r["created_by"] for r in rows(owner, d).values()} == {"默认": owner.id, "成员": member.id, "外人": owner.id, "匿名": owner.id}
+    owner.tx({"op": "view.update", "id": v, "set": {"config": {"members_only": True}}})
+    assert [send(member.http, "x"), send(outsider.http, "x"), send(anon, "x")] == [200, 404, 401]
+    assert anon.get(f"/api/forms/{v}").json()["code"] == "login_required"
+
+
+def test_excerpts_respect_access(owner, outsider):
+    p = owner.page("有正文")
+    with write_session() as db:
+        db.merge(PageText(page_id=p, text="开头" + "字" * 1000))
+    ask = lambda u: u.http.post("/api/pages/excerpts", json={"ids": [p, new_id()]}).json()
+    assert ask(owner)[p].startswith("开头字") and len(ask(owner)[p]) == 600
+    assert ask(outsider) == {}
+
+
+def test_html_preview_is_isolated(owner):
+    r = owner.http.get("/api/sandbox")
+    assert "sandbox allow-scripts" in r.headers["content-security-policy"] and "allow-same-origin" not in r.headers["content-security-policy"]
 
 
 def test_original_without_suggestions():

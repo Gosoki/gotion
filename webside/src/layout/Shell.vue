@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } fr
 import { useRouter } from 'vue-router'
 import { t } from '@/lib/i18n'
 import { isInput, mod } from '@/lib/util'
-import { activePageId, currentPageId, openPage, peek } from '@/store/nav'
+import { activePageId, currentPageId, openPage, peek, peekStep, stepPeek } from '@/store/nav'
 import { ancestors, rec, ws } from '@/store/records'
 import { session } from '@/store/session'
 import { redo, undo } from '@/store/tx'
@@ -59,6 +59,7 @@ function keys(e: KeyboardEvent) {
   else if (m && k === '[') run(() => router.back())
   else if (m && k === ']') run(() => router.forward())
   else if (m && e.shiftKey && k === 'u') run(() => { const up = ancestors(currentPageId.value).at(-1); void router.push(up ? `/p/${up.id}` : '/') })
+  else if (e.ctrlKey && e.shiftKey && (k === 'j' || k === 'k') && peekStep.value) run(() => stepPeek(k === 'k' ? -1 : 1))
   else if (m && e.altKey && e.code === 'KeyL') run(() => { if (activePageId.value) void copyLink(activePageId.value) })
   else if (m && e.altKey && e.code === 'KeyP') run(() => { if (rec.get(activePageId.value)?.kind === 'page') panels.presenting = activePageId.value })
   else if (m && e.altKey && e.code === 'KeyS') run(() => { const id = activePageId.value; if (rec.get(id)?.kind === 'page' && can(id, 'content')) toggleSuggesting(id) })

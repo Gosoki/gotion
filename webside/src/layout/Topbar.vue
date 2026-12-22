@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { BadgeCheck, Clock, CloudOff, Eye, Download, Ellipsis, Import, Lock, LockOpen, Maximize2, Menu as MenuIcon, MessageSquareText, PanelLeft, PanelRight, Presentation, RefreshCw, Square, Star, Undo2, X, Bell, ListTree, MoveHorizontal, PencilLine, ALargeSmall, Printer } from '@lucide/vue'
+import { BadgeCheck, ChevronDown, ChevronUp, Clock, CloudOff, Eye, Download, Ellipsis, Import, Lock, LockOpen, Maximize2, Menu as MenuIcon, MessageSquareText, PanelLeft, PanelRight, Presentation, RefreshCw, Square, Star, Undo2, X, Bell, ListTree, MoveHorizontal, PencilLine, ALargeSmall, Printer } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { put } from '@/lib/api'
 import { ago, formatStamp } from '@/lib/dates'
 import { t } from '@/lib/i18n'
 import { download, keyLabel } from '@/lib/util'
 import { detailOf, patchDetail } from '@/store/details'
-import { clickMode, closePeek, openPage, setPeekMode } from '@/store/nav'
+import { clickMode, closePeek, openPage, peekStep, setPeekMode, stepPeek } from '@/store/nav'
 import { pageMenu } from '@/store/pageMenu'
 import { viewers, words } from '@/store/presence'
-import { ancestors, isFavorite, member, rec, ws } from '@/store/records'
+import { ancestors, isFavorite, kids, member, rec, ws } from '@/store/records'
 import { session } from '@/store/session'
 import { offline } from '@/store/socket'
 import { suggesting, toggleSuggesting } from '@/store/suggesting'
@@ -37,6 +37,9 @@ const share = ref<Element | null>(null)
 const editor = computed(() => member(page.value?.updated_by))
 
 function middle(e: Event) { openMenu(e, trail.value.slice(1, -1).map((x): MenuItem => ({ emoji: x.icon ?? '📄', label: pageTitle(x as any), run: () => openPage(x.id) }))) }
+/** 点路径里的斜杠：看这一级还有哪些页面 */
+const root = computed(() => (ts.value ? `ts:${ts.value.id}` : 'me'))
+function siblings(e: Event, key: string) { openMenu(e, () => kids(key).map((x): MenuItem => ({ emoji: x.icon ?? '📄', label: pageTitle(x), checked: x.id === p.id || trail.value.some((a) => a.id === x.id), run: () => openPage(x.id, p.peek) })), { search: kids(key).length > 8 }) }
 const setting = (k: string, v: unknown) => void commit({ op: 'page.update', id: p.id, set: { settings: { [k]: v } } }, { label: t('更改页面设置') })
 function more(e: Event) {
   const s = page.value?.settings ?? {}, edit = can(p.id, 'edit'), isDoc = page.value?.kind === 'page'
@@ -85,15 +88,16 @@ const status = computed(() => (stuck.value || offline.value ? 'offline' : saving
       <button v-tip="t('关闭') + '|Esc'" class="icon-btn" @click="closePeek"><X :size="17" /></button>
       <button v-tip="t('展开为整页')" class="icon-btn" @click="openPage(id)"><Maximize2 :size="15" /></button>
       <button v-tip="peek === 'side' ? t('居中显示') : t('侧边显示')" class="icon-btn" @click="setPeekMode(peek === 'side' ? 'center' : 'side')"><component :is="peek === 'side' ? Square : PanelRight" :size="15" /></button>
+      <template v-if="peekStep"><button v-tip="t('上一条') + '|' + keyLabel('ctrl+shift+k')" class="icon-btn" :disabled="!peekStep.prev" @click="stepPeek(-1)"><ChevronUp :size="17" /></button><button v-tip="t('下一条') + '|' + keyLabel('ctrl+shift+j')" class="icon-btn" :disabled="!peekStep.next" @click="stepPeek(1)"><ChevronDown :size="17" /></button></template>
     </template>
     <button v-else-if="isMobile" class="icon-btn" :aria-label="t('打开侧边栏')" @click="panels.sidebarMobile = true"><MenuIcon :size="19" /></button>
     <button v-else-if="!prefs.sidebarOpen" v-tip="t('展开侧边栏') + '|' + keyLabel('mod+\\')" class="icon-btn" @click="prefs.sidebarOpen = true"><PanelLeft :size="17" /></button>
     <nav class="crumbs" :aria-label="t('路径')">
-      <template v-if="ts && !isMobile"><span class="crumb plain"><PageIcon v-if="ts.icon" :icon="ts.icon" :size="15" />{{ ts.name }}</span><i>/</i></template>
+      <template v-if="ts && !isMobile"><span class="crumb plain"><PageIcon v-if="ts.icon" :icon="ts.icon" :size="15" />{{ ts.name }}</span><button v-if="kids(root).length" v-tip="t('同级页面')" class="sl" @click="siblings($event, root)">/</button><i v-else>/</i></template>
       <template v-for="(c, i) in crumbs" :key="i">
         <button v-if="!c" class="crumb" @click="middle">…</button>
         <button v-else class="crumb" @click="openPage(c.id, clickMode($event, peek))"><PageIcon v-if="c.icon" :icon="c.icon" :size="16" /><span class="ellipsis">{{ pageTitle(c as any) }}</span></button>
-        <i>/</i>
+        <button v-if="c && kids(c.id).length" v-tip="t('同级页面')" class="sl" @click="siblings($event, c.id)">/</button><i v-else>/</i>
       </template>
       <span v-if="page" class="crumb cur"><PageIcon v-if="page.icon" :icon="page.icon" :size="16" /><span class="ellipsis">{{ pageTitle(page) }}</span></span>
       <VerifiedBadge :of="page?.settings" />
@@ -118,7 +122,7 @@ const status = computed(() => (stuck.value || offline.value ? 'offline' : saving
 .crumb { display: flex; align-items: center; gap: 5px; padding: 3px 6px; border-radius: var(--r-1); min-width: 0; max-width: 200px; color: var(--fg-2); white-space: nowrap; }
 .crumb:not(.plain, .cur):hover { background: var(--bg-hover); color: var(--fg); }
 .cur { color: var(--fg); max-width: 300px; flex-shrink: 1; }
-i { color: var(--fg-4); font-style: normal; }
+i, .sl { color: var(--fg-4); font-style: normal; } .sl { padding: 2px 5px; border-radius: var(--r-1); flex: none; } .sl:hover { background: var(--bg-hover); color: var(--fg); }
 .st { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--fg-3); padding: 0 8px; }
 .off { color: var(--warn); }
 .spin { animation: spin 1.4s linear infinite; }
@@ -128,5 +132,5 @@ i { color: var(--fg-4); font-style: normal; }
 .icon-btn { position: relative; }
 .n { position: absolute; top: 1px; right: 0; min-width: 14px; height: 14px; border-radius: 7px; background: var(--accent); color: var(--accent-fg); font: 600 9.5px/14px var(--font); text-align: center; padding: 0 3px; }
 @media (max-width: 900px) { .edited { display: none; } }
-@media (max-width: 760px) { .crumb:not(.cur), i { display: none; } .topbar { gap: 0; padding: 0 4px; } }
+@media (max-width: 760px) { .crumb:not(.cur), i, .sl { display: none; } .topbar { gap: 0; padding: 0 4px; } }
 </style>

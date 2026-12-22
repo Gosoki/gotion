@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { MoreHorizontal } from '@lucide/vue'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watchEffect } from 'vue'
 import { t } from '@/lib/i18n'
 import { mod } from '@/lib/util'
 import { coverStyle } from '@/page/covers'
+import { excerpt, needExcerpt } from '@/store/excerpts'
 import { thumb } from '@/store/files'
 import { commit } from '@/store/tx'
 import { openMenu } from '@/store/ui'
@@ -25,11 +26,14 @@ const tint = computed(() => db.tint(p.row)), bg = (c?: string) => (c ? { '--bg-r
 const done = computed(() => { const s = db.props.value.find((x) => x.type === 'status'); return isDone(p.row, s) })
 const image = computed<string | null>(() => {
   const c = db.config.value.card_cover
-  if (!c || !p.cover) return null
+  if (!c || !p.cover || c === 'content') return null
   if (c === 'cover') return p.row.cover ?? null
   const f = ((p.row.props?.[c] ?? []) as { url: string; mime?: string }[]).find((x) => x.mime?.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg)(\?|$)/i.test(x.url))
   return f?.url ?? null
 })
+/** 卡片预览选了「页面内容」：显示正文开头，空白页不占地方 */
+const body = computed(() => (p.cover && db.config.value.card_cover === 'content' ? excerpt(p.row.id) : ''))
+watchEffect(() => { if (p.cover && db.config.value.card_cover === 'content') needExcerpt(p.row) })
 function click(e: MouseEvent) { if (renaming.value) return; if ((e.shiftKey || (mod(e) && p.picked)) || p.picked) { emit('pick', e); return } db.open(p.row.id, e) }
 function rename() { renaming.value = true; void nextTick(() => { const el = box.value?.querySelector<HTMLElement>('.ed'); if (el) { el.focus(); getSelection()?.selectAllChildren(el); getSelection()?.collapseToEnd() } }) }
 function finish(e: Event) { if (!renaming.value) return; renaming.value = false; const s = (e.target as HTMLElement).innerText.replace(/\n/g, ' ').trim(); if (s !== p.row.title) void commit({ op: 'page.update', id: p.row.id, set: { title: s } }, { label: t('重命名') }) }
@@ -39,7 +43,8 @@ defineExpose({ rename })
 
 <template>
   <div ref="box" class="card" :class="{ picked }" :style="bg(tint?.row)" :data-row="row.id" tabindex="0" @click="click" @keydown.enter.self="db.open(row.id)" @keydown.space.self.prevent="db.open(row.id, undefined, 'side')" @keydown.f2.self="rename" @contextmenu="menu">
-    <div v-if="cover && db.config.value.card_cover" class="cv" :class="{ none: !image }" :style="image ? { ...coverStyle(/^[gp]:/.test(image) ? image : thumb(image, 420), row.settings?.cover_pos), ...(db.config.value.cover_fit === 'contain' ? { backgroundSize: 'contain', backgroundRepeat: 'no-repeat' } : {}) } : undefined"><PageIcon v-if="!image && row.icon" :icon="row.icon" :size="34" /></div>
+    <div v-if="body" class="cb">{{ body }}</div>
+    <div v-else-if="cover && db.config.value.card_cover && db.config.value.card_cover !== 'content'" class="cv" :class="{ none: !image }" :style="image ? { ...coverStyle(/^[gp]:/.test(image) ? image : thumb(image, 420), row.settings?.cover_pos), ...(db.config.value.cover_fit === 'contain' ? { backgroundSize: 'contain', backgroundRepeat: 'no-repeat' } : {}) } : undefined"><PageIcon v-if="!image && row.icon" :icon="row.icon" :size="34" /></div>
     <div class="in">
       <div class="tt" :class="{ done }"><PageIcon v-if="row.icon" :icon="row.icon" :size="17" /><span v-if="renaming" class="ed" contenteditable="plaintext-only" @blur="finish" @keydown.enter.prevent="($event.target as HTMLElement).blur()" @keydown.esc.stop="renaming = false" @click.stop>{{ row.title }}</span><span v-else>{{ pageTitle(row) }}</span></div>
       <div v-for="x in shown" :key="x.id" class="pr" :class="{ tn: tint?.cells[x.id] }" :style="tint?.cells[x.id] ? { background: `var(--b-${tint.cells[x.id]})` } : undefined"><Cell :row="row" :prop="x" wrap links :writable="db.writable.value" @toggle="setValue(row.id, x, !row.props?.[x.id])" /><span v-if="x.type === 'checkbox'" class="dim">{{ x.name }}</span></div>
@@ -54,6 +59,7 @@ defineExpose({ rename })
 .card:hover { box-shadow: 0 0 0 1px var(--line-2), 0 3px 10px rgba(40, 34, 20, .07); }
 .picked { box-shadow: 0 0 0 2px var(--accent) !important; background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg-raise); }
 .cv { height: 124px; background-color: var(--bg-soft); background-position: center; display: grid; place-items: center; border-bottom: 1px solid var(--line); }
+.cb { height: 124px; padding: 11px 12px 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.55; color: var(--fg-2); background: var(--bg-soft); border-bottom: 1px solid var(--line); -webkit-mask-image: linear-gradient(#000 72%, transparent); mask-image: linear-gradient(#000 72%, transparent); }
 .in { padding: 9px 11px 10px; display: grid; gap: 6px; font-size: 13px; }
 .tt { display: flex; align-items: flex-start; gap: 6px; font-size: 14px; font-weight: 550; line-height: 1.42; overflow-wrap: anywhere; padding-right: 14px; }
 .tt > :first-child:not(:last-child) { margin-top: 1px; }

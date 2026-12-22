@@ -11,7 +11,7 @@ from .. import security, serialize, settings, tabular
 from ..db import write_session
 from ..deps import ClientId, CurUser, Db, OptUser
 from ..errors import ApiError, bad, not_found
-from ..models import Automation, DbProperty, DbView, Page
+from ..models import Automation, DbProperty, DbView, Member, Page
 from ..ops import Tx
 from ..perms import CONTENT, EDIT, ROLE_NAMES, VIEW, Access
 from ..util import fast, new_id, now
@@ -218,13 +218,18 @@ def _blank(v) -> bool:
 FORM_TYPES = {"title", "text", "number", "select", "multi_select", "status", "date", "checkbox", "url", "email", "phone"}
 
 
-def _form(db, vid: str) -> tuple[DbView, Page]:
+def _form(db, vid: str, user) -> tuple[DbView, Page]:
     v = db.get(DbView, vid)
     if v is None or v.type != "form" or not (v.config or {}).get("public"):
         raise not_found("form")
     p = db.get(Page, v.database_id)
     if p is None or Access(db, None).trashed(p.id):
         raise not_found("form")
+    if v.config.get("members_only"):
+        if user is None:
+            raise ApiError(401, "login_required")
+        if db.get(Member, (p.workspace_id, user.id)) is None:
+            raise not_found("form")
     return v, p
 
 
@@ -250,10 +255,10 @@ def _visible(qs: list[tuple[dict, DbProperty]], vals: dict) -> list[tuple[dict, 
 
 
 @router.get("/forms/{vid}")
-def form_get(vid: str, db: Db):
-    v, p = _form(db, vid)
+def form_get(vid: str, db: Db, user: OptUser):
+    v, p = _form(db, vid, user)
     c = v.config or {}
-    return {"id": v.id, "title": c.get("title") or v.name or p.title, "description": c.get("description") or "", "icon": p.icon, "cover": p.cover, "submit_label": c.get("submit_label"), "done_message": c.get("done_message"),
+    return {"id": v.id, "title": c.get("title") or v.name or p.title, "description": c.get("description") or "", "icon": p.icon, "cover": p.cover, "submit_label": c.get("submit_label"), "done_message": c.get("done_message"), "record_user": bool(c.get("record_user")),
             "questions": [{"id": s.id, "type": s.type, "name": x.get("label") or s.name, "description": x.get("description") or s.description or "", "required": bool(x.get("required")), "long": bool(x.get("long")), "when": x.get("when"),
                            "options": (s.config or {}).get("options", [])} for x, s in _questions(db, v)]}
 
@@ -265,7 +270,7 @@ class FormSubmit(BaseModel):
 @router.post("/forms/{vid}")
 def form_submit(vid: str, body: FormSubmit, request: Request, user: OptUser):
     with write_session() as db:
-        v, p = _form(db, vid)
+        v, p = _form(db, vid, user)
         key = f"form:{security.client_ip(request)}"
         security.throttle_check(db, key, 60)
         security.throttle_hit(db, key, 3600_000)
@@ -286,6 +291,8 @@ def form_submit(vid: str, body: FormSubmit, request: Request, user: OptUser):
             props[s.id] = val
         # 以视图创建者的身份写入；提交者本身不需要任何权限
         t = Tx(db, p.workspace_id, v.created_by)
-        t.page_create({"id": new_id(), "db_id": p.id, "title": title, "props": props})
+        row = t.page_create({"id": new_id(), "db_id": p.id, "title": title, "props": props})
+        if user and v.config.get("record_user") and db.get(Member, (p.workspace_id, user.id)):
+            row.created_by = row.updated_by = user.id
         t.finish()
     return {"ok": True}

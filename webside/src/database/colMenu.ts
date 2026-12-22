@@ -28,7 +28,7 @@ export function columnMenu(db: DbCtx, p: Prop, index: number, o: { edit: () => v
     ]),
     { divider: true },
     { icon: frozen ? PinOff : Pin, label: frozen && index ? t('取消冻结') : t('冻结到此列'), disabled: frozen && !index, run: () => db.set({ freeze: frozen ? undefined : index + 1 }) },
-    { icon: WrapText, label: t('自动换行'), toggle: true, checked: !!c.wrap, run: () => db.set({ wrap: db.config.value.wrap ? undefined : true }) },
+    { icon: WrapText, label: t('自动换行'), toggle: true, checked: c.wraps?.[p.id] ?? !!c.wrap, run: () => { const x = db.config.value, on = !(x.wraps?.[p.id] ?? !!x.wrap), { [p.id]: _, ...rest } = x.wraps ?? {}, wraps = on === !!x.wrap ? rest : { ...rest, [p.id]: on }; db.set({ wraps: Object.keys(wraps).length ? wraps : undefined }) } },
     ...(isTitle ? [] : [{ icon: EyeOff, label: t('隐藏'), run: () => db.toggleProp(p.id, false) }]),
     ...(s ? [
       { divider: true }, ...(isTitle ? [] : [{ icon: ArrowLeftToLine, label: t('在左侧插入'), children: insert('before') }]), { icon: ArrowRightToLine, label: t('在右侧插入'), children: insert('after') },

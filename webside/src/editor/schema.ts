@@ -217,7 +217,7 @@ const HeadingNode = Node.create({
   renderHTML: ({ node, HTMLAttributes }) => [`h${node.attrs.level}`, HTMLAttributes, 0],
 })
 const CodeBlock = CodeBlockLowlight.extend({
-  addAttributes() { return { ...this.parent?.(), ...attr('caption'), ...attr('wrap', null, 'bool') } },
+  addAttributes() { return { ...this.parent?.(), ...attr('caption'), ...attr('wrap', null, 'bool'), ...attr('view') } },
 }).configure({ lowlight, defaultLanguage: null, exitOnTripleEnter: false })
 /** 表格单元格底色 */
 const CellStyle = Extension.create({

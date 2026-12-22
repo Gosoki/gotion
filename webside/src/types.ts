@@ -83,6 +83,8 @@ export interface ViewConfig {
   shown?: string[]
   calc?: Record<string, string>
   wrap?: boolean
+  /** 个别列与整个视图的换行设置不同时记在这里 */
+  wraps?: Record<string, boolean>
   /** 连同已归档的条目一起显示 */
   archived?: boolean
   freeze?: number
@@ -94,6 +96,8 @@ export interface ViewConfig {
   /** 条件配色：on 是 'row' 或某个属性的 id */
   colors?: { id: string; filter: FilterGroup; color: string; on: string }[]
   date?: string
+  /** 日历只显示周一到周五 */
+  hide_weekends?: boolean
   date_end?: string
   place?: string
   zoom?: 'day' | 'week' | 'month' | 'quarter' | 'year'
