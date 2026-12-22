@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 视图设置：布局、属性、分组、打开方式……一个面板里逐级进入。 */
-import { ArrowDownUp, ArrowLeft, Check, ChevronRight, Copy, Eye, Group as GroupIcon, LayoutTemplate, Link2, ListFilter, ListTree, Lock, PaintBucket, PanelRight, Plus, Rows3, SlidersHorizontal, Trash2, Zap } from '@lucide/vue'
+import { Archive, ArrowDownUp, ArrowLeft, Check, ChevronRight, Copy, Eye, Group as GroupIcon, LayoutTemplate, Link2, ListFilter, ListTree, Lock, PaintBucket, PanelRight, Plus, Rows3, SlidersHorizontal, Trash2, Zap } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { COLORS, colorName } from '@/lib/colors'
 import { t } from '@/lib/i18n'
@@ -104,6 +104,7 @@ const canLock = computed(() => can(db.id, 'edit'))
         <label v-if="T === 'calendar'" class="opt"><span>{{ t('每周从') }}</span><select class="input sm" :value="prefs.weekStart" @change="prefs.weekStart = Number(val($event)) as 0 | 1"><option :value="1">{{ t('周一开始') }}</option><option :value="0">{{ t('周日开始') }}</option></select></label>
       </template>
       <label v-if="T === 'map'" class="opt"><span>{{ t('地点依据') }}</span><select class="input sm" :value="c.place ?? ''" @change="db.set({ place: val($event) })"><option value="" disabled>{{ t('选择…') }}</option><option v-for="p in db.props.value.filter((x) => x.type === 'place')" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
+      <button v-if="!['form', 'dashboard'].includes(T)" role="switch" :aria-checked="!!c.archived" class="opt" @click="db.set({ archived: c.archived ? undefined : true })"><Archive :size="16" /><span>{{ t('显示已归档的条目') }}</span><i class="switch" :class="{ on: c.archived }" /></button>
       <label v-if="!['chart', 'form', 'dashboard'].includes(T)" class="opt"><PanelRight :size="16" /><span>{{ t('条目打开方式') }}</span><select class="input sm" :value="c.open_in ?? ''" @change="db.set({ open_in: (val($event) || undefined) as any })"><option value="">{{ t('默认') }}</option><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
     </template>
 

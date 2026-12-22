@@ -5,7 +5,7 @@ import { computed, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { posBetween } from '@/lib/ids'
 import { fuzzy } from '@/lib/util'
-import { ancestors, dbRows, dbState, isInside, kids, rec, ws } from '@/store/records'
+import { ancestors, dbRows, dbState, isInside, kids, listed, rec, ws } from '@/store/records'
 import { commit, undo } from '@/store/tx'
 import { toast } from '@/store/ui'
 import { can, pageTitle } from '@/store/workspace'
@@ -19,7 +19,7 @@ interface Target { key: string; name: string; sub: string; icon?: string; kind?:
 const list = computed<Target[]>(() => {
   const s = q.value.trim(), score = (n: string) => (s ? fuzzy(s, n) : 1)
   const roots = [...ws.teamspaces.filter((x) => x.joined).map((x) => ({ key: 'ts:' + x.id, name: x.name, sub: t('团队空间'), icon: x.icon ?? undefined, kind: 'ts', place: { parent_id: null, teamspace_id: x.id } })), { key: 'me', name: t('私人'), sub: t('只有你能看到'), kind: 'me', place: { parent_id: null, teamspace_id: null } }]
-  const pages = [...rec.values()].filter((x) => !x.trashed_at && !x.db_id && !x.is_template && can(x.id, 'edit') && !p.ids.some((i) => isInside(x.id, i)))
+  const pages = [...rec.values()].filter((x) => listed(x) && !x.db_id && can(x.id, 'edit') && !p.ids.some((i) => isInside(x.id, i)))
     .sort((a, b) => b.updated_at - a.updated_at).map((x) => ({ key: x.id, name: pageTitle(x), sub: ancestors(x.id).map(pageTitle).join(' / '), icon: x.icon, kind: x.kind as string, place: x.kind === 'database' ? { db_id: x.id } : { parent_id: x.id } }))
   return [...roots, ...pages].map((x) => ({ x, s: score(x.name) })).filter((o) => o.s >= (s ? 0 : 1)).sort((a, b) => (s ? b.s - a.s : 0)).slice(0, 60).map((o) => o.x)
 })

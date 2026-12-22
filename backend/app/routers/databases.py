@@ -9,7 +9,7 @@ from ..deps import ClientId, CurUser, Db, OptUser
 from ..errors import bad, not_found
 from ..models import Automation, DbProperty, DbView, Page
 from ..ops import Tx
-from ..perms import CONTENT, EDIT, VIEW, Access
+from ..perms import CONTENT, EDIT, ROLE_NAMES, VIEW, Access
 from ..util import fast, new_id, now
 from .pages import database_bundle, live_props
 
@@ -42,13 +42,16 @@ def _rows(db, a: Access, did: str, after: str | None, bundle: dict | None = None
         where.append(or_(Page.position > pos, and_(Page.position == pos, Page.id > pid)))
     out = serialize.pages_where(db, *where, order=(Page.position, Page.id), limit=PAGE)
     cursor = f"{out[-1]['position']}~{out[-1]['id']}" if len(out) == PAGE else None
-    # 绝大多数行直接继承数据库权限；只有关闭了继承的行需要单独判断
-    restricted = [r["id"] for r in out if r.get("inherit") is False]
+    # 绝大多数行直接继承数据库权限；只有关闭了继承的行、设了条目规则的表需要逐条判断
+    guard = a.guarded(did) and a.role(did) < EDIT
+    restricted = [r["id"] for r in out if guard or r.get("inherit") is False]
     if restricted:
         a.preload(restricted)
         hidden = {i for i in restricted if a.role(i) < VIEW}
         out = [r for r in out if r["id"] not in hidden]
     res = {"rows": out, "cursor": cursor}
+    if guard:
+        res["roles"] = {r["id"]: ROLE_NAMES[a.role(r["id"])] for r in out}
     if a.outsider(did):
         b = bundle or database_bundle(db, did, True)
         live_props(out, b["props"])

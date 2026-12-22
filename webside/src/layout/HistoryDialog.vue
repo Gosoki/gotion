@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 历史版本与页面动态。 */
-import { Clock, FilePlus2, PencilLine, RotateCcw, SlidersHorizontal, Trash2, Type } from '@lucide/vue'
+import { Archive, ArchiveRestore, Clock, FilePlus2, PencilLine, RotateCcw, SlidersHorizontal, Trash2, Type } from '@lucide/vue'
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { get, post } from '@/lib/api'
 import { formatStamp } from '@/lib/dates'
@@ -20,9 +20,9 @@ onMounted(async () => { try { list.value = await get(`/pages/${p.id}/versions`);
 watch(tab, async (v) => { if (v === 'activity' && !acts.value) acts.value = await get(`/pages/${p.id}/activity`).catch(() => []) })
 watch(cur, async (v) => { state.value = null; if (v) try { const s = await get<Uint8Array>(`/pages/${p.id}/versions/${v.id}`, { raw: true }); if (cur.value?.id === v.id) state.value = s } catch (e) { toastError(e) } })
 async function restore() { busy.value = true; try { await post(`/pages/${p.id}/versions/${cur.value!.id}/restore`); toast(t('已还原到 {time} 的版本', { time: formatStamp(cur.value!.created_at) }), { kind: 'success' }); emit('close') } catch (e) { toastError(e) } finally { busy.value = false } }
-const ICON: Record<string, any> = { created: FilePlus2, title: Type, props: SlidersHorizontal, content: PencilLine, trashed: Trash2, restored: RotateCcw, version_restored: RotateCcw }
+const ICON: Record<string, any> = { created: FilePlus2, title: Type, props: SlidersHorizontal, content: PencilLine, trashed: Trash2, archived: Archive, unarchived: ArchiveRestore, restored: RotateCcw, version_restored: RotateCcw }
 const db = computed(() => (rec.get(p.id)?.db_id ? dbState(rec.get(p.id)!.db_id!) : null))
-const text = (a: any) => ({ created: t('创建了页面'), content: t('编辑了正文'), trashed: t('移到了回收站'), restored: t('恢复了页面'), title: t('把标题改为「{name}」', { name: a.data.title?.[1] || t('无标题') }), version_restored: t('还原到 {time} 的版本', { time: a.data.at ? formatStamp(a.data.at) : '' }), props: t('修改了属性') } as Record<string, string>)[a.type] ?? a.type
+const text = (a: any) => ({ created: t('创建了页面'), content: t('编辑了正文'), trashed: t('移到了回收站'), restored: t('恢复了页面'), archived: t('归档了页面'), unarchived: t('取消了归档'), title: t('把标题改为「{name}」', { name: a.data.title?.[1] || t('无标题') }), version_restored: t('还原到 {time} 的版本', { time: a.data.at ? formatStamp(a.data.at) : '' }), props: t('修改了属性') } as Record<string, string>)[a.type] ?? a.type
 </script>
 
 <template>

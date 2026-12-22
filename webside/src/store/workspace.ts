@@ -6,7 +6,7 @@ import { t } from '@/lib/i18n'
 import { newId, posBetween, shortId } from '@/lib/ids'
 import { debounce } from '@/lib/util'
 import type { Op, Page, Prop, Role, View, ViewType, WsInfo } from '@/types'
-import { addPeople, ancestors, bulk, dbs, dbState, dropPage, dropProp, dropView, kids, putPage, putProp, putView, rec, resetRecords, treeIds, ws } from './records'
+import { addPeople, ancestors, bulk, dbs, dbState, dropPage, dropProp, dropView, extraRoles, kids, putPage, putProp, putView, rec, resetRecords, treeIds, ws } from './records'
 import { publicView } from './nav'
 import { session } from './session'
 import { resetBacklinks } from './backlinks'
@@ -15,8 +15,7 @@ import { absorb, clearHistory, commit, pump, reapply, resumeQueue } from './tx'
 import { toast, toastError } from './ui'
 
 const RANK: Record<Role, number> = { view: 1, comment: 2, content: 3, edit: 4, full: 5 }
-/** 不在页面树里的行 / 外来页面的权限，由页面详情接口给出。 */
-export const extraRoles = reactive<Record<string, Role>>({})
+export { extraRoles }
 export function roleOf(id: string): Role {
   if (publicView.value) return 'view'
   if (extraRoles[id]) return extraRoles[id]!
@@ -63,6 +62,8 @@ export async function openWorkspace(id: string) {
   }
   void pump()
 }
+/** 设过条目规则的数据库：权限有变时，看得到哪些行要重新问服务端 */
+const guarded = new Set<string>()
 export const refreshBoot = debounce(async () => {
   if (!current) return
   try {
@@ -70,6 +71,7 @@ export const refreshBoot = debounce(async () => {
     if (b.workspace.id !== current) return
     applyBoot(b, at)
     void cacheSet(`boot:${session.user!.id}:${current}`, b)
+    for (const [id, d] of dbs) if (d.state.status === 'ready' && (guarded.has(id) || rec.get(id)?.settings?.row_access)) loadDatabase(id, true).catch(() => {})
   } catch (e) { if ((e as any).status === 404) location.href = '/' }
 }, 250)
 
@@ -85,12 +87,15 @@ export function loadDatabase(id: string, force = false): Promise<void> {
     const key = `db:${session.user?.id}:${id}`
     if (d.state.status === 'loading') {
       const c = await cacheGet<any>(key)
-      if (c) { bulk(0, () => applyDatabase(id, c)); reapply(); d.state.status = 'ready' }
+      if (c) { Object.assign(extraRoles, c.roles); bulk(0, () => applyDatabase(id, c)); reapply(); d.state.status = 'ready' }
     }
     try {
       let at = performance.now()
       const began = at, b = await get(`/databases/${id}`)
-      const rows: Page[] = [...b.rows]
+      const rows: Page[] = [...b.rows], roles = { ...b.roles }
+      Object.assign(extraRoles, b.roles)
+      if (b.page.settings?.row_access) guarded.add(id)
+      else guarded.delete(id)
       addPeople(b.people)
       bulk(at, () => applyDatabase(id, b, true))
       reapply()
@@ -99,8 +104,9 @@ export function loadDatabase(id: string, force = false): Promise<void> {
       let cursor = b.cursor
       while (cursor) {
         at = performance.now()
-        const more: { rows: Page[]; cursor: string | null; people?: [] } = await get(`/databases/${id}/rows?after=${encodeURIComponent(cursor)}`)
+        const more: { rows: Page[]; cursor: string | null; people?: []; roles?: Record<string, Role> } = await get(`/databases/${id}/rows?after=${encodeURIComponent(cursor)}`)
         addPeople(more.people)
+        Object.assign(extraRoles, Object.assign(roles, more.roles))
         bulk(at, () => more.rows.forEach(putPage))
         rows.push(...more.rows)
         cursor = more.cursor
@@ -110,7 +116,7 @@ export function loadDatabase(id: string, force = false): Promise<void> {
       reapply()
       d.state.partial = false
       d.state.loadedAt = Date.now()
-      if (rows.length <= 5000) void cacheSet(key, { page: b.page, props: b.props, views: b.views, rows })
+      if (rows.length <= 5000) void cacheSet(key, { page: b.page, props: b.props, views: b.views, rows, roles })
     } catch (e) {
       if (d.state.status !== 'ready') d.state.status = 'error'
       if (!(e as any).offline) throw e
@@ -252,11 +258,11 @@ export const sharedRoots = computed(() => {
   const out: Page[] = []
   for (const id of treeIds) {
     const p = rec.get(id)
-    if (!p || p.trashed_at) continue
+    if (!p || p.trashed_at || p.archived_at) continue
     const orphan = p.parent_id ? !rec.has(p.parent_id) : p.teamspace_id ? !ws.teamspaces.some((x) => x.id === p.teamspace_id) : p.owner_id !== session.user?.id
     if (orphan) out.push(p)
   }
-  for (const id of ws.sharedRows) { const p = rec.get(id); if (p && !p.trashed_at && !(p.db_id && rec.has(p.db_id))) out.push(p) }
+  for (const id of ws.sharedRows) { const p = rec.get(id); if (p && !p.trashed_at && !p.archived_at && !(p.db_id && rec.has(p.db_id))) out.push(p) }
   return out
 })
 export const currentWs = (): WsInfo | null => ws.info

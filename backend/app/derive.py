@@ -6,7 +6,7 @@ from sqlalchemy import delete, func, select
 from . import events, fts, serialize, settings, ydoc
 from .models import DbProperty, Doc, DocUpdate, Page, PageLink, PageText, PageVersion, Reminder
 from .notify import activity, notify
-from .perms import VIEW, chunks
+from .perms import VIEW, Access, chunks
 from .render import Refs, extract_refs, parse_when, to_text
 from .util import new_id, now
 from .values import LINK, link_ids
@@ -184,9 +184,10 @@ def _snapshot(db, page: Page, state: bytes | None, actor: str | None, force: boo
 
 
 def emit_page(db, page: Page, origin: str | None = None) -> None:
-    rec = serialize.page(page)
+    rec, guard = serialize.page(page), {}
     if page.db_id:
-        events.emit(db, f"db:{page.db_id}", {"type": "records", "pages": [rec], "origin": origin})
+        guard = {"guard": True} if Access(db, None).guarded(page.db_id) else {}  # 设了条目规则：推送时逐人判断
+        events.emit(db, f"db:{page.db_id}", {"type": "records", "pages": [rec], "origin": origin, **guard})
     else:
         events.emit(db, f"ws:{page.workspace_id}", {"type": "records", "pages": [rec], "origin": origin})
-    events.emit(db, f"page:{page.id}", {"type": "records", "pages": [rec], "origin": origin})
+    events.emit(db, f"page:{page.id}", {"type": "records", "pages": [rec], "origin": origin, **guard})

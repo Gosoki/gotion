@@ -14,6 +14,8 @@ export interface PageSettings {
   open_in?: 'side' | 'center' | 'full'
   default_template?: string
   subitems?: { parent: string; child: string }
+  /** 数据库：条目规则。by 是某个人员属性的 id 或 created_by；restrict 时不能改结构的人只看得到命中的条目 */
+  row_access?: { restrict: boolean; rules: { by: string; role: Role }[] }
   [k: string]: unknown
 }
 
@@ -40,6 +42,7 @@ export interface Page {
   updated_at: number
   trashed_at?: number
   trashed_by?: string
+  archived_at?: number
   rev?: number
 }
 
@@ -80,6 +83,8 @@ export interface ViewConfig {
   shown?: string[]
   calc?: Record<string, string>
   wrap?: boolean
+  /** 连同已归档的条目一起显示 */
+  archived?: boolean
   freeze?: number
   row_height?: 'short' | 'medium' | 'tall'
   card_size?: 'small' | 'medium' | 'large'

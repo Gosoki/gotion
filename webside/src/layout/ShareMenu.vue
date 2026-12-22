@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 分享与发布。所有改动立即生效，不用点保存。 */
-import { Check, ChevronDown, ExternalLink, Globe, Link2, Lock, LockOpen, Building2, UserPlus, Users } from '@lucide/vue'
-import { computed, onMounted, ref } from 'vue'
+import { Check, ChevronDown, ExternalLink, Eye, EyeOff, Plus, UserCheck, Globe, Link2, Lock, LockOpen, Building2, UserPlus, Users } from '@lucide/vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { get, post, put } from '@/lib/api'
 import { DAY, formatStamp } from '@/lib/dates'
 import { t } from '@/lib/i18n'
@@ -9,10 +9,11 @@ import { roleLabel, roleMenu } from '@/lib/roles'
 import { copyText, fuzzy } from '@/lib/util'
 import { loadDetail, patchDetail } from '@/store/details'
 import { pageUrl } from '@/store/nav'
-import { member, rec, ws } from '@/store/records'
+import { dbState, liveProps, member, rec, ws } from '@/store/records'
 import { session } from '@/store/session'
+import { commit } from '@/store/tx'
 import { openMenu, toast, toastError } from '@/store/ui'
-import { can, pageTitle, refreshBoot } from '@/store/workspace'
+import { can, loadDatabase, pageTitle, refreshBoot } from '@/store/workspace'
 import type { Role } from '@/types'
 import Avatar from '@/ui/Avatar.vue'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -57,6 +58,20 @@ const lines = computed<Line[]>(() => {
 const wsRole = computed(() => own('workspace') ?? info.value?.inherited.find((x) => x.principal === 'workspace')?.role ?? null), pubRole = computed(() => own('public') ?? info.value?.inherited.find((x) => x.principal === 'public')?.role ?? null)
 const copy = async () => { await copyText(pageUrl(p.id)); toast(t('链接已复制')) }
 
+// ── 条目规则（仅数据库）─────────────────────────────────
+const isDb = computed(() => rec.get(p.id)?.kind === 'database'), rules = computed(() => rec.get(p.id)?.settings?.row_access ?? { restrict: false, rules: [] })
+watch(isDb, (v) => { if (v) void loadDatabase(p.id) }, { immediate: true })
+const people = computed(() => (isDb.value ? liveProps(dbState(p.id)).filter((x) => x.type === 'person') : []))
+const whoOf = (by: string) => people.value.find((x) => x.id === by)?.name ?? t('已删除的属性')
+const setRules = (x: Partial<typeof rules.value>) => {
+  const n = { ...rules.value, ...x }
+  void commit({ op: 'page.update', id: p.id, set: { settings: { row_access: n.restrict || n.rules.length ? n : null } } }, { label: t('更改条目权限') })
+}
+const ruleMenu = (cur: Role | null, set: (r: Role | null) => unknown, none?: string) => roleMenu(cur, set, { only: ['content', 'comment', 'view'], none })
+/** 打开「只看相关条目」时先给创建者一条规则，不然自己新建的条目自己都看不到 */
+const toggleRestrict = () => setRules(rules.value.restrict ? { restrict: false } : { restrict: true, rules: rules.value.rules.length ? rules.value.rules : [...people.value.slice(0, 1).map((x) => ({ by: x.id, role: 'content' as Role })), { by: 'created_by', role: 'content' as Role }] })
+const addRule = (e: MouseEvent) => openMenu(e, [...people.value.map((x) => ({ label: t('「{name}」里的人', { name: x.name }), by: x.id })), { label: t('条目的创建者'), by: 'created_by' }].filter((x) => !rules.value.rules.some((r) => r.by === x.by)).map((x) => ({ label: x.label, run: () => setRules({ rules: [...rules.value.rules, { by: x.by, role: 'content' }] }) })))
+
 // ── 发布 ─────────────────────────────────────────────────
 const site = computed(() => `${location.origin}/s/${info.value?.publish?.slug ?? ''}`)
 const publish = (x: Partial<NonNullable<Info['publish']>> & { enabled?: boolean } = {}) => run(async () => { const b = info.value!.publish; await put(`/pages/${p.id}/publish`, { enabled: true, slug: b?.slug, indexable: b?.indexable ?? false, allow_duplicate: b?.allow_duplicate ?? false, expires_at: b?.expires_at ?? null, ...x }); if (x.enabled === false) patchDetail(p.id, { publish: undefined }) })
@@ -79,6 +94,14 @@ const copySite = async () => { await copyText(site.value); toast(t('链接已复
           <div class="li"><Globe :size="18" class="gi" /><span class="grow"><b class="ellipsis">{{ t('知道链接的任何人') }}</b></span><button class="r" :disabled="!full" @click="openMenu($event, roleMenu(pubRole, (r) => setRole('public', r), { only: ['comment', 'view'], none: t('不开放') }), { placement: 'bottom-end', width: 250 })">{{ pubRole ? roleLabel(pubRole) : t('不开放') }}<ChevronDown :size="13" /></button></div>
           <button role="switch" :aria-checked="!!(info.inherit)" v-if="info.has_parent && full" class="li" @click="run(() => put(`/pages/${id}/inherit`, { inherit: !info!.inherit }))"><component :is="info.inherit ? LockOpen : Lock" :size="18" class="gi" /><span class="grow"><b>{{ t('沿用上级的权限') }}</b><small>{{ info.inherit ? t('上级的成员自动可以访问') : t('只有上面列出的人可以访问') }}</small></span><i class="switch" :class="{ on: info.inherit }" /></button>
         </div>
+        <template v-if="isDb && (full || rules.restrict || rules.rules.length)">
+          <div class="section-title g">{{ t('条目权限') }}</div>
+          <div class="l">
+            <button role="switch" :aria-checked="rules.restrict" class="li" :disabled="!full" @click="toggleRestrict"><component :is="rules.restrict ? EyeOff : Eye" :size="18" class="gi" /><span class="grow"><b>{{ t('只看与自己相关的条目') }}</b><small>{{ rules.restrict ? t('能改结构的人仍看得到全部，其他人只看得到下面规则命中的') : t('打开表格的人看得到全部条目') }}</small></span><i class="switch" :class="{ on: rules.restrict }" /></button>
+            <div v-for="r in rules.rules" :key="r.by" class="li"><UserCheck :size="18" class="gi" /><span class="grow"><b class="ellipsis">{{ r.by === 'created_by' ? t('条目的创建者') : t('「{name}」里的人', { name: whoOf(r.by) }) }}</b></span><button class="r" :disabled="!full" @click="openMenu($event, ruleMenu(r.role, (x) => setRules({ rules: x ? rules.rules.map((y) => (y.by === r.by ? { ...y, role: x } : y)) : rules.rules.filter((y) => y.by !== r.by) }), t('移除')), { placement: 'bottom-end', width: 250 })">{{ roleLabel(r.role) }}<ChevronDown :size="13" /></button></div>
+            <button v-if="full && rules.rules.length <= people.length" class="li add" @click="addRule"><Plus :size="18" class="gi" />{{ t('按人员给条目授权') }}</button>
+          </div>
+        </template>
       </template>
       <footer><button class="btn sm" @click="copy"><Link2 :size="14" />{{ t('复制链接') }}</button></footer>
     </div>
@@ -103,7 +126,7 @@ const copySite = async () => { await copyText(site.value); toast(t('链接已复
 .tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); } .tabs button { padding: 5px 8px 9px; color: var(--fg-3); font-weight: 550; position: relative; } .tabs .on { color: var(--fg); box-shadow: 0 2px 0 var(--fg); } .tabs i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-left: 6px; vertical-align: 2px; }
 .wait { display: grid; place-items: center; height: 160px; } .b { padding: 12px 8px 10px; min-height: 0; } .inv { padding: 0 6px 8px; } .box { display: flex; align-items: center; border: 1px solid var(--line-2); border-radius: var(--r-2); height: 36px; padding: 0 4px 0 10px; } .box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); } .box input { flex: 1; min-width: 0; border: 0; background: none; }
 .l { display: grid; } .li { display: flex; align-items: center; gap: 11px; min-height: 44px; padding: 5px 8px; border-radius: var(--r-2); width: 100%; } button.li:hover:not(:disabled) { background: var(--bg-hover); } .li b { display: block; font-weight: 500; } .li small { display: block; color: var(--fg-3); font-size: 12px; } .gi { width: 26px; color: var(--fg-2); }
-.r { display: flex; align-items: center; gap: 3px; height: 28px; padding: 0 7px; border-radius: var(--r-2); color: var(--fg-2); white-space: nowrap; } button.r:hover:not(:disabled) { background: var(--bg-active); } .r.off { color: var(--fg-3); } .g { padding: 12px 8px 4px; }
+.r { display: flex; align-items: center; gap: 3px; height: 28px; padding: 0 7px; border-radius: var(--r-2); color: var(--fg-2); white-space: nowrap; } button.r:hover:not(:disabled) { background: var(--bg-active); } .r.off { color: var(--fg-3); } .g { padding: 12px 8px 4px; } .add { color: var(--fg-2); }
 footer { display: flex; align-items: center; gap: 8px; padding: 10px 6px 2px; margin-top: 6px; border-top: 1px solid var(--line); }
 .web { display: grid; gap: 8px; padding: 14px; } .site { display: flex; align-items: center; gap: 1px; height: 36px; border: 1px solid var(--line-2); border-radius: var(--r-2); padding: 0 10px; } .site input { flex: 1; min-width: 60px; border: 0; background: none; } .site .ellipsis { flex-shrink: 1; }
 .pre { border-radius: var(--r-3); overflow: hidden; border: 1px solid var(--line); margin-bottom: 6px; } .win { display: flex; align-items: center; gap: 5px; background: var(--bg-soft); padding: 8px 10px; font-size: 11.5px; color: var(--fg-3); } .win i { width: 8px; height: 8px; border-radius: 50%; background: var(--line-2); } .win span { margin-left: 8px; } .pg { padding: 18px 22px 22px; display: grid; gap: 8px; } .pg b { font-size: 17px; } .pg s { height: 6px; border-radius: 3px; background: var(--bg-hover); }

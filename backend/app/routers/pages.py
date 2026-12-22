@@ -429,6 +429,18 @@ def trash(ws_id: str, db: Db, user: CurUser, q: str = ""):
     return [r for r in rows if a.role(r["id"]) >= CONTENT]
 
 
+@router.get("/workspaces/{ws_id}/archive")
+def archive(ws_id: str, db: Db, user: CurUser, q: str = ""):
+    a = Access(db, user.id)
+    a.require_member(ws_id)
+    where = [Page.workspace_id == ws_id, Page.archived_at.is_not(None), Page.trashed_at.is_(None)]
+    if q.strip():
+        where.append(func.lower(Page.title).contains(q.strip().lower(), autoescape=True))
+    rows = serialize.pages_where(db, *where, order=Page.archived_at.desc(), limit=500)
+    a.preload([r["id"] for r in rows])
+    return [r for r in rows if a.role(r["id"]) >= VIEW and not a.trashed(r["id"])]
+
+
 # ── 首页 ─────────────────────────────────────────────────
 @router.get("/workspaces/{ws_id}/home")
 def home(ws_id: str, db: Db, user: CurUser):
@@ -439,14 +451,14 @@ def home(ws_id: str, db: Db, user: CurUser):
     for p in db.scalars(select(DbProperty).join(Page, Page.id == DbProperty.database_id).where(Page.workspace_id == ws_id, Page.trashed_at.is_(None), DbProperty.type == "person", DbProperty.deleted_at.is_(None))):
         person.setdefault(p.database_id, []).append(p.id)
     a.preload(person)
-    dbs = [d for d in person if a.role(d) >= VIEW and not a.trashed(d)]
+    dbs = [d for d in person if a.role(d) >= VIEW and not a.trashed(d) and not a.archived(d)]
     from sqlalchemy import String, cast
     tasks = []
     for part in chunks(dbs, 100):
-        rows = serialize.pages_where(db, Page.db_id.in_(part), Page.trashed_at.is_(None), Page.is_template.is_(False), cast(Page.props, String).contains(user.id), order=Page.updated_at.desc(), limit=300)
+        rows = serialize.pages_where(db, Page.db_id.in_(part), Page.trashed_at.is_(None), Page.archived_at.is_(None), Page.is_template.is_(False), cast(Page.props, String).contains(user.id), order=Page.updated_at.desc(), limit=300)
         tasks += [r for r in rows if any(user.id in (r.get("props", {}).get(k) or []) for k in person[r["db_id"]])]
-    a.preload([r["id"] for r in tasks if r.get("inherit") is False])
-    tasks = [r for r in tasks if r.get("inherit") is not False or a.role(r["id"]) >= VIEW]
+    a.preload([r["id"] for r in tasks if r.get("inherit") is False or a.guarded(r["db_id"])])
+    tasks = [r for r in tasks if a.role(r["id"]) >= VIEW]
     bundles = {d: database_bundle(db, d)["props"] for d in {t["db_id"] for t in tasks}}
     reminders = db.execute(select(Reminder.page_id, Reminder.remind_at, Page.title, Page.icon).join(Page, Page.id == Reminder.page_id)
                            .where(Reminder.user_id == user.id, Reminder.sent_at.is_(None), Page.workspace_id == ws_id, Page.trashed_at.is_(None)).order_by(Reminder.remind_at).limit(20)).all()

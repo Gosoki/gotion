@@ -151,6 +151,7 @@ class Page(Base):
     updated_at: Mapped[int] = mapped_column(Ms)
     trashed_at: Mapped[int | None] = mapped_column(Ms)
     trashed_by: Mapped[str | None] = mapped_column(Id)
+    archived_at: Mapped[int | None] = mapped_column(Ms)  # 归档：不再出现在侧边栏、搜索和表格里，随时可以取回
     rev: Mapped[int] = mapped_column(Integer, default=1)  # 每改一次加一：前端据此丢弃迟到的旧版本
 
     __table_args__ = (

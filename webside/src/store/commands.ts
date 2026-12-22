@@ -1,12 +1,12 @@
 /** 命令面板里可执行的全部动作。新增功能时在这里登记一条，键盘用户就能用到。 */
-import { ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, FileText, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
+import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, FileText, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
 import { VIEW_ICONS } from '@/database/icons'
 import { LOCALES, t } from '@/lib/i18n'
 import { download, keyLabel } from '@/lib/util'
 import { router } from '@/router'
 import type { ViewType } from '@/types'
 import { activePageId, openPage } from './nav'
-import { copyLink, renamePage, trash } from './pageMenu'
+import { archive, copyLink, renamePage, trash } from './pageMenu'
 import { isFavorite, rec, ws } from './records'
 import { logout, session, setLanguage } from './session'
 import { suggesting, toggleSuggesting } from './suggesting'
@@ -38,6 +38,7 @@ export function commands(): Command[] {
       p.kind === 'page' && can(id, 'content') && { id: 'suggest', icon: PencilLine, label: suggesting.has(id) ? t('退出建议模式') : t('建议模式'), hint: keyLabel('mod+alt+s'), words: 'suggest edits track changes jianyi 提案', run: () => toggleSuggesting(id) },
       p.kind === 'page' && { id: 'present', icon: Presentation, label: t('演示'), hint: keyLabel('mod+alt+p'), words: 'present slides yanshi slideshow スライド', run: () => { panels.presenting = id } },
       { id: 'print', icon: Printer, label: t('打印 / 存为 PDF'), words: 'print pdf', run: () => window.open(`/api/pages/${id}/print`, '_blank') },
+      edit && { id: 'archive', icon: Archive, label: p.archived_at ? t('取消归档') : t('归档'), words: 'archive guidang', run: () => archive([id], !p.archived_at) },
       edit && { id: 'trash', icon: Trash2, label: t('移到回收站'), words: 'delete trash remove', run: () => trash([id]) },
     ])
   }
@@ -52,6 +53,7 @@ export function commands(): Command[] {
     { id: 'home', icon: Home, label: t('首页'), words: 'home', run: () => router.push('/') },
     { id: 'inbox', icon: Inbox, label: t('收件箱'), hint: keyLabel('alt+i'), words: 'inbox notification', run: () => { panels.inbox = true } },
     { id: 'bin', icon: Trash2, label: t('回收站'), words: 'trash', run: () => { panels.trash = true } },
+    { id: 'archived', icon: Archive, label: t('已归档的页面'), words: 'archive guidang', run: () => { panels.trash = 'archive' } },
     { id: 'back', icon: ArrowLeft, label: t('后退'), hint: keyLabel('mod+['), words: 'back', run: () => router.back() },
     { id: 'fwd', icon: ArrowRight, label: t('前进'), hint: keyLabel('mod+]'), words: 'forward', run: () => router.forward() },
     ...session.workspaces.filter((w) => w.id !== ws.info?.id).map((w) => ({ id: 'ws-' + w.id, icon: FileText, label: t('切换到「{name}」', { name: w.name }), words: 'switch workspace', run: () => router.push('/').then(() => openWorkspace(w.id)).catch(toastError) })),

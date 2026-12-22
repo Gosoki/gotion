@@ -19,7 +19,7 @@ import { draggedPages, endDrag } from './drag'
 import Tree from './Tree.vue'
 
 const router = useRouter(), route = useRoute()
-const favorites = computed(() => ws.favorites.map((f) => rec.get(f.page_id)).filter((p): p is Page => !!p && !p.trashed_at))
+const favorites = computed(() => ws.favorites.map((f) => rec.get(f.page_id)).filter((p): p is Page => !!p && !p.trashed_at && !p.archived_at))
 const guest = computed(() => ws.info?.role === 'guest')
 const joined = computed(() => ws.teamspaces.filter((x) => x.joined))
 const closed = (s: string) => prefs.collapsedSections.includes(s)

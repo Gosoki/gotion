@@ -10,7 +10,7 @@ from . import config, derive, events, fts, serialize, ydoc
 from .errors import ApiError, bad, forbidden, not_found
 from .models import Activity, DbProperty, DbView, Doc, File, Page, PageLink, Teamspace
 from .notify import activity, notify
-from .perms import CONTENT, EDIT, FULL, MAX_DEPTH, NONE, VIEW, Access, chunks, descendants_cte
+from .perms import CONTENT, EDIT, FULL, MAX_DEPTH, NONE, ROLE_NAMES, VIEW, Access, chunks, descendants_cte
 from .util import POS_RE, new_id, now, pos_between, valid_id
 from .values import LINK, OptionPool, clean, convert, to_plain, TYPES
 
@@ -69,6 +69,9 @@ class Tx:
         self._n = 0
         self.triggers: list[tuple] = []
         self._last_pos: dict[str, str | None] = {}
+        self.unassigned: set[str] = set()  # 从人员属性里移走的人：条目规则可能因此收回他们的权限
+        self.hidden: list[str] = []
+        self.reguard = False  # 改了条目规则
 
     # ── 读取 ──
     def prefetch(self, ids) -> None:
@@ -154,14 +157,30 @@ class Tx:
         def bucket(topic):
             return by_topic.setdefault(topic, {"type": "records", "origin": self.origin})
 
+        if self.reguard:
+            self.access.invalidate()
+            events.emit(db, f"ws:{self.ws}", {"type": "perms"})
+        guarded = {p.id for p in self.touched.values() if p.db_id and self.access.guarded(p.db_id)}
+        if guarded:  # 条目规则看的是行里的值，刚才可能改过：按新值重算
+            self.access.invalidate(guarded)
+        if self.unassigned:
+            events.emit(db, f"ws:{self.ws}", {"type": "recheck", "users": sorted(self.unassigned)})
         self.access.preload(self.touched)
         for p in self.touched.values():
             rec = serialize.page(p)
             if self.access.role(p.id) >= VIEW:  # 双向关联、自动化可能改到调用者看不见的行
                 out["pages"].append(rec)
-            bucket(f"db:{p.db_id}" if p.db_id else f"ws:{self.ws}").setdefault("pages", []).append(rec)
-            if len(self.touched) <= 50:
-                bucket(f"page:{p.id}").setdefault("pages", []).append(rec)
+                if p.id in guarded:
+                    out.setdefault("roles", {})[p.id] = ROLE_NAMES[self.access.role(p.id)]
+            elif p.id in guarded:  # 自己把自己移出了可见范围
+                self.hidden.append(p.id)
+            topics = [bucket(f"db:{p.db_id}" if p.db_id else f"ws:{self.ws}")]
+            if len(self.touched) <= 50 or p.id in guarded:
+                topics.append(bucket(f"page:{p.id}"))
+            for b in topics:
+                b.setdefault("pages", []).append(rec)
+                if p.id in guarded:
+                    b["guard"] = True
         for p in self.props.values():
             rec = serialize.prop(p)
             out["props"].append(rec)
@@ -178,6 +197,8 @@ class Tx:
             out["purged"] = [p for p, _ in self.purged]
             for p, d in self.purged:
                 bucket(f"db:{d}" if d else f"ws:{self.ws}").setdefault("purged", []).append(p)
+        if self.hidden:
+            out["purged"] = [*out.get("purged", []), *self.hidden]
         for d in self.reload:
             events.emit(db, f"db:{d}", {"type": "reload", "database_id": d, "origin": self.origin})
         if self.reload:
@@ -333,9 +354,25 @@ class Tx:
             s = dict(patch["settings"] or {})
             if "verified" in s:
                 s["verified"] = self._verify(p, s["verified"])
+            if "row_access" in s:
+                s["row_access"] = self._row_access(p, s["row_access"])
             p.settings = _merge(p.settings, s)
         if "is_template" in patch:
             p.is_template = bool(patch["is_template"])
+
+    def _row_access(self, p: Page, v) -> dict | None:
+        """条目规则属于分享设置：只有能分享的人改得了，改完所有人的可见范围立刻重算。"""
+        self.access.require(p.id, FULL)
+        if p.kind != "database":
+            raise bad("not_a_database")
+        self.reguard = True
+        if not v:
+            return None
+        rules, schema = v.get("rules") or [], self.schema(p.id)
+        if not isinstance(rules, list) or len(rules) > 20 or any(
+                not isinstance(r, dict) or r.get("role") not in ("view", "comment", "content") or not (r.get("by") == "created_by" or r.get("by") in schema and schema[r["by"]].type == "person") for r in rules):
+            raise bad("invalid_value", "row_access")
+        return {"restrict": bool(v.get("restrict")), "rules": [{"by": r["by"], "role": r["role"]} for r in rules]}
 
     def _verify(self, p: Page, v) -> dict | None:
         """页面验证：谁、何时、有效到何时，由服务端盖章；到期提醒验证人复核。"""
@@ -373,6 +410,8 @@ class Tx:
             elif prop.type == "person" and not p.is_template:
                 for uid in set(v or []) - set(old or []):
                     notify(self.db, user_id=uid, workspace_id=self.ws, type="assign", page_id=p.id, actor_id=self.user, data={"title": p.title, "prop": prop.name})
+                if self.access.guarded(p.db_id):
+                    self.unassigned |= set(old or []) - set(v or [])
             if prop.type in ("date", "person"):
                 self._sync_date_reminders(p, props, schema)
         if not diff:
@@ -527,6 +566,15 @@ class Tx:
         if not p.trashed_at:
             p.trashed_at, p.trashed_by = now(), self.user
             activity(self.db, self.ws, p.id, self.user, "trashed", merge_ms=0)
+        self.touch(p, stamp=False)
+
+    def page_archive(self, op: dict) -> None:
+        """归档 / 取消归档（on: false）。里面的子页面跟着收起，自己的内容、链接和权限都不变。"""
+        p, on = self.page(op.get("id")), op.get("on", True)
+        self.access.require(p.id, CONTENT if p.db_id else EDIT)
+        if bool(p.archived_at) != bool(on):
+            p.archived_at = now() if on else None
+            activity(self.db, self.ws, p.id, self.user, "archived" if on else "unarchived", merge_ms=0)
         self.touch(p, stamp=False)
 
     def page_restore(self, op: dict) -> None:
@@ -807,6 +855,8 @@ class Tx:
         if typ not in TYPES or typ == "title" or p.type == "title":
             raise bad("invalid_conversion")
         old_type, old_config = p.type, dict(p.config or {})
+        if old_type == "person" and self.access.guarded(p.database_id):
+            self.reguard = True  # 条目规则可能用着这一列
         config = _check_json(op.get("config") or {})
         if typ in OPTIONISH and old_type in OPTIONISH and "options" not in config:
             config["options"] = old_config.get("options", [])
@@ -886,6 +936,7 @@ class Tx:
             x.deleted_at = now()
             self.props[(x.database_id, x.id)] = x
         self._relink(p)
+        self._recheck_rules(p)
 
     def prop_restore(self, op: dict) -> None:
         p = self._prop(op)
@@ -894,6 +945,11 @@ class Tx:
             x.deleted_at = None
             self.props[(x.database_id, x.id)] = x
         self._relink(p)
+        self._recheck_rules(p)
+
+    def _recheck_rules(self, p: DbProperty) -> None:
+        if p.type == "person" and self.access.guarded(p.database_id):
+            self.reguard = True  # 条目规则可能用着这一列
 
     def _relink(self, p: DbProperty) -> None:
         """列删掉或恢复后，它里面的链接也跟着失效或恢复。"""
@@ -956,7 +1012,7 @@ class Tx:
 
 _HANDLERS = {
     "page.create": Tx.page_create, "page.update": Tx.page_update, "page.props": Tx.page_props, "page.move": Tx.page_move,
-    "page.trash": Tx.page_trash, "page.restore": Tx.page_restore, "page.purge": Tx.page_purge, "page.duplicate": Tx.page_duplicate,
+    "page.trash": Tx.page_trash, "page.restore": Tx.page_restore, "page.purge": Tx.page_purge, "page.archive": Tx.page_archive, "page.duplicate": Tx.page_duplicate,
     "prop.create": Tx.prop_create, "prop.update": Tx.prop_update, "prop.options": Tx.prop_options, "prop.convert": Tx.prop_convert, "prop.delete": Tx.prop_delete, "prop.restore": Tx.prop_restore,
     "view.create": Tx.view_create, "view.update": Tx.view_update, "view.delete": Tx.view_delete,
 }

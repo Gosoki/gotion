@@ -213,6 +213,22 @@ def rows(u, db):
     return {r["id"]: r for r in u.get(f"/databases/{db}")["rows"]}
 
 
+def test_archive(owner, member):
+    """归档的页面连同子页面退出搜索，但链接还能打开；取消归档后恢复原样。"""
+    p = owner.page("旧项目档案")
+    c = owner.page("旧项目档案的子页", parent_id=p)
+    find = lambda q="": {r["id"] for r in owner.get(f"/workspaces/{owner.ws}/search?q=旧项目档案{q}")["results"]}  # noqa: E731
+    assert find() == {p, c}
+    member.tx({"op": "page.archive", "id": p}, expect=404)
+    out = owner.tx({"op": "page.archive", "id": p})
+    assert out["pages"][0]["archived_at"]
+    assert find() == set() and find("&archived=true") == {p, c}
+    assert [x["id"] for x in owner.get(f"/workspaces/{owner.ws}/archive?q=档案")] == [p] and member.get(f"/workspaces/{owner.ws}/archive") == []
+    assert owner.get(f"/pages/{c}")["trashed"] is False and p in {x["id"] for x in owner.boot()["pages"]}
+    owner.tx({"op": "page.archive", "id": p, "on": False})
+    assert find() == {p, c}
+
+
 def test_relation_mirror(owner):
     a, b = owner.database("项目"), owner.database("任务")
     owner.tx({"op": "prop.create", "database_id": a, "id": "tasks", "name": "任务", "type": "relation", "config": {"database_id": b, "mirror_id": "proj"}},

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 搜索与命令合一：输入即搜页面标题（本地瞬时）与全文（服务端），输入 > 只看命令。 */
-import { ArrowUpDown, CalendarDays, CornerDownLeft, FilePlus2, FileType, Search, Type, User, X } from '@lucide/vue'
+import { Archive, ArrowUpDown, CalendarDays, CornerDownLeft, FilePlus2, FileType, Search, Type, User, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { get } from '@/lib/api'
 import { ago } from '@/lib/dates'
@@ -8,7 +8,7 @@ import { t } from '@/lib/i18n'
 import { debounce, fuzzy, keyLabel, mod } from '@/lib/util'
 import { commands, type Command } from '@/store/commands'
 import { currentPageId, openPage } from '@/store/nav'
-import { ancestors, member, rec, ws } from '@/store/records'
+import { ancestors, listed, member, rec, ws } from '@/store/records'
 import { isMobile, openMenu } from '@/store/ui'
 import { can, createPage, pageTitle } from '@/store/workspace'
 import Dialog from '@/ui/Dialog.vue'
@@ -21,8 +21,8 @@ const emit = defineEmits<{ close: [] }>()
 interface Hit { id: string; title: string; icon?: string; kind?: string; path: string; snippet?: string; at?: number }
 type Row = { key: string; group?: string } & ({ hit: Hit } | { cmd: Command } | { create: string })
 const q = ref(p.commands ? '>' : ''), at = ref(0), busy = ref(false), remote = shallowRef<any[]>([]), list = ref<HTMLElement | null>(null), input = ref<HTMLInputElement | null>(null)
-const f = reactive<{ title_only: boolean; kind: string; created_by: string; days: number; sort: string }>({ title_only: false, kind: '', created_by: '', days: 0, sort: 'best' })
-const filtered = computed(() => f.title_only || f.kind || f.created_by || f.days || f.sort !== 'best')
+const f = reactive<{ title_only: boolean; archived: boolean; kind: string; created_by: string; days: number; sort: string }>({ title_only: false, archived: false, kind: '', created_by: '', days: 0, sort: 'best' })
+const filtered = computed(() => f.title_only || f.archived || f.kind || f.created_by || f.days || f.sort !== 'best')
 const onlyCmd = computed(() => q.value.startsWith('>')), text = computed(() => (onlyCmd.value ? q.value.slice(1) : q.value).trim())
 const all = commands()
 
@@ -31,6 +31,7 @@ const search = debounce(async () => {
   ctl?.abort(); ctl = new AbortController()
   const s = new URLSearchParams({ q: text.value, sort: f.sort, limit: '40' })
   if (f.title_only) s.set('title_only', 'true')
+  if (f.archived) s.set('archived', 'true')
   if (f.kind) s.set('kind', f.kind)
   if (f.created_by) s.set('created_by', f.created_by)
   if (f.days) s.set('days', String(f.days))
@@ -51,7 +52,7 @@ const rows = computed<Row[]>(() => {
   }
   const seen = new Set<string>()
   if (!filtered.value) {
-    const local = [...rec.values()].filter((x) => !x.trashed_at && !x.is_template).map((x) => ({ x, s: fuzzy(s, x.title) })).filter((o) => o.s > 14).sort((a, b) => b.s - a.s || b.x.updated_at - a.x.updated_at).slice(0, 12)
+    const local = [...rec.values()].filter((x) => listed(x)).map((x) => ({ x, s: fuzzy(s, x.title) })).filter((o) => o.s > 14).sort((a, b) => b.s - a.s || b.x.updated_at - a.x.updated_at).slice(0, 12)
     for (const { x } of local) { seen.add(x.id); const r = remote.value.find((y) => y.id === x.id); out.push({ key: x.id, hit: { ...hitOf(x.id)!, snippet: r?.snippet }, group: t('页面') }) }
   }
   for (const r of remote.value) if (!seen.has(r.id)) out.push({ key: r.id, hit: { id: r.id, title: r.title || t('无标题'), icon: r.icon, kind: r.kind, path: r.path.map((x: any) => x.title || t('无标题')).join(' / '), snippet: r.snippet, at: r.updated_at }, group: t('页面') })
@@ -78,7 +79,7 @@ function key(e: KeyboardEvent) {
   if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) at.value = n ? (at.value + 1) % n : 0
   else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) at.value = n ? (at.value - 1 + n) % n : 0
   else if (e.key === 'Enter') go(cur.value, e)
-  else if (e.key === 'Backspace' && !q.value && filtered.value) Object.assign(f, { title_only: false, kind: '', created_by: '', days: 0, sort: 'best' })
+  else if (e.key === 'Backspace' && !q.value && filtered.value) Object.assign(f, { title_only: false, archived: false, kind: '', created_by: '', days: 0, sort: 'best' })
   else return
   e.preventDefault()
 }
@@ -99,6 +100,7 @@ const sorts = () => [{ id: 'best', n: t('最相关') }, { id: 'updated', n: t('�
         <button :class="{ on: f.kind }" @click="openMenu($event, kinds().map((k) => ({ label: k.n, checked: f.kind === k.id, run: () => { f.kind = k.id } })))"><FileType :size="13" />{{ kinds().find((k) => k.id === f.kind)!.n }}</button>
         <button :class="{ on: f.created_by }" @click="openMenu($event, [{ label: t('任何人'), checked: !f.created_by, run: () => { f.created_by = '' } }, ...ws.members.map((m) => ({ label: m.name, checked: f.created_by === m.id, run: () => { f.created_by = m.id } }))], { search: true })"><User :size="13" />{{ f.created_by ? member(f.created_by)?.name : t('创建者') }}</button>
         <button :class="{ on: f.days }" @click="openMenu($event, spans().map((k) => ({ label: k.n, checked: f.days === k.id, run: () => { f.days = k.id } })))"><CalendarDays :size="13" />{{ spans().find((k) => k.id === f.days)!.n }}</button>
+        <button :class="{ on: f.archived }" @click="f.archived = !f.archived"><Archive :size="13" />{{ t('含已归档') }}</button>
         <button :class="{ on: f.sort !== 'best' }" @click="openMenu($event, sorts().map((k) => ({ label: k.n, checked: f.sort === k.id, run: () => { f.sort = k.id } })))"><ArrowUpDown :size="13" />{{ sorts().find((k) => k.id === f.sort)!.n }}</button>
       </div>
       <div class="main">

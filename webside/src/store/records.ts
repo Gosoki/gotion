@@ -75,12 +75,24 @@ export const dropProp = (d: DbState, id: string) => { if (mark(`${d.id}/${id}`))
 export const dropView = (d: DbState, id: string) => { if (mark(id)) d.views.delete(id) }
 export function findView(id: string): View | undefined { for (const d of dbs.values()) { const v = d.views.get(id); if (v) return v } }
 
-/** 父 id → 子页面（不含数据库行与回收站）。根页面的键：'ts:<团队空间>'、'me'（我的私人区）。 */
+/** 与页面树、数据库的权限不一样的页面和行，由服务端给出。 */
+export const extraRoles = reactive<Record<string, Role>>({})
+
+/** 自己或上级已归档：不出现在侧边栏、搜索、选择器和表格里，链接照常能打开。 */
+export function isArchived(p: Page): boolean {
+  let cur: Page | undefined = p
+  for (let i = 0; cur && i < 100; i++) { if (cur.archived_at) return true; cur = cur.parent_id ? rec.get(cur.parent_id) : undefined }
+  return false
+}
+/** 各种「选一个页面」的列表里该不该出现 */
+export const listed = (p: Page) => !p.trashed_at && !p.is_template && !isArchived(p)
+
+/** 父 id → 子页面（不含数据库行、归档与回收站）。根页面的键：'ts:<团队空间>'、'me'（我的私人区）。 */
 export const childrenOf = computed(() => {
   const m = new Map<string, Page[]>()
   for (const id of treeIds) {
     const p = rec.get(id)
-    if (!p || p.trashed_at || p.is_template) continue
+    if (!p || p.trashed_at || p.archived_at || p.is_template) continue
     const k = p.parent_id ?? (p.teamspace_id ? `ts:${p.teamspace_id}` : 'me')
     const a = m.get(k)
     if (a) a.push(p)

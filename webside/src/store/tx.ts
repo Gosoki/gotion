@@ -8,8 +8,8 @@ import { ref, shallowReactive } from 'vue'
 import { ApiError, clientId, post } from '@/lib/api'
 import { cacheDel, cacheKeys, cacheSet, cacheTake } from '@/lib/cache'
 import { t } from '@/lib/i18n'
-import type { Op, Option, Page, Prop, View } from '@/types'
-import { dbRows, dbs, dbState, dropPage, dropView, findView, member, putPage, putProp, putView, rec, ws } from './records'
+import type { Op, Option, Page, Prop, Role, View } from '@/types'
+import { dbRows, dbs, dbState, dropPage, dropView, extraRoles, findView, member, putPage, putProp, putView, rec, ws } from './records'
 import { session } from './session'
 import { toast, toastError } from './ui'
 
@@ -50,6 +50,7 @@ function invert(op: Op): Op[] {
     case 'page.duplicate': return [{ op: 'page.trash', id: op.new_id }]
     case 'page.trash': return [{ op: 'page.restore', id: op.id }]
     case 'page.restore': return [{ op: 'page.trash', id: op.id }]
+    case 'page.archive': return [{ op: 'page.archive', id: op.id, on: op.on === false }]
     case 'page.update': {
       if (!p) return []
       const set: Record<string, any> = {}
@@ -141,6 +142,7 @@ function applyLocal(op: Op) {
     }
     case 'page.trash': if (p) putPage({ ...p, trashed_at: now, trashed_by: me }); return
     case 'page.restore': if (p) { const { trashed_at: _a, trashed_by: _b, ...r } = p; putPage(r as Page) } return
+    case 'page.archive': if (p) { const { archived_at: _, ...r } = p; putPage(op.on === false ? r : { ...r, archived_at: now }) } return
     case 'page.purge': dropPage(op.id!); return
     case 'prop.create': putProp({ config: {}, name: '', position: 'V', ...omit(op, ['op']) } as Prop); return
     case 'prop.update': {
@@ -363,14 +365,15 @@ export async function drain(ms: number): Promise<boolean> {
 }
 
 /** 合入服务端记录；仍在排队的本地修改重新叠加在上面，输入不会被旧数据覆盖。 */
-export function absorb(r: { pages?: Page[]; props?: Prop[]; views?: View[]; deleted_views?: string[]; purged?: string[]; reload?: string[] }) {
+export function absorb(r: { pages?: Page[]; props?: Prop[]; views?: View[]; deleted_views?: string[]; purged?: string[]; reload?: string[]; roles?: Record<string, Role> }) {
+  Object.assign(extraRoles, r.roles)
   const touched = new Set<string>()
   for (const p of r.pages ?? []) { putPage(p); touched.add(p.id) }
   for (const p of r.props ?? []) { putProp(p); touched.add(p.id) }
   for (const v of r.views ?? []) { putView(v); touched.add(v.id) }
   for (const id of r.deleted_views ?? []) { const v = findView(id); if (v) dropView(dbState(v.database_id), id) }
   for (const id of r.purged ?? []) if (!touched.has(id)) dropPage(id)
-  if (queue.length) for (const e of queue) for (const op of e.ops) if (op.id && touched.has(op.id) && /update|props|move|trash|restore/.test(op.op)) applyLocal(op)
+  if (queue.length) for (const e of queue) for (const op of e.ops) if (op.id && touched.has(op.id) && /update|props|move|trash|restore|archive/.test(op.op)) applyLocal(op)
   if (r.reload) void import('./workspace').then((m) => r.reload!.forEach((d) => m.loadDatabase(d, true)))
 }
 

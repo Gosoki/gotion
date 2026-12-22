@@ -18,7 +18,7 @@ DAY = 86_400_000
 
 
 @router.get("/workspaces/{ws_id}/search")
-def search(ws_id: str, db: Db, user: CurUser, q: str = "", title_only: bool = False, created_by: str | None = None, within: str | None = None, days: int | None = None, kind: str | None = None, sort: str = "best", limit: int = 30):
+def search(ws_id: str, db: Db, user: CurUser, q: str = "", title_only: bool = False, created_by: str | None = None, within: str | None = None, days: int | None = None, kind: str | None = None, sort: str = "best", limit: int = 30, archived: bool = False):
     a = Access(db, user.id)
     a.require_member(ws_id)
     limit = max(1, min(limit, 100))
@@ -47,7 +47,7 @@ def search(ws_id: str, db: Db, user: CurUser, q: str = "", title_only: bool = Fa
             continue
         if days and p["updated_at"] < t - days * DAY:
             continue
-        if a.role(pid) < VIEW or a.trashed(pid) or (within and not _inside(a, pid, within)):
+        if a.role(pid) < VIEW or a.trashed(pid) or a.archived(pid) and not archived or (within and not _inside(a, pid, within)):
             continue
         title = normalize(p["title"])
         s = score[pid]

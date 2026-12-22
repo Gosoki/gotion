@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileQuestion, Image, LayoutTemplate, MessageSquarePlus, MoveVertical, RotateCcw, Smile, Trash2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, FileQuestion, Image, LayoutTemplate, MessageSquarePlus, MoveVertical, RotateCcw, Smile, Trash2 } from '@lucide/vue'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, provide, ref, watch, watchEffect } from 'vue'
 import { useRouter } from 'vue-router'
 import { t } from '@/lib/i18n'
@@ -9,6 +9,7 @@ import { detailOf, loadDetail } from '@/store/details'
 import { thumb } from '@/store/files'
 import { closePeek, type OpenMode } from '@/store/nav'
 import { outlines } from '@/store/presence'
+import { archive } from '@/store/pageMenu'
 import { rec, ws } from '@/store/records'
 import { commit } from '@/store/tx'
 import { confirmBox, isMobile, prefs, type Anchor } from '@/store/ui'
@@ -108,6 +109,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
     <template v-if="page">
       <Topbar :id="id" :peek="peek" :comments-open="showComments" @comments="showComments = !showComments" />
       <div v-if="trashed" class="banner bad"><Trash2 :size="15" />{{ t('这个页面在回收站里。') }}<button class="btn sm" @click="commit({ op: 'page.restore', id }, { label: t('恢复页面') }).then(() => loadDetail(id))"><RotateCcw :size="14" />{{ t('恢复') }}</button><button class="btn sm danger" @click="purge">{{ t('永久删除') }}</button></div>
+      <div v-else-if="page.archived_at" class="banner"><Archive :size="15" />{{ t('这个页面已归档，不会出现在侧边栏、搜索和表格里。') }}<button v-if="can(id, page.db_id ? 'content' : 'edit')" class="btn sm" @click="archive([id], false)"><ArchiveRestore :size="14" />{{ t('取消归档') }}</button></div>
       <div v-else-if="page.is_template" class="banner"><LayoutTemplate :size="15" />{{ templateOf ? t('正在编辑「{name}」的模板', { name: pageTitle(templateOf) }) : t('正在编辑模板') }}</div>
       <div class="body">
         <div ref="scroller" class="content scroll scroll-root" @scroll.passive="onScroll" @click="clickBlank">

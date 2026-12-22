@@ -15,7 +15,7 @@ from . import derive, events, ydoc
 from .db import read_session, write_session
 from .errors import ApiError
 from .models import Doc, Member, Page, User, UserSession
-from .perms import CONTENT, NONE, VIEW, Access, chunks
+from .perms import CONTENT, NONE, ROLE_NAMES, VIEW, Access, chunks
 from .util import now, valid_id
 
 log = logging.getLogger("gotion.realtime")
@@ -99,6 +99,10 @@ class Hub:
         if payload.get("type") == "session":
             asyncio.ensure_future(self._check_sessions(list(targets)))
             return
+        if payload.get("type") == "recheck":  # 有人不再负责某些条目：只复核这几个人打开着的页面，不通知前端
+            who = set(payload["users"])
+            asyncio.ensure_future(self._recheck([c for c in targets | self.topics.get("perm:" + topic[3:], set()) if c.user_id in who]))
+            return
         if payload.get("type") == "removed":
             asyncio.ensure_future(self._recheck(list(targets)))
         if payload.get("type") == "doc":
@@ -108,7 +112,7 @@ class Hub:
                     c.send(frame)
             return
         # 页面树按人过滤；数据库里关闭了继承的行也一样，不能因为订阅了整张表就全推过去
-        if topic.startswith("ws:") or any(p.get("inherit") is False for p in payload.get("pages") or ()):
+        if topic.startswith("ws:") or payload.get("guard") or any(p.get("inherit") is False for p in payload.get("pages") or ()):
             asyncio.ensure_future(self._dispatch_filtered(topic, payload, list(targets)))
             return
         text = json.dumps({**payload, "topic": topic}, ensure_ascii=False)
@@ -159,9 +163,9 @@ class Hub:
                     c.send(text)
             return
         ids = [p["id"] for p in pages]
-        need = {}
+        guard, need, roles = bool(payload.pop("guard", None)), {}, {}
         for c in targets:
-            if any(i not in c.visible for i in ids):
+            if guard or any(i not in c.visible for i in ids):  # 受条目规则约束的行，可见与否随内容变，不能用上次的结论
                 need.setdefault(c.user_id, []).append(c)
         if need:
             def check():
@@ -170,19 +174,20 @@ class Hub:
                     for uid in need:
                         a = Access(db, uid)
                         a.preload(ids)
-                        out[uid] = {i: a.role(i) > NONE for i in ids}
+                        out[uid] = {i: a.role(i) for i in ids}
                     return out
-            result = await run_in_threadpool(check)
+            roles = await run_in_threadpool(check)
             for uid, cs in need.items():
                 for c in cs:
-                    c.visible.update(result[uid])
+                    c.visible.update({i: r > NONE for i, r in roles[uid].items()})
         for c in targets:
             if payload.get("origin") and c.id == payload["origin"]:
                 continue
             seen = [p for p in pages if c.visible.get(p["id"])]
             gone = [] if topic.startswith("ws:") else [p["id"] for p in pages if not c.visible.get(p["id"])]
             if seen or gone:
-                c.send(json.dumps({**payload, "pages": seen, "topic": topic, **({"purged": [*(payload.get("purged") or []), *gone]} if gone else {})}, ensure_ascii=False))
+                mine = {"roles": {p["id"]: ROLE_NAMES[roles[c.user_id][p["id"]]] for p in seen}} if guard else {}
+                c.send(json.dumps({**payload, "pages": seen, "topic": topic, **mine, **({"purged": [*(payload.get("purged") or []), *gone]} if gone else {})}, ensure_ascii=False))
 
     async def _recheck(self, targets: list[Conn]) -> None:
         """权限变更后，立刻重算已打开文档与数据库订阅的访问级别。"""

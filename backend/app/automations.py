@@ -89,6 +89,7 @@ def execute(tx, a: Automation, page: Page | None) -> None:
     for k, v in sub.touched.items():
         tx.touched[k] = v
     tx.to_index |= sub.to_index
+    tx.unassigned |= sub.unassigned
     tx.views.update(sub.views)
 
 

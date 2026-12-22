@@ -1,5 +1,5 @@
 /** 页面的通用操作菜单：侧边栏、顶栏、卡片、搜索结果共用同一份。 */
-import { ArrowUpRight, Copy, LayoutTemplate, CornerUpRight, Link2, PanelRight, PencilLine, Star, StarOff, Trash2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, ArrowUpRight, Copy, LayoutTemplate, CornerUpRight, Link2, PanelRight, PencilLine, Star, StarOff, Trash2 } from '@lucide/vue'
 import { newId } from '@/lib/ids'
 import { t } from '@/lib/i18n'
 import { copyText, keyLabel } from '@/lib/util'
@@ -28,6 +28,12 @@ export function trash(ids: string[]) {
   }
   trashPages(ids, () => { if (hit) openPage(cur) })
 }
+/** 归档：从侧边栏、搜索和表格里收起来，内容与链接都还在。 */
+export function archive(ids: string[], on = true) {
+  const flip = (v: boolean) => commit(ids.map((id) => ({ op: 'page.archive', id, on: v })), { label: v ? t('归档') : t('取消归档') })
+  void flip(on)
+  toast(on ? (ids.length > 1 ? t('已归档 {n} 个页面', { n: ids.length }) : t('「{name}」已归档', { name: pageLabel(ids[0]!) })) : t('已取消归档'), { action: { label: t('撤销'), run: () => void flip(!on) } })
+}
 /** 复制一份作为模板；原页面不变。模板不出现在页面树里，在模板库的「我的模板」中使用。 */
 export function saveAsTemplate(id: string) {
   const nid = newId()
@@ -50,6 +56,7 @@ export function pageMenu(id: string, o: { rename?: () => void } = {}): MenuItem[
     ...(p.db_id || p.is_template ? [] : [{ icon: LayoutTemplate, label: t('存为模板'), disabled: !edit, run: () => saveAsTemplate(id) }]),
     { icon: CornerUpRight, label: t('移动到…'), disabled: !can(id, 'full'), run: () => { panels.move = [id] } },
     { divider: true },
+    ...(p.is_template ? [] : [{ icon: p.archived_at ? ArchiveRestore : Archive, label: p.archived_at ? t('取消归档') : t('归档'), disabled: !edit, run: () => archive([id], !p.archived_at) }]),
     { icon: Trash2, label: t('移到回收站'), danger: true, disabled: !edit, run: () => trash([id]) },
   ]
 }

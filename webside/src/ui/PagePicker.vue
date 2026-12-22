@@ -4,7 +4,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { get } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { debounce, fuzzy } from '@/lib/util'
-import { ancestors, rec, ws } from '@/store/records'
+import { ancestors, listed, rec, ws } from '@/store/records'
 import type { Anchor } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
 import PageIcon from './PageIcon.vue'
@@ -16,7 +16,7 @@ const q = ref(''), at = ref(0), remote = shallowRef<any[]>([])
 const find = debounce(async (s: string) => { try { const r = await get(`/workspaces/${ws.info!.id}/search?title_only=true&limit=20&q=${encodeURIComponent(s)}${p.kind ? `&kind=${p.kind}` : ''}`); if (q.value.trim() === s) remote.value = r.results } catch { /* 离线 */ } }, 150)
 watch(q, (v) => { at.value = 0; remote.value = []; if (v.trim()) find(v.trim()) })
 const list = computed(() => {
-  const s = q.value.trim(), out = [...rec.values()].filter((x) => !x.trashed_at && !x.is_template && (!p.kind || x.kind === p.kind) && !p.exclude?.includes(x.id) && (p.kind || !x.db_id || s)).map((x) => ({ x, s: s ? fuzzy(s, pageTitle(x)) : x.updated_at / 1e15 })).filter((o) => o.s >= 0).sort((a, b) => b.s - a.s).slice(0, 40).map((o) => o.x)
+  const s = q.value.trim(), out = [...rec.values()].filter((x) => listed(x) && (!p.kind || x.kind === p.kind) && !p.exclude?.includes(x.id) && (p.kind || !x.db_id || s)).map((x) => ({ x, s: s ? fuzzy(s, pageTitle(x)) : x.updated_at / 1e15 })).filter((o) => o.s >= 0).sort((a, b) => b.s - a.s).slice(0, 40).map((o) => o.x)
   const seen = new Set(out.map((x) => x.id))
   return [...out, ...remote.value.filter((x) => !seen.has(x.id))]
 })

@@ -2,13 +2,16 @@
 
 规则：从页面向上走，沿途对当前用户生效的授权取最大值；遇到 inherit=False 的页面停止继承。
 走到根页面时，再叠加它所在的团队空间 / 私人区的基础权限。
+
+数据库还可以设「条目规则」（settings.row_access）：人员属性里有我、或由我创建的条目，按规则给我更高的权限；
+打开 restrict 后，不能改结构的人只看得到规则命中的条目。规则只对本来就能打开这个数据库的登录用户生效。
 """
 from collections import defaultdict
 
 from sqlalchemy import and_, literal, select
 
 from .errors import ApiError, forbidden, not_found
-from .models import Group, GroupMember, Member, Page, PagePermission, Teamspace, TeamspaceMember
+from .models import DbProperty, Group, GroupMember, Member, Page, PagePermission, Teamspace, TeamspaceMember
 
 NONE, VIEW, COMMENT, CONTENT, EDIT, FULL = range(6)
 ROLES = {"view": VIEW, "comment": COMMENT, "content": CONTENT, "edit": EDIT, "full": FULL}
@@ -34,7 +37,7 @@ def chunks(seq, n=500):
 
 
 class _Node:
-    __slots__ = ("id", "workspace_id", "parent_id", "db_id", "inherit", "teamspace_id", "owner_id", "trashed_at", "kind")
+    __slots__ = ("id", "workspace_id", "parent_id", "db_id", "inherit", "teamspace_id", "owner_id", "trashed_at", "archived_at", "kind")
 
     def __init__(self, row):
         for k, v in zip(self.__slots__, row):
@@ -52,6 +55,8 @@ class Access:
         self._member: dict[str, str | None] = {}
         self._ts: dict[str, tuple | None] = {}
         self._groups: set[str] | None = None
+        self._rules: dict[str, tuple[bool, list] | None] = {}  # 数据库 id -> (只看相关条目, [(属性 id 或 created_by, 权限)])
+        self._facts: dict[str, tuple] = {}  # 受规则约束的行 -> (props, 创建者, 是否模板)
 
     # ── 基础数据 ──
     def member_role(self, ws_id: str) -> str | None:
@@ -107,6 +112,38 @@ class Access:
             self._perms.update(fresh)
             for i in part:
                 self._nodes.setdefault(i, None)
+            self._load_rules([self._nodes[i] for i in fresh if self._nodes[i].db_id])
+
+    def _load_rules(self, rows: list[_Node]) -> None:
+        """这些行所在的数据库如果设了条目规则，把判断要用的值也读进来。"""
+        for part in chunks({n.db_id for n in rows} - self._rules.keys()):
+            self._rules.update(dict.fromkeys(part))
+            for did, s in self.db.execute(select(Page.id, Page.settings).where(Page.id.in_(part))):
+                conf = (s or {}).get("row_access")
+                if conf:
+                    live = set(self.db.scalars(select(DbProperty.id).where(DbProperty.database_id == did, DbProperty.type == "person", DbProperty.deleted_at.is_(None))))
+                    self._rules[did] = bool(conf.get("restrict")), [(r["by"], ROLES[r["role"]]) for r in conf.get("rules") or [] if r["by"] == "created_by" or r["by"] in live]
+        for part in chunks(n.id for n in rows if self._rules.get(n.db_id)):
+            for pid, *facts in self.db.execute(select(Page.id, Page.props, Page.created_by, Page.is_template).where(Page.id.in_(part))):
+                self._facts[pid] = tuple(facts)
+
+    def guarded(self, did: str) -> bool:
+        """这个数据库的条目要不要逐条判断（而不是一律等于数据库的权限）。"""
+        if did not in self._rules:
+            row = _Node([None] * len(_Node.__slots__))
+            row.db_id = did
+            self._load_rules([row])
+        return self._rules[did] is not None
+
+    def _by_rules(self, node: _Node, base: int) -> int:
+        rules, facts = self._rules.get(node.db_id), self._facts.get(node.id)
+        if not rules or facts is None or base == NONE or base >= EDIT or facts[2]:
+            return base
+        best = NONE if rules[0] else base
+        for by, role in rules[1]:
+            if self.user_id and role > best and (facts[1] == self.user_id if by == "created_by" else self.user_id in ((facts[0] or {}).get(by) or ())):
+                best = role
+        return best
 
     def preload_tree(self, ws_id: str) -> list[str]:
         """一次读入整个工作区的页面树（不含数据库行），返回未进回收站的页面 id。"""
@@ -165,7 +202,8 @@ class Access:
         for node in reversed(chain):
             up, r = r, self._explicit(node)
             if node.inherit:
-                r = max(r, up if node.parent_id else self.teamspace_role(node.teamspace_id) if node.teamspace_id else NONE)
+                up = up if node.parent_id else self.teamspace_role(node.teamspace_id) if node.teamspace_id else NONE
+                r = max(r, self._by_rules(node, up) if node.db_id else up)
             if not node.parent_id and node.owner_id and node.owner_id == self.user_id and self.member_role(node.workspace_id):
                 r = FULL
             self._roles[node.id] = r
@@ -202,6 +240,17 @@ class Access:
             pid = n.parent_id
         return False
 
+    def archived(self, pid: str) -> bool:
+        """自己或任一祖先已归档。"""
+        seen = set()
+        while pid and pid not in seen:
+            seen.add(pid)
+            n = self.node(pid)
+            if n is None or n.archived_at:
+                return n is not None
+            pid = n.parent_id
+        return False
+
     def require(self, pid: str, need: int) -> int:
         node = self.node(pid)
         if node is None:
@@ -235,8 +284,8 @@ class Access:
 
     def invalidate(self, ids=None) -> None:
         if ids is None:
-            self._nodes.clear(); self._perms.clear(); self._roles.clear()
+            self._nodes.clear(); self._perms.clear(); self._roles.clear(); self._rules.clear(); self._facts.clear()
         else:
             for i in ids:
-                self._nodes.pop(i, None); self._perms.pop(i, None)
+                self._nodes.pop(i, None); self._perms.pop(i, None); self._facts.pop(i, None)
             self._roles.clear()

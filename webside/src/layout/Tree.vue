@@ -5,7 +5,7 @@ import { computed, nextTick, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { posBetween, posSequence } from '@/lib/ids'
 import { clickMode, currentPageId, openPage } from '@/store/nav'
-import { pageMenu, trash } from '@/store/pageMenu'
+import { archive, pageMenu, trash } from '@/store/pageMenu'
 import { ancestors, dbs, dbViews, isInside, kids, rec } from '@/store/records'
 import { commit } from '@/store/tx'
 import { openMenu, panels, prefs, type MenuItem } from '@/store/ui'
@@ -67,6 +67,7 @@ function context(x: Row, e: MouseEvent | Event) {
     openMenu(e, [
       { title: t('已选 {n} 个页面', { n: ids.length }) },
       { label: t('移动到…'), run: () => { panels.move = ids } },
+      { label: t('归档'), run: () => { archive(ids); sel.value = new Set() } },
       { label: t('移到回收站'), danger: true, run: () => { trash(ids); sel.value = new Set() } },
     ] satisfies MenuItem[])
   } else openMenu(e, () => pageMenu(id, { rename: () => startRename(id) }))

@@ -384,3 +384,53 @@ test('正文表格转成数据库，再拼一个仪表盘', async ({ page }) => 
   await page.reload()
   await expect(tile.nth(1).locator('.big strong')).toHaveText('¥20.50')
 })
+
+test('归档收起页面与条目；条目规则让同事只看得到自己的', async ({ page, browser }) => {
+  await signUp(page, 'lead')
+  // 建一张带「负责人」的表，放进大家都看得到的团队空间
+  const made = await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!
+    const boot = await (await fetch(`/api/workspaces/${ws}/boot`)).json(), id = (n: number) => `0199aaaaaaaa7000800000000000${n.toString().padStart(4, '0')}`
+    const db = id(1), ops: any[] = [{ op: 'page.create', id: db, kind: 'database', title: '工单', teamspace_id: boot.teamspaces[0].id, properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'who', name: '负责人', type: 'person' }] }, { op: 'page.create', id: id(2), db_id: db, title: '修打印机' }, { op: 'page.create', id: id(3), db_id: db, title: '换灯泡' }]
+    const r = await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops }) })
+    if (!r.ok) throw new Error(await r.text())
+    await fetch(`/api/pages/${db}/share`, { method: 'PUT', headers: h, body: JSON.stringify({ principal: 'workspace', role: 'view' }) })
+    await fetch(`/api/pages/${db}/inherit`, { method: 'PUT', headers: h, body: JSON.stringify({ inherit: false }) })
+    return { db, token: (await (await fetch(`/api/workspaces/${ws}/invites`, { method: 'POST', headers: h, body: JSON.stringify({ role: 'member' }) })).json()).token as string }
+  })
+  const b = await second(browser), other = b.page
+  await signUp(other, 'helper', made.token)
+  await other.goto(`/p/${made.db}`)
+  await expect(other.locator('.tbl .tr')).toHaveCount(2)
+  // 打开「只看与自己相关的条目」：同事那边立刻清空，指派给谁谁就看得到
+  await page.goto(`/p/${made.db}`)
+  await page.getByRole('button', { name: '分享' }).click()
+  await page.getByRole('switch', { name: '只看与自己相关的条目' }).click()
+  await expect(page.locator('.pop')).toContainText('「负责人」里的人')
+  await expect(other.locator('.tbl .tr')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.locator('.tbl .tr', { hasText: '修打印机' }).locator('.td').nth(1).click()
+  await page.keyboard.press('Enter')
+  await page.locator('.pop').getByText('helper').first().click()
+  await page.keyboard.press('Escape')
+  await expect(other.locator('.tbl .tr')).toHaveCount(1)
+  await expect(other.locator('.tbl')).toContainText('修打印机')
+  // 归档一条：表里收起，可以筛出来看；归档整页：退出侧边栏，从归档里取回
+  await page.locator('.tbl .tr', { hasText: '换灯泡' }).locator('.td').first().click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '归档' }).click()
+  await expect(page.locator('.tbl .tr')).toHaveCount(1)
+  await newPage(page, '去年的计划')
+  await synced(page)
+  const side = page.locator('nav.side')
+  await side.getByText('去年的计划').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '归档' }).click()
+  await expect(side.getByText('去年的计划')).toHaveCount(0)
+  await expect(page.locator('.banner')).toContainText('已归档')
+  await side.getByRole('button', { name: '回收站' }).click()
+  await page.getByRole('tab', { name: '归档' }).click()
+  await expect(page.getByText('换灯泡').first()).toBeVisible()
+  await page.locator('.i', { hasText: '去年的计划' }).hover()
+  await page.locator('.i', { hasText: '去年的计划' }).getByRole('button', { name: '取消归档' }).click()
+  await expect(side.getByText('去年的计划')).toHaveCount(1)
+  await b.close()
+})

@@ -404,7 +404,7 @@ export function showCalc(fn: string, v: Val, p: Prop): string {
 export function viewRows(d: DbState, c: ViewConfig, quick = '', live: { filter?: FilterGroup; sorts?: SortRule[] } = {}): Page[] {
   const q = quick.trim().toLowerCase(), f = live.filter ?? c.filter, props = d.props
   const text = q ? [...props.values()].filter((p) => !p.deleted_at && p.type !== 'button') : []
-  const rows = dbRows(d).filter((r) => !r.is_template && (!f || matches(r, f, props)) && (!q || text.some((p) => display(r, p).toLowerCase().includes(q))))
+  const rows = dbRows(d).filter((r) => !r.is_template && (c.archived || !r.archived_at) && (!f || matches(r, f, props)) && (!q || text.some((p) => display(r, p).toLowerCase().includes(q))))
   return sortRows(rows, live.sorts ?? c.sorts, props)
 }
 export const isMe = (id: string) => id === session.user?.id

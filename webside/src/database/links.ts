@@ -4,7 +4,7 @@ import { get } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { newId } from '@/lib/ids'
 import { debounce, fuzzy } from '@/lib/util'
-import { rec, ws } from '@/store/records'
+import { listed, rec, ws } from '@/store/records'
 import { commit } from '@/store/tx'
 import { can, page, pageTitle } from '@/store/workspace'
 import type { Page } from '@/types'
@@ -31,7 +31,7 @@ export class Draft {
 }
 function byTitle(s: string): string | undefined {
   if (/^[0-9a-f]{32}$/.test(s)) return s
-  const k = s.toLowerCase(), hit = [...rec.values()].filter((r) => !r.trashed_at && !r.is_template && r.title.trim().toLowerCase() === k)
+  const k = s.toLowerCase(), hit = [...rec.values()].filter((r) => listed(r) && r.title.trim().toLowerCase() === k)
   return hit.length === 1 ? hit[0]!.id : undefined
 }
 
@@ -50,7 +50,7 @@ export function useLinkSearch(q: Ref<string>, o: { self?: () => string | undefin
   watch(q, (v) => { const s = v.trim(); busy.value = !!s; if (s) find(s) })
   const list = computed<Hit[]>(() => {
     const s = q.value.trim(), no = new Set([o.self?.(), ...(o.exclude?.() ?? [])])
-    const local = [...rec.values()].filter((r) => !r.trashed_at && !r.is_template && !no.has(r.id) && (s || r.title)).map((r) => ({ r, s: s ? fuzzy(s, pageTitle(r)) : r.updated_at / 1e15 })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || b.r.updated_at - a.r.updated_at).slice(0, 40)
+    const local = [...rec.values()].filter((r) => listed(r) && !no.has(r.id) && (s || r.title)).map((r) => ({ r, s: s ? fuzzy(s, pageTitle(r)) : r.updated_at / 1e15 })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || b.r.updated_at - a.r.updated_at).slice(0, 40)
     const seen = new Set(local.map((x) => x.r.id))
     return [...local.map(({ r }) => ({ id: r.id, title: pageTitle(r), icon: r.icon, kind: r.kind, from: fromOf(r) })), ...(remote.value.q === s ? remote.value.list.filter((x) => !seen.has(x.id) && !no.has(x.id)) : [])]
   })

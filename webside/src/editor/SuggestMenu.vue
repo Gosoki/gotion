@@ -7,7 +7,7 @@ import { formatDate, parseNatural, type DateValue } from '@/lib/dates'
 import { locale, t } from '@/lib/i18n'
 import { shortId } from '@/lib/ids'
 import { debounce, fuzzy } from '@/lib/util'
-import { ancestors, rec, ws } from '@/store/records'
+import { ancestors, listed, rec, ws } from '@/store/records'
 import { createPage, pageTitle } from '@/store/workspace'
 import Avatar from '@/ui/Avatar.vue'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -40,7 +40,7 @@ const dateItem = (label: string, v: DateValue, remind?: string): Item => ({ id: 
 function pages(q: string): Item[] {
   const seen = new Set<string>(), out: { s: number; p: Page | any }[] = []
   for (const x of rec.values()) {
-    if (x.trashed_at || x.is_template || x.id === ctx.pageId) continue
+    if (!listed(x) || x.id === ctx.pageId) continue
     const s = q ? fuzzy(q, x.title) : ws.recents.findIndex((r) => r.page_id === x.id) >= 0 ? 50 - ws.recents.findIndex((r) => r.page_id === x.id) : -1
     if (s >= 0) { out.push({ s, p: x }); seen.add(x.id) }
   }

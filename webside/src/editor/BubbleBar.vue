@@ -7,7 +7,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { isUrl } from '@/lib/links'
 import { fuzzy, keyLabel } from '@/lib/util'
-import { rec } from '@/store/records'
+import { listed, rec } from '@/store/records'
 import { menu, openMenu, type MenuItem } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -72,7 +72,7 @@ async function openLink() {
   place()
   el.value?.querySelector('input')?.focus()
 }
-const hits = computed(() => { const q = href.value.trim(); if (!q || isUrl(q)) return []; return [...rec.values()].filter((x) => !x.trashed_at && !x.is_template).map((x) => ({ x, s: fuzzy(q, x.title) })).filter((o) => o.s > 20).sort((a, b) => b.s - a.s).slice(0, 6).map((o) => o.x) })
+const hits = computed(() => { const q = href.value.trim(); if (!q || isUrl(q)) return []; return [...rec.values()].filter((x) => listed(x)).map((x) => ({ x, s: fuzzy(q, x.title) })).filter((o) => o.s > 20).sort((a, b) => b.s - a.s).slice(0, 6).map((o) => o.x) })
 function setLink(v = href.value.trim()) {
   linking.value = false
   if (!v) p.editor.chain().focus().extendMarkRange('link').unsetLink().run()

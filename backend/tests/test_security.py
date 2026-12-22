@@ -5,6 +5,7 @@ import time
 import zipfile
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import net, tabular, ydoc
 from app.db import read_session
@@ -47,6 +48,17 @@ def ws(u, workspace=None, cid="x"):
 
 def team(owner):
     return owner.boot()["teamspaces"][0]["id"]
+
+
+def row(u, d, title, **props):
+    rid = new_id()
+    u.tx({"op": "page.create", "id": rid, "db_id": d, "title": title, "props": props})
+    return rid
+
+
+def records(w):
+    """到目前为止收到的条目推送。"""
+    return [m for m in (json.loads(x["text"]) for x in w if x.get("text")) if m["type"] == "records" and m["topic"].startswith("db:")]
 
 
 def rows(u, d):
@@ -388,3 +400,70 @@ def test_opposite_moves_cannot_loop(owner):
         _together(2, lambda k: owner.http.post("/api/tx", json={"workspace_id": owner.ws, "ops": [{"op": "page.move", "id": (a, b)[k], "parent_id": (b, a)[k]}]}))
         owner.get(f"/pages/{a}")
         owner.get(f"/pages/{b}")
+
+
+def test_row_access_rules(owner):
+    """条目规则：只看得到与自己相关的条目，读取、搜索、任务、实时推送、改动都按人判断。"""
+    ann, bob = owner.invite("rules-ann"), owner.invite("rules-bob")
+    ts = owner.boot()["teamspaces"][0]["id"]
+    d = owner.database("工单", [{"id": "who", "name": "负责人", "type": "person"}, {"id": "memo", "name": "备注", "type": "text"}], teamspace_id=ts)
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "view"})
+    owner.req("PUT", f"/pages/{d}/inherit", json={"inherit": False})
+    a, b = row(owner, d, "安的工单", who=[ann.id]), row(owner, d, "波的工单", who=[bob.id])
+    seen = lambda u: {r["title"] for r in u.get(f"/databases/{d}")["rows"]}  # noqa: E731
+    assert seen(ann) == {"安的工单", "波的工单"}
+    rules = {"restrict": True, "rules": [{"by": "who", "role": "content"}, {"by": "created_by", "role": "content"}]}
+    ann.tx({"op": "page.update", "id": d, "set": {"settings": {"row_access": rules}}}, expect=403)
+    for bad in ({"rules": [{"by": "memo", "role": "view"}]}, {"rules": [{"by": "who", "role": "full"}]}):
+        owner.tx({"op": "page.update", "id": d, "set": {"settings": {"row_access": bad}}}, expect=400)
+    owner.tx({"op": "page.update", "id": d, "set": {"settings": {"row_access": rules}}})
+    assert seen(owner) == {"安的工单", "波的工单"} and seen(ann) == {"安的工单"}
+    assert ann.get(f"/databases/{d}")["roles"] == {a: "content"}
+    ann.get(f"/pages/{b}", 404)
+    assert ann.get(f"/pages/{a}")["role"] == "content"
+    assert [r["title"] for r in ann.get(f"/workspaces/{owner.ws}/search?q=的工单")["results"]] == ["安的工单"]
+    assert [r["title"] for r in ann.get(f"/workspaces/{owner.ws}/home")["tasks"]] == ["安的工单"]
+    ann.tx({"op": "page.props", "id": b, "set": {"memo": "x"}}, expect=404)
+    assert "波的工单" not in ann.http.get(f"/api/pages/{d}/export?format=csv").text
+    ann.tx({"op": "page.create", "id": new_id(), "db_id": d, "title": "x"}, expect=403)  # 只能看的人不能新建
+    with ws(ann, owner.ws, "ra") as wa, ws(bob, owner.ws, "rb") as wb:
+        def got(w):
+            time.sleep(0.3)
+            return drain(w)
+        for w in (wa, wb):
+            w.send_text(json.dumps({"t": "sub", "topic": f"db:{d}"}))
+        wa.send_bytes(frame(1, a, b"\x00"))
+        assert [m["bytes"][33:] for m in got(wa) if m.get("bytes") and m["bytes"][0] == 6] == [b"write"]
+        got(wb)
+        owner.tx({"op": "page.props", "id": a, "set": {"memo": "机密"}})
+        r = records(got(wa))[-1]
+        assert r["pages"][0]["props"]["memo"] == "机密" and r["roles"] == {a: "content"} and "guard" not in r
+        x = got(wb)
+        assert records(x)[-1]["pages"] == [] and records(x)[-1]["purged"] == [a] and "机密" not in str(x)
+        # 转交：安立刻失去这条（连同打开着的正文），波立刻得到
+        owner.tx({"op": "page.props", "id": a, "set": {"who": [bob.id]}})
+        assert records(got(wb))[-1]["pages"][0]["id"] == a
+        x = got(wa)
+        assert records(x)[-1]["purged"] == [a] and [m["bytes"][33:] for m in x if m.get("bytes")] == [b"none"]
+    assert seen(ann) == set() and seen(bob) == {"安的工单", "波的工单"}
+    # 可以新建、只看自己的；自己把自己移出去之后也看不到
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "content"})
+    mine = row(ann, d, "安新建的")
+    assert seen(ann) == {"安新建的"} and "安新建的" not in seen(bob)
+    owner.tx({"op": "page.update", "id": d, "set": {"settings": {"row_access": {"restrict": True, "rules": [{"by": "who", "role": "content"}]}}}})
+    assert ann.tx({"op": "page.create", "id": (gone := new_id()), "db_id": d, "title": "投进去就看不到"})["purged"] == [gone]
+    owner.tx({"op": "page.props", "id": mine, "set": {"who": [ann.id]}})
+    assert ann.tx({"op": "page.props", "id": mine, "set": {"who": None}})["purged"] == [mine]
+    # 只加权限、不限制可见范围
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "view"})
+    owner.tx({"op": "page.update", "id": d, "set": {"settings": {"row_access": {"restrict": False, "rules": [{"by": "who", "role": "content"}]}}}})
+    assert len(seen(ann)) == 4
+    ann.tx({"op": "page.props", "id": b, "set": {"memo": "x"}}, expect=403)
+    bob.tx({"op": "page.props", "id": b, "set": {"memo": "x"}})
+    # 人员列删掉后，规则不再给任何人权限
+    owner.tx({"op": "prop.delete", "database_id": d, "id": "who"})
+    bob.tx({"op": "page.props", "id": b, "set": {"memo": "y"}}, expect=403)
+    # 整表限制下，匿名访客看不到任何条目
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "public", "role": "view"})
+    owner.tx({"op": "page.update", "id": d, "set": {"settings": {"row_access": {"restrict": True, "rules": []}}}})
+    assert TestClient(app).get(f"/api/databases/{d}").json()["rows"] == []

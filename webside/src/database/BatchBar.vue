@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /** 选中多行后的批量操作条。 */
-import { Copy, CornerUpRight, Link2, PencilLine, Trash2, X } from '@lucide/vue'
+import { Archive, Copy, CornerUpRight, Link2, PencilLine, Trash2, X } from '@lucide/vue'
 import { ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { newId } from '@/lib/ids'
 import { copyText } from '@/lib/util'
 import { pageUrl } from '@/store/nav'
-import { trash } from '@/store/pageMenu'
+import { archive, trash } from '@/store/pageMenu'
 import { rec } from '@/store/records'
 import { commit } from '@/store/tx'
 import { openMenu, panels, toast } from '@/store/ui'
@@ -23,6 +23,7 @@ const pick = (e: MouseEvent) => { const el = e.currentTarget as Element; openMen
 function apply(v: any) { editing.value!.v = v; setValue(p.ids, editing.value!.prop, v) }
 function duplicate() { void commit(p.ids.map((id) => ({ op: 'page.duplicate', id, new_id: newId() })), { label: t('复制 {n} 项', { n: p.ids.length }) }); emit('clear') }
 async function links() { await copyText(p.ids.map((i) => pageUrl(i)).join('\n')); toast(t('链接已复制')) }
+function stow() { const on = !p.ids.every((i) => rec.get(i)?.archived_at); archive([...p.ids], on); emit('clear') }
 function remove() { trash([...p.ids]); emit('clear') }
 </script>
 
@@ -32,6 +33,7 @@ function remove() { trash([...p.ids]); emit('clear') }
       <span class="n">{{ t('已选 {n} 项', { n: ids.length }) }}</span>
       <template v-if="db.writable.value"><button @click="pick"><PencilLine :size="15" />{{ t('编辑属性') }}</button><button @click="duplicate"><Copy :size="15" />{{ t('复制') }}</button><button @click="panels.move = [...ids]"><CornerUpRight :size="15" />{{ t('移动') }}</button></template>
       <button @click="links"><Link2 :size="15" />{{ t('链接') }}</button>
+      <button v-if="db.writable.value" @click="stow"><Archive :size="15" />{{ ids.every((i) => rec.get(i)?.archived_at) ? t('取消归档') : t('归档') }}</button>
       <button v-if="db.writable.value" class="del" @click="remove"><Trash2 :size="15" />{{ t('删除') }}</button>
       <button :aria-label="t('取消选择')" @click="emit('clear')"><X :size="15" /></button>
       <Popover v-if="editing" :anchor="editing.el" placement="top-start" :width="280" pad @close="editing = null"><div class="col"><b>{{ editing.prop.name }}</b><PropInput :prop="editing.prop" :model-value="editing.v" @update:model-value="apply" /></div></Popover>

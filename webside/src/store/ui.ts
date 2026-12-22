@@ -78,7 +78,7 @@ export function closeMenu() { const m = menu.value; menu.value = null; m?.onClos
 // ── 全局面板 ─────────────────────────────────────────────
 export const panels = shallowReactive({
   palette: false as boolean | 'commands', settings: '' as string, templates: null as null | { parent_id?: string; teamspace_id?: string; replace?: string }, importer: null as null | { parent_id?: string; teamspace_id?: string },
-  inbox: false, trash: false, comments: false, history: null as string | null, viewers: null as string | null, presenting: null as string | null, shortcuts: false, sidebarMobile: false, move: null as string[] | null,
+  inbox: false, trash: false as boolean | 'archive', comments: false, history: null as string | null, viewers: null as string | null, presenting: null as string | null, shortcuts: false, sidebarMobile: false, move: null as string[] | null,
 })
 /** 正在打开的预览（侧边 / 居中），由路由的 query 驱动。 */
 export const isMobile = ref(false)

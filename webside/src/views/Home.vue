@@ -9,7 +9,7 @@ import { coverStyle } from '@/page/covers'
 import { thumb } from '@/store/files'
 import { clickMode, openPage } from '@/store/nav'
 import { pageMenu } from '@/store/pageMenu'
-import { member, putPage, rec, ws } from '@/store/records'
+import { listed, member, putPage, rec, ws } from '@/store/records'
 import { session } from '@/store/session'
 import { onConnected } from '@/store/socket'
 import { commit } from '@/store/tx'
@@ -28,7 +28,7 @@ onUnmounted(() => off())
 
 const hour = new Date().getHours(), hello = computed(() => { const g = hour < 5 ? t('夜深了') : hour < 11 ? t('早上好') : hour < 14 ? t('中午好') : hour < 18 ? t('下午好') : t('晚上好'); return session.user ? t('{g}，{name}', { g, name: session.user.name }) : g })
 const recents = computed(() => ws.recents.map((r) => ({ p: rec.get(r.page_id), at: r.visited_at })).filter((x): x is { p: Page; at: number } => !!x.p && !x.p.trashed_at).slice(0, 10))
-const updated = computed(() => [...rec.values()].filter((p) => !p.trashed_at && !p.is_template && p.updated_by !== session.user?.id).sort((a, b) => b.updated_at - a.updated_at).slice(0, 7))
+const updated = computed(() => [...rec.values()].filter((p) => listed(p) && p.updated_by !== session.user?.id).sort((a, b) => b.updated_at - a.updated_at).slice(0, 7))
 
 // ── 我的任务 ─────────────────────────────────────────────
 interface Task { row: Page; db: string; st?: Prop; cb?: Prop; due?: any; done: boolean; bucket: number }

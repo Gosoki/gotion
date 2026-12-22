@@ -5,7 +5,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { fuzzy, pickFiles } from '@/lib/util'
 import { uploadFile } from '@/store/files'
-import { rec, ws } from '@/store/records'
+import { listed, rec, ws } from '@/store/records'
 import { isMobile, toastError } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
 import type { CommentSeg } from '@/types'
@@ -54,7 +54,7 @@ const list = computed(() => {
   if (!at.value) return []
   const s = at.value.q
   const users = ws.members.map((m) => ({ kind: 'user' as const, id: m.id, name: m.name, user: m, s: Math.max(fuzzy(s, m.name), fuzzy(s, m.email) - 5) + 8 }))
-  const pages = [...rec.values()].filter((x) => !x.trashed_at && !x.is_template && x.title).map((x) => ({ kind: 'page' as const, id: x.id, name: pageTitle(x), page: x, s: s ? fuzzy(s, x.title) : x.updated_at / 1e14 }))
+  const pages = [...rec.values()].filter((x) => listed(x) && x.title).map((x) => ({ kind: 'page' as const, id: x.id, name: pageTitle(x), page: x, s: s ? fuzzy(s, x.title) : x.updated_at / 1e14 }))
   return [...users.filter((x) => x.s >= 8), ...pages.filter((x) => x.s >= 0)].sort((a, b) => b.s - a.s).slice(0, 8)
 })
 function before(): { node: Text; at: number; q: string } | null {
