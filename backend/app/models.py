@@ -1,7 +1,7 @@
 """数据模型。核心思想：一切皆页面——普通页面、数据库、数据库里的每一行都是 pages 表的一条记录。"""
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, event
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import Mapped, mapped_column, object_session
 
 from .db import Base, Id, JSONType, Ms, Pos
@@ -446,6 +446,19 @@ class ApiToken(Base):
     readonly: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[int] = mapped_column(Ms)
     last_used_at: Mapped[int | None] = mapped_column(Ms)
+
+
+class CalendarFeed(Base):
+    """把数据库的一列日期订阅到外部日历。网址本身就是凭据，之后还要能再次复制，所以存原文；内容按订阅人的权限给。"""
+    __tablename__ = "calendar_feeds"
+    token: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = _fk("users.id")
+    database_id: Mapped[str] = _fk("pages.id", index=True)
+    prop_id: Mapped[str] = mapped_column(Id)
+    created_at: Mapped[int] = mapped_column(Ms)
+    last_used_at: Mapped[int | None] = mapped_column(Ms)
+
+    __table_args__ = (UniqueConstraint("user_id", "database_id", "prop_id", name="uq_calendar_feed"),)
 
 
 class Setting(Base):

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 视图设置：布局、属性、分组、打开方式……一个面板里逐级进入。 */
-import { Archive, ArrowDownUp, ArrowLeft, Check, ChevronRight, Copy, Eye, Group as GroupIcon, LayoutTemplate, Link2, ListFilter, ListTree, Lock, PaintBucket, PanelRight, Plus, Rows3, SlidersHorizontal, Trash2, Zap } from '@lucide/vue'
+import { Archive, ArrowDownUp, ArrowLeft, CalendarPlus, Check, ChevronRight, Copy, Eye, Group as GroupIcon, LayoutTemplate, Link2, ListFilter, ListTree, Lock, PaintBucket, PanelRight, Plus, Rows3, SlidersHorizontal, Trash2, Zap } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { COLORS, colorName } from '@/lib/colors'
 import { t } from '@/lib/i18n'
@@ -9,9 +9,11 @@ import { copyText, download } from '@/lib/util'
 import { pageUrl } from '@/store/nav'
 import { dbState, dbViews } from '@/store/records'
 import { commit } from '@/store/tx'
+import { session } from '@/store/session'
 import { panels, prefs, toast } from '@/store/ui'
 import { can, viewLabel } from '@/store/workspace'
 import type { Op, ViewConfig, ViewType, Widget } from '@/types'
+import CalendarFeed from './CalendarFeed.vue'
 import { defaultConfig, useDb } from './ctx'
 import { countRules, GROUPABLE, kindOf, OPS } from './engine'
 import FilterGroupEditor from './FilterGroupEditor.vue'
@@ -26,7 +28,7 @@ const stack = ref<string[]>(props.start ? [props.start] : []), at = computed(() 
 const go = (p: string) => stack.value.push(p)
 const c = db.config, v = db.view, T = db.type
 const TYPES = (['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'map', 'chart', 'dashboard', 'form', 'feed'] as ViewType[]).filter((x) => !db.tile || !['dashboard', 'form'].includes(x))
-const TITLE = computed<Record<string, string>>(() => ({ layout: t('布局'), props: t('属性'), group: t('分组'), subgroup: t('二级分组'), colors: t('条件配色'), db: t('数据库') }))
+const TITLE = computed<Record<string, string>>(() => ({ layout: t('布局'), props: t('属性'), group: t('分组'), subgroup: t('二级分组'), colors: t('条件配色'), db: t('数据库'), feed: t('订阅到日历') }))
 const val = (e: Event) => (e.target as HTMLInputElement).value
 const groupProps = computed(() => db.props.value.filter((p) => GROUPABLE.includes(p.type) && (T.value !== 'board' || !['title', 'text', 'url', 'email', 'phone'].includes(p.type))))
 const group = computed(() => (c.value.group ? db.d.props.get(c.value.group.prop) : undefined)), dates = computed(() => db.props.value.filter((p) => ['date', 'created_time', 'updated_time', 'formula', 'rollup'].includes(p.type)))
@@ -63,6 +65,8 @@ function toggleSub() {
 }
 const modes = computed(() => [['side', t('侧边预览')], ['center', t('居中预览')], ['full', t('整页')]] as const)
 async function link() { await copyText(`${pageUrl(db.id)}?v=${v.value!.id}`); toast(t('链接已复制')) }
+/** 订阅只支持真正的日期属性：公式和创建时间是在浏览器里算的 */
+const feedProp = computed(() => { const x = T.value === 'calendar' && session.user ? db.d.props.get(c.value.date ?? '') : undefined; return x?.type === 'date' ? x : undefined })
 const canLock = computed(() => can(db.id, 'edit'))
 </script>
 
@@ -84,6 +88,7 @@ const canLock = computed(() => can(db.id, 'edit'))
       </template>
       <div class="divider" />
       <button class="opt" @click="link"><Link2 :size="16" /><span>{{ t('复制视图链接') }}</span></button>
+      <button v-if="feedProp" class="opt" @click="go('feed')"><CalendarPlus :size="16" /><span>{{ t('订阅到日历') }}</span><ChevronRight :size="14" /></button>
       <template v-if="db.structural.value"><button class="opt" @click="duplicate"><Copy :size="16" /><span>{{ t('复制视图') }}</span></button><button class="opt danger" @click="remove"><Trash2 :size="16" /><span>{{ t('删除视图') }}</span></button></template>
     </template>
 
@@ -109,6 +114,7 @@ const canLock = computed(() => can(db.id, 'edit'))
       <label v-if="!['chart', 'form', 'dashboard'].includes(T)" class="opt"><PanelRight :size="16" /><span>{{ t('条目打开方式') }}</span><select class="input sm" :value="c.open_in ?? ''" @change="db.set({ open_in: (val($event) || undefined) as any })"><option value="">{{ t('默认') }}</option><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
     </template>
 
+    <CalendarFeed v-else-if="at === 'feed' && feedProp" :database-id="db.id" :prop-id="feedProp.id" :prop-name="feedProp.name" />
     <PropsList v-else-if="at === 'props'" @edit="go('p:' + $event)" />
     <PropPanel v-else-if="at.startsWith('p:') && db.d.props.get(at.slice(2))" :key="at" :prop="db.d.props.get(at.slice(2))!" style="padding: 0" @close="stack.pop()" />
 

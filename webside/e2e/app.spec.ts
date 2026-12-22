@@ -573,6 +573,17 @@ test('卡片正文、上一条下一条、隐藏周末、按列换行、向右�
   await expect(page.locator('.ev')).toHaveCount(1)
   await page.getByRole('button', { name: '周末还有 1 项' }).click()
   await expect(page.locator('.ev')).toHaveCount(2)
+  // 把日期订阅到外部日历：不用登录就能取，停用后立刻失效
+  await page.getByRole('button', { name: '视图设置' }).click()
+  await page.getByRole('button', { name: '订阅到日历' }).click()
+  await page.getByRole('button', { name: '生成订阅网址' }).click()
+  const feed = await page.getByLabel('订阅网址').inputValue()
+  const ics = await page.evaluate((u) => fetch(u, { credentials: 'omit' }).then((r) => r.text()), feed)
+  expect(ics).toContain('SUMMARY:周三的事')
+  await page.getByRole('button', { name: '停用' }).click()
+  await page.getByRole('dialog', { name: '停用这个订阅网址？' }).getByRole('button', { name: '停用' }).click()
+  await expect(page.getByRole('button', { name: '生成订阅网址' })).toBeVisible()
+  expect(await page.evaluate((u) => fetch(u).then((r) => r.status), feed)).toBe(404)
 })
 
 test('选中整块时别人改了别处：选区还在，不会误删', async ({ page, context }) => {

@@ -2,7 +2,7 @@ import io
 import json
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pycrdt
 import pytest
@@ -350,6 +350,51 @@ def test_template(owner):
     got = rows(owner, d)[r]
     assert got["props"]["n"] == 7 and not got.get("is_template")
     assert ydoc.to_json(owner.get(f"/docs/{r}").content)["content"][1]["type"] == "taskList"
+
+
+def test_calendar_feed(owner, member, outsider):
+    ts = owner.boot()["teamspaces"][0]["id"]
+    d = owner.database("排期, 春季", [{"id": "when", "name": "日期", "type": "date"}, {"id": "n", "name": "数", "type": "number"}], teamspace_id=ts)
+    day = lambda n: (datetime.now(timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%d")
+    long = "很长的标题" * 20
+    whole = row(owner, d, "开会; 讨论\\", when={"start": day(1), "end": day(2)})
+    row(owner, d, long, when={"start": "2099-01-02T03:04:00.000Z", "end": "2099-01-02T04:00:00.000Z"})
+    row(owner, d, "太久以前", when={"start": day(-800)})
+    row(owner, d, "没有日期")
+    secret, gone = row(owner, d, "只有我能看", when={"start": day(3)}), row(owner, d, "扔掉的", when={"start": day(3)})
+    owner.tx({"op": "page.trash", "id": gone})
+    path = f"/databases/{d}/calendar/when"
+    assert owner.get(path)["token"] is None
+    owner.req("POST", f"/databases/{d}/calendar/n", 400)
+    outsider.req("POST", path, 404)
+    token = owner.req("POST", path)["token"]
+    assert owner.req("POST", path)["token"] == token == owner.get(path)["token"]
+    theirs = member.req("POST", path)["token"]
+    assert theirs != token
+
+    anon = TestClient(app)
+    def feed(k, expect=200):
+        r = anon.get(f"/api/calendar/{k}.ics")
+        assert r.status_code == expect
+        return r
+    r = feed(token)
+    assert r.headers["content-type"].startswith("text/calendar") and all(len(x) <= 75 for x in r.content.split(b"\r\n"))
+    text = r.text.replace("\r\n ", "")
+    assert "X-WR-CALNAME:排期\\, 春季" in text and "SUMMARY:开会\\; 讨论\\\\" in text and f"SUMMARY:{long}" in text and f"/p/{whole}\r\n" in text
+    assert f"DTSTART;VALUE=DATE:{day(1).replace('-', '')}" in text and f"DTEND;VALUE=DATE:{day(3).replace('-', '')}" in text  # 全天的结束日不含在内，要多一天
+    assert "DTSTART:20990102T030400Z\r\nDTEND:20990102T040000Z" in text
+    assert text.count("BEGIN:VEVENT") == 3 and "太久以前" not in text and "扔掉的" not in text
+    assert owner.get(path)["last_used_at"]
+
+    # 按订阅人的权限给：别人看不到的条目不出现；库里看不到了，网址随即失效
+    owner.req("PUT", f"/pages/{secret}/inherit", json={"inherit": False})
+    assert "只有我能看" in feed(token).text and "只有我能看" not in feed(theirs).text
+    owner.req("DELETE", path)
+    feed(token, 404)
+    feed(theirs)
+    owner.tx({"op": "page.trash", "id": d})
+    feed(theirs, 404)
+    assert member.req("DELETE", path)
 
 
 def test_automation(owner, member):
