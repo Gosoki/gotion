@@ -198,6 +198,7 @@ function start(initial?: string) {
   if (!isEditable(p)) return
   anc.value = cur.value
   if (TEXTY.has(p.type)) {
+    high.value = 0
     editing.value = true
     linkable.value = p.type === 'text'
     const el = catcher.value!, old = String(rawOf(a.item.row!, p) ?? '')
@@ -207,7 +208,8 @@ function start(initial?: string) {
     void nextTick(() => { locate(); grow(); el.focus({ preventScroll: true }) })
   } else { const el = cellEl(r.r, r.c); if (el) pop.value = { el, item: a.item, p, initial } }
 }
-const grow = () => { const el = catcher.value; if (el && editing.value) { el.style.height = '0'; el.style.height = Math.max(box.value.h, Math.min(320, el.scrollHeight)) + 'px' } }
+const high = ref(0)  // 编辑框撑开的高度。要写进模板，否则滚动引起重绘时会缩回一行
+const grow = () => { const el = catcher.value; if (el && editing.value) { el.style.height = '0'; high.value = Math.max(box.value.h, Math.min(320, el.scrollHeight)); el.style.height = high.value + 'px' } }
 /** 在最右边新增列并写入：grid 是「行 × 新列」的文字。 */
 function newColumns(grid: string[][], rows: string[], names: string[] = []) {
   together(t('新增一列'), () => {
@@ -400,7 +402,9 @@ function fillRight() {
 
 // ── 鼠标 ─────────────────────────────────────────────────
 const hitCell = (x: number, y: number) => { const el = document.elementFromPoint(x, y), td = el?.closest<HTMLElement>('.td'), tr = el?.closest<HTMLElement>('.tr'); return td && tr && rowsEl.value?.contains(tr) ? { n: Number(tr.dataset.n), i: Number(td.dataset.i) } : null }
+let mouse = false  // 以按下时为准：Safari 内核在触屏点按后补发的 click 也自称是鼠标
 function down(e: PointerEvent) {
+  mouse = e.pointerType === 'mouse'
   const el = e.target as HTMLElement
   if (e.button === 2) { const h = hitCell(e.clientX, e.clientY); if (h && range.value && (h.n < range.value.r0 || h.n > range.value.r1)) select(h.n, h.i, { reveal: false }); return }
   if (e.button || el === catcher.value) return
@@ -426,7 +430,7 @@ function down(e: PointerEvent) {
   addEventListener('pointerup', up)
 }
 function tap(e: MouseEvent) {
-  if ((e as PointerEvent).pointerType === 'mouse' || (e.target as Element).closest('a,button,.gut')) return
+  if (mouse || (e.target as Element).closest('a,button,.gut')) return
   const h = hitCell(e.clientX, e.clientY)
   if (h) { select(h.n, h.i); void nextTick(() => start()) }
 }
@@ -557,7 +561,7 @@ defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: 
         </template>
       </div>
     </div>
-    <textarea ref="catcher" class="catch" :class="{ on: editing }" tabindex="-1" rows="1" :aria-label="t('单元格编辑')" :placeholder="editing && linkable ? t('随便写，@ 可链接') : undefined" autocomplete="off" :style="{ transform: `translate(${box.x}px,${box.y}px)`, width: Math.max(box.w, editing ? 160 : 0) + 'px', height: editing ? undefined : box.h + 'px' }" @keydown="key" @input="typed" @compositionstart="compStart" @compositionend="compEnd" @blur="stop()" @copy="copy" @cut="copy($event, true)" @paste="paste" />
+    <textarea ref="catcher" class="catch" :class="{ on: editing }" tabindex="-1" rows="1" :aria-label="t('单元格编辑')" :placeholder="editing && linkable ? t('随便写，@ 可链接') : undefined" autocomplete="off" :style="{ transform: `translate(${box.x}px,${box.y}px)`, width: Math.max(box.w, editing ? 160 : 0) + 'px', height: (editing ? Math.max(high, box.h) : box.h) + 'px' }" @keydown="key" @input="typed" @compositionstart="compStart" @compositionend="compEnd" @blur="stop()" @copy="copy" @cut="copy($event, true)" @paste="paste" />
     <LinkMenu v-if="editing && linkable && catcher" :input="catcher" :draft="draft" :self="active?.item.row?.id" />
     <i v-if="colDrag" class="cl" :style="{ left: colDrag.x + 'px' }" />
     <Popover v-if="pop" :key="pop.item.key + pop.p.id" :anchor="pop.el" :width="pop.p.type === 'date' || pop.p.type === 'formula' ? 'auto' : 300" @close="closePop()"><FormulaEditor v-if="pop.p.type === 'formula'" :prop="pop.p" :row="pop.item.row" @close="closePop()" /><ValueEditor v-else :prop="db.d.props.get(pop.p.id) ?? pop.p" :value="rawOf(rec.get(pop.item.row!.id) ?? pop.item.row!, pop.p)" :row-id="pop.item.row!.id" :initial="pop.initial" @change="setPop" @done="closePop()" /></Popover>

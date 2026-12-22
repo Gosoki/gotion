@@ -1,7 +1,7 @@
 import { createHash, createHmac, createSign, generateKeyPairSync } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { expect, test, type Browser, type Page } from '@playwright/test'
+import { devices, expect, test, type Browser, type Page } from '@playwright/test'
 
 const stamp = process.env.E2E_STAMP!
 /** 注册一个新用户并停在首页。每个用例用自己的账号，互不影响。 */
@@ -11,7 +11,7 @@ async function signUp(page: Page, name: string, invite = '') {
   await page.getByLabel('邮箱').fill(`${name}-${stamp}@example.com`)
   await page.getByLabel('密码').fill('e2e-password-1')
   await page.getByRole('button', { name: '开始使用' }).click()
-  await page.locator('nav.side').waitFor()
+  await page.locator('.shell #main h1').waitFor()  // 手机上侧边栏是收起的，不能拿它判断
   // 整套用例的注册数会超过默认的每小时上限；第一个账号是管理员，由它放开，其余账号没有权限也无妨
   await page.evaluate(() => fetch('/api/admin/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Gotion': '1' }, body: '{"signup_hourly_max":0}' }))
 }
@@ -187,6 +187,32 @@ test('自由记录与自由链接：粘贴成表、空列直接写、跨表链�
   await expect(cell(0, 3)).toHaveText('一千多')
   await cell(0, 2).getByText('钟离').click()
   await expect(page.locator('.foot').last()).toContainText('1 处链接到这里')
+})
+
+test('手机上点一下格子就能写、能链接，长文字滚动时不缩成一行', async ({ browser, browserName }) => {
+  test.skip(browserName === 'firefox', 'Firefox 不支持模拟手机')
+  const c = await browser.newContext({ ...devices['iPhone 14'], locale: 'zh-CN' }), page = await c.newPage()
+  await signUp(page, 'phone')
+  const id = await page.evaluate(async () => {
+    const nid = () => [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join(''), d = nid()
+    const ops = [{ op: 'page.create', id: d, title: '清单', kind: 'database', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 't', name: '标签', type: 'multi_select', config: { options: [] } }, { id: 'x', name: '备注', type: 'text' }] }, { op: 'page.create', id: nid(), db_id: d, title: '钟离', props: { x: Array(6).fill('一行').join('\n') } }]
+    await fetch('/api/tx', { method: 'POST', headers: { 'content-type': 'application/json', 'x-gotion': '1' }, body: JSON.stringify({ workspace_id: (await (await fetch('/api/boot')).json()).workspaces[0].id, ops }) })
+    return d
+  })
+  await page.goto(`/p/${id}`)
+  const cell = (n: number) => page.locator('.tbl .tr[data-n="0"] .td').nth(n)
+  await cell(1).tap()
+  await page.locator('.oe').waitFor()
+  await page.keyboard.type('@清')
+  await page.locator('.oe .ll .o').filter({ hasText: '清单' }).first().tap()
+  await expect(cell(3)).toHaveText('清单')
+  await cell(2).tap()
+  const box = page.locator('.catch.on'), high = () => box.evaluate((e) => e.clientHeight)
+  await expect.poll(high).toBeGreaterThan(120)
+  await page.locator('.scroll-root').first().evaluate((e) => { e.scrollLeft -= 30 })
+  await page.waitForTimeout(200)
+  expect(await high()).toBeGreaterThan(120)
+  await c.close()
 })
 
 async function second(browser: Browser) {
