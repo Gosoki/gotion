@@ -4,6 +4,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, PanelLeftClose, PanelLeftOpen, 
 import { computed, inject, nextTick, onMounted, ref, watch, type Ref } from 'vue'
 import { addDays, addMonths, diffDays, fmt, startOfWeek, ymd } from '@/lib/dates'
 import { t } from '@/lib/i18n'
+import { holdToDrag } from '@/lib/touch'
 import { isMobile, openMenu, prefs } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
 import type { Page } from '@/types'
@@ -69,11 +70,16 @@ let suppress = false
 function down(e: PointerEvent, s: Span, side: 'move' | 'a' | 'b') {
   if (e.button || !movable.value) return
   e.stopPropagation()
+  const part = e.pointerType === 'touch' && geo(s).w < 48 ? 'move' : side  // 条太短时手指分不清两端和中间
+  holdToDrag(e, () => drag(e, s, part))
+}
+function drag(e: PointerEvent, s: Span, side: 'move' | 'a' | 'b') {
   const x0 = e.clientX + body.value!.scrollLeft, len = diffDays(s.start, s.end)
   const move = (m: PointerEvent) => { const n = Math.round((m.clientX + body.value!.scrollLeft - x0) / px.value); if (!live.value && Math.abs(m.clientX + body.value!.scrollLeft - x0) < 4) return; live.value = { id: s.row.id, a: side === 'b' ? 0 : side === 'a' ? Math.min(n, len) : n, b: side === 'a' ? 0 : side === 'b' ? Math.max(n, -len) : n }; const r = body.value!.getBoundingClientRect(); if (m.clientX > r.right - 30) body.value!.scrollLeft += 12; else if (m.clientX < r.left + LW.value + 30) body.value!.scrollLeft -= 12 }
-  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); const l = live.value; live.value = null; if (l) { suppress = true; setTimeout(() => { suppress = false }, 50); if (l.a || l.b) writeSpan(db, s, s.row, p1.value!, p2.value, addDays(s.start, l.a), addDays(s.end, l.b)) } }
+  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); const l = live.value; live.value = null; if (l) { suppress = true; setTimeout(() => { suppress = false }, 50); if (l.a || l.b) writeSpan(db, s, s.row, p1.value!, p2.value, addDays(s.start, l.a), addDays(s.end, l.b)) } }
   addEventListener('pointermove', move)
   addEventListener('pointerup', up)
+  addEventListener('pointercancel', up)
 }
 const geo = (s: Span) => { const l = live.value?.id === s.row.id ? live.value : { a: 0, b: 0 }, x = xOf(addDays(s.start, l.a)); return { x, w: Math.max(6, (diffDays(addDays(s.start, l.a), addDays(s.end, l.b)) + 1) * px.value) } }
 const dayAt = (e: MouseEvent) => addDays(from.value, Math.floor((e.clientX - rows.value!.getBoundingClientRect().left - LW.value) / px.value))
@@ -138,8 +144,8 @@ defineExpose({ insertRow: () => db.create({ values: p1.value?.type === 'date' ? 
 .r { position: absolute; left: 0; right: 0; height: 38px; } .r.row:hover, .r.new:hover { background: var(--bg-hover); }
 .nm { position: sticky; left: 0; z-index: 4; height: 38px; display: inline-flex; align-items: center; background: var(--bg); border-right: 1px solid var(--line-2); border-bottom: 1px solid var(--line); } .ti { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 8px; } .ti:hover { background: var(--bg-hover); } .go { opacity: 0; } .nm:hover .go { opacity: 1; }
 .gl { position: sticky; left: 0; display: inline-flex; align-items: center; gap: 7px; height: 38px; z-index: 4; padding-left: 2px; }
-.ev { position: absolute; top: 5px; height: 28px; border-radius: 6px; background: var(--bg-raise); box-shadow: 0 0 0 1px var(--line-2), var(--shadow-1); cursor: grab; z-index: 3; touch-action: none; user-select: none; } .ev::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); border-radius: 6px 0 0 6px; } .ev:hover { box-shadow: 0 0 0 1.5px var(--accent); } .live { cursor: grabbing; box-shadow: 0 0 0 2px var(--accent), var(--shadow-2) !important; } .done b { color: var(--fg-3); text-decoration: line-through; text-decoration-color: var(--fg-4); }
-.tx { position: absolute; left: 0; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; white-space: nowrap; font-size: 13px; pointer-events: none; } .tx b { font-weight: 550; } .tx :deep(.c) { width: auto; max-width: 160px; color: var(--fg-2); }
+.ev { position: absolute; top: 5px; height: 28px; border-radius: 6px; background: var(--bg-raise); box-shadow: 0 0 0 1px var(--line-2), var(--shadow-1); cursor: grab; z-index: 3; user-select: none; -webkit-touch-callout: none; } .ev::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); border-radius: 6px 0 0 6px; } .ev:hover { box-shadow: 0 0 0 1.5px var(--accent); } .live { cursor: grabbing; box-shadow: 0 0 0 2px var(--accent), var(--shadow-2) !important; } .done b { color: var(--fg-3); text-decoration: line-through; text-decoration-color: var(--fg-4); }
+.tx { position: absolute; left: 0; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; white-space: nowrap; font-size: 13px; } .tx b { font-weight: 550; } .tx :deep(.c) { width: auto; max-width: 160px; color: var(--fg-2); }
 .ha, .hb { position: absolute; top: 0; bottom: 0; width: 9px; cursor: ew-resize; z-index: 1; } .ha { left: -3px; } .hb { right: -3px; }
 .slot { position: absolute; top: 5px; height: 28px; border-radius: 6px; border: 1.5px dashed var(--line-2); display: grid; place-items: center; color: var(--fg-3); pointer-events: none; }
 @media (max-width: 760px) { .tl { padding-left: 8px; } }

@@ -189,3 +189,5 @@ mark { color: inherit; border-radius: 3px; padding: .08em 0; }
 .doc .sug-b-ins::after, .doc .sug-b-del::after { content: ""; position: absolute; left: -10px; top: 3px; bottom: 3px; width: 3px; border-radius: 2px; background: var(--c-green); pointer-events: none; }
 .doc .sug-b-del::after { background: var(--c-red); }
 .doc .sug-b-del { opacity: .62; text-decoration: line-through; text-decoration-color: var(--c-red); }
+/* 触屏没有悬停，只在悬停时出现的操作改为常驻 */
+@media (hover: none) { .co-c, .code-bar > *, .btnb .cfg { opacity: 1 !important; } .co-c { opacity: .6 !important; } .mbox .mtools { opacity: 1; } .mbox .rz { opacity: .7; } }

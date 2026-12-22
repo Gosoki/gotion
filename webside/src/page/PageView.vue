@@ -130,7 +130,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
                   <button v-if="can(id, 'comment')" @click="composing = true"><MessageSquarePlus :size="15" />{{ t('添加评论') }}</button>
                 </div>
               </div>
-              <TitleInput ref="title" :model-value="page.title" :placeholder="isDb ? t('未命名数据库') : t('无标题')" :editable="editable && (structural || !!page.db_id)" :autofocus="fresh && !isMobile" @update:model-value="saveTitle" @enter="enter" @down="down" @pasted="(s: string) => editor?.prependMarkdown(s)" />
+              <TitleInput ref="title" :model-value="page.title" :placeholder="isDb ? t('未命名数据库') : t('无标题')" :editable="editable && (structural || !!page.db_id)" :autofocus="fresh" @update:model-value="saveTitle" @enter="enter" @down="down" @pasted="(s: string) => editor?.prependMarkdown(s)" />
               <RowProps v-if="page.db_id" :id="id" :editable="editable" />
               <PageDiscussions v-if="composing || detail?.openComments" :id="id" :composing="composing" @done="composing = false" @open="openThread" />
               <hr v-if="page.db_id" class="divider">
@@ -172,6 +172,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
 .grab:active { cursor: grabbing; }
 .cover-acts { position: absolute; right: 16px; bottom: 12px; display: flex; gap: 8px; align-items: center; opacity: 0; transition: opacity .15s; }
 .cover:hover .cover-acts { opacity: 1; }
+@media (hover: none) { .cover-acts { opacity: 1; } }
 .tipx { display: flex; align-items: center; gap: 4px; font-size: 12px; background: rgba(0, 0, 0, .45); color: #fff; padding: 4px 9px; border-radius: var(--r-2); pointer-events: none; }
 .wrap { max-width: 860px; margin: 0 auto; padding: 0 70px; font-size: 16px; }
 .full .wrap { max-width: none; padding-inline: 70px; }
@@ -187,6 +188,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
 .icon:hover:not(:disabled) { background: var(--bg-hover); }
 .adds { display: flex; gap: 2px; height: 28px; margin: 6px 0 4px -7px; opacity: 0; transition: opacity .12s; }
 .top:hover .adds, .adds:focus-within { opacity: 1; }
+@media (hover: none) { .adds { opacity: 1; } }
 .adds button { display: flex; align-items: center; gap: 6px; padding: 0 7px; border-radius: var(--r-2); color: var(--fg-3); font: 13.5px var(--font); }
 .adds button:hover { background: var(--bg-hover); color: var(--fg-2); }
 .top :deep(.divider) { margin: 12px 0 10px; }

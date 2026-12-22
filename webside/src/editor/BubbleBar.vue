@@ -104,8 +104,8 @@ defineExpose({ openLink, last })
         <template v-if="editor.isEditable">
           <template v-if="session.ai"><button v-tip:top="t('用 AI 改写') + '|' + keyLabel('mod+j')" class="tx" @click="emit('ai'); show = false"><Sparkles :size="15" />AI</button><i /></template>
           <button class="tx" @click="turnMenu">{{ kind.label }}<ChevronDown :size="13" /></button><i />
-          <button v-tip:top="t('粗体') + '|' + keyLabel('mod+b')" :class="{ on: active('bold') }" @click="mark('bold')"><Bold :size="16" /></button>
-          <button v-tip:top="t('斜体') + '|' + keyLabel('mod+i')" :class="{ on: active('italic') }" @click="mark('italic')"><Italic :size="16" /></button>
+          <button v-tip:top="t('粗体') + '|' + keyLabel('mod+b')" class="dup" :class="{ on: active('bold') }" @click="mark('bold')"><Bold :size="16" /></button>
+          <button v-tip:top="t('斜体') + '|' + keyLabel('mod+i')" class="dup" :class="{ on: active('italic') }" @click="mark('italic')"><Italic :size="16" /></button>
           <button v-tip:top="t('下划线') + '|' + keyLabel('mod+u')" :class="{ on: active('underline') }" @click="mark('underline')"><Underline :size="16" /></button>
           <button v-tip:top="t('删除线') + '|' + keyLabel('mod+shift+s')" :class="{ on: active('strike') }" @click="mark('strike')"><Strikethrough :size="16" /></button>
           <button v-tip:top="t('行内代码') + '|' + keyLabel('mod+e')" :class="{ on: active('code') }" @click="mark('code')"><Code :size="16" /></button>
@@ -113,7 +113,7 @@ defineExpose({ openLink, last })
           <button v-tip:top="t('链接') + '|' + keyLabel('mod+k')" :class="{ on: active('link') }" @click="openLink"><Link2 :size="16" /></button>
           <button v-tip:top="t('颜色')" class="tx" @click="colorMenu"><span class="A" :style="{ color: current.c ? `var(--c-${current.c})` : undefined, background: current.h ? `var(--b-${current.h})` : undefined }">A</span><ChevronDown :size="13" /></button>
         </template>
-        <template v-if="canComment"><i v-if="editor.isEditable" /><button v-tip:top="t('评论') + '|' + keyLabel('mod+shift+m')" class="tx" @click="emit('comment'); show = false"><MessageSquarePlus :size="16" />{{ t('评论') }}</button></template>
+        <template v-if="canComment"><i v-if="editor.isEditable" /><button v-tip:top="t('评论') + '|' + keyLabel('mod+shift+m')" class="tx" @click="emit('comment'); show = false"><MessageSquarePlus :size="16" /><span>{{ t('评论') }}</span></button></template>
         <button v-if="editor.isEditable" v-tip:top="t('更多')" @click="emit('menu', $event.currentTarget as Element)"><Ellipsis :size="16" /></button>
       </template>
     </div>
@@ -131,4 +131,6 @@ i { width: 1px; height: 18px; background: var(--line); margin: 0 3px; }
 .link { width: 330px; }
 .hit { display: flex; justify-content: flex-start; width: 100%; padding: 0 8px; height: 30px; gap: 8px; color: var(--fg); }
 .hit:hover { background: var(--bg-hover); }
+/* 手机：粗体斜体在底部工具条里已经有了，省出位置；还放不下就横向滑动 */
+@media (max-width: 760px) { .bar { max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none; white-space: nowrap; } .bar > button, i { flex: none; } .bar > button { height: 34px; } .dup, .tx:has(+ button:last-child) span { display: none; } .link { width: calc(100vw - 24px); } }
 </style>

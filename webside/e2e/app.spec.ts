@@ -193,6 +193,12 @@ test('手机上点一下格子就能写、能链接，长文字滚动时不缩�
   test.skip(browserName === 'firefox', 'Firefox 不支持模拟手机')
   const c = await browser.newContext({ ...devices['iPhone 14'], locale: 'zh-CN' }), page = await c.newPage()
   await signUp(page, 'phone')
+  await page.getByRole('button', { name: '新页面' }).first().tap()
+  await page.keyboard.type('随手记')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('点一下就能写')
+  await expect(page.locator('h1.title')).toHaveText('随手记')
+  await expect(doc(page)).toContainText('点一下就能写')
   const id = await page.evaluate(async () => {
     const nid = () => [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join(''), d = nid()
     const ops = [{ op: 'page.create', id: d, title: '清单', kind: 'database', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 't', name: '标签', type: 'multi_select', config: { options: [] } }, { id: 'x', name: '备注', type: 'text' }] }, { op: 'page.create', id: nid(), db_id: d, title: '钟离', props: { x: Array(6).fill('一行').join('\n') } }]
@@ -212,6 +218,54 @@ test('手机上点一下格子就能写、能链接，长文字滚动时不缩�
   await page.locator('.scroll-root').first().evaluate((e) => { e.scrollLeft -= 30 })
   await page.waitForTimeout(200)
   expect(await high()).toBeGreaterThan(120)
+  await c.close()
+})
+
+test('手机上：打开条目、日历点某天新建、时间线滑动不改日期而按住可拖', async ({ browser, browserName }) => {
+  test.skip(browserName === 'firefox', 'Firefox 不支持模拟手机')
+  const c = await browser.newContext({ ...devices['iPhone 14'], locale: 'zh-CN' }), page = await c.newPage()
+  await signUp(page, 'thumb')
+  const id = await page.evaluate(async () => {
+    const nid = () => [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join(''), d = nid(), day = new Date().toLocaleDateString('sv')
+    const ops = [{ op: 'page.create', id: d, title: '安排', kind: 'database', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'dt', name: '日期', type: 'date' }] }, { op: 'page.create', id: nid(), db_id: d, title: '看病', props: { dt: { start: day } } },
+      ...['calendar', 'timeline'].map((type, i) => ({ op: 'view.create', id: nid(), database_id: d, host_id: null, name: type, type, position: `z${i}`, config: { date: 'dt' } }))]
+    await fetch('/api/tx', { method: 'POST', headers: { 'content-type': 'application/json', 'x-gotion': '1' }, body: JSON.stringify({ workspace_id: (await (await fetch('/api/boot')).json()).workspaces[0].id, ops }) })
+    return d
+  })
+  const open = async (view?: string) => {
+    await page.goto(`/p/${id}`)
+    await page.locator('.tbl .tr, .cal .ev, .tl .ev').first().waitFor()
+    if (!view) return
+    await page.locator('.db .bar button').first().tap()
+    await page.locator('.pop, .menu').last().getByText(view, { exact: true }).tap()
+  }
+  await open()
+  await page.locator('.tbl .tr[data-n="0"] .op').tap()
+  await expect(page.locator('h1.title')).toHaveText('看病')
+  await open('calendar')
+  await page.locator('.cal .day').nth(10).tap({ position: { x: 20, y: 60 } })
+  await page.locator('.pop .nw').tap()
+  await expect(page.locator('.rowprops')).toContainText(/\d+月\d+日/)
+  if (browserName !== 'chromium') return c.close()  // 真实的手指滑动只有 Chromium 能模拟
+  await open('timeline')
+  const bar = page.locator('.tl .ev').filter({ hasText: '看病' }), cdp = await c.newCDPSession(page)
+  const date = () => page.evaluate(async (d) => JSON.stringify(await (await fetch(`/api/databases/${d}/rows`)).json()).match(/看病.*?"start":"([\d-]+)/)?.[1] ?? '', id)
+  const swipe = async (hold: number) => {
+    await page.waitForTimeout(500)
+    const b = (await bar.boundingBox())!, x = b.x + 4, y = b.y + 14
+    const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', dx = 0) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: x + dx, y }] })
+    await send('touchStart')
+    await page.waitForTimeout(hold)
+    for (let i = 1; i <= 10; i++) { await send('touchMove', i * 6); await page.waitForTimeout(16) }
+    await send('touchEnd')
+    await synced(page)
+  }
+  const old = await date()
+  expect(old).toMatch(/^\d{4}-/)
+  await swipe(0)
+  expect(await date()).toBe(old)
+  await swipe(450)
+  expect((await date()) > old).toBe(true)
   await c.close()
 })
 

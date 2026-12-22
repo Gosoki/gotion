@@ -6,7 +6,7 @@ export function holdKeys(text = '') {
   releaseKeys()
   box = document.createElement('textarea')
   box.className = 'sr-only'
-  box.style.cssText = 'position: fixed; top: 0; left: 0'
+  box.style.cssText = 'position: fixed; top: 0; left: 0; font-size: 16px'
   box.tabIndex = -1
   box.setAttribute('aria-hidden', 'true')
   box.value = text

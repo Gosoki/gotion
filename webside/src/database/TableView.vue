@@ -605,4 +605,5 @@ defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: 
 .catch.on { opacity: 1; pointer-events: auto; box-shadow: inset 0 0 0 2px var(--accent), var(--shadow-2); border-radius: 2px; overflow: auto; }
 .cl { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); z-index: 7; pointer-events: none; }
 @media (max-width: 760px) { .catch { font-size: 16px; } }
+@media (hover: none) { .ga { opacity: 1; } .cc .ph { opacity: .6; } .hr .check { opacity: .6; } }
 </style>

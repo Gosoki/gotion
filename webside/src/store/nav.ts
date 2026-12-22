@@ -28,7 +28,7 @@ export function openPage(id: string, mode: OpenMode = 'full', hash = '') {
   if (mode === 'tab') { open(pageUrl(id, hash), '_blank'); return }
   const r = rec.get(id)
   // 刚建的页面会自动聚焦标题；画出来之前先接住键盘，否则手快时字会丢，回车还会再点一次「新页面」
-  if (r && !r.title && Date.now() - r.created_at < 1000 && !isMobile.value) holdKeys()
+  if (r && !r.title && Date.now() - r.created_at < 1000) holdKeys()  // 手机上也要在点击的当下就取得焦点，之后再取浏览器不给弹键盘
   if (mode === 'full' || isMobile.value) { void router.push({ path: pagePath(id), hash: hash ? '#' + hash : '' }); return }
   if (id === currentPageId.value) return
   void router.push({ query: { ...route.value.query, peek: id, as: mode === 'center' ? 'center' : undefined }, hash: hash ? '#' + hash : '' })

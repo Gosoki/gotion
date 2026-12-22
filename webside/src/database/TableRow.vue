@@ -18,7 +18,7 @@ const emit = defineEmits<{ toggle: [p: Prop]; open: [e: MouseEvent]; expand: [];
       <template v-if="c.p.type === 'title'">
         <span v-if="tree" class="tree" :style="{ paddingLeft: depth * 20 + 'px' }"><button class="tw" :class="{ open, off: !kids }" :aria-label="t('展开子项')" @click.stop="emit('expand')"><ChevronRight :size="14" /></button></span>
         <Cell :row="row" :prop="c.p" :wrap="c.wrap || h > 40" class="grow" /><span v-if="comments" class="cm"><MessageSquareText :size="13" />{{ comments }}</span>
-        <button class="op" tabindex="-1" @click.stop="emit('open', $event)" @pointerdown.stop><PanelRight :size="13" />{{ t('打开') }}</button>
+        <button class="op" tabindex="-1" :aria-label="t('打开')" @click.stop="emit('open', $event)" @pointerdown.stop><PanelRight :size="13" /><span>{{ t('打开') }}</span></button>
       </template>
       <Cell v-else-if="c.p.id !== '+'" :row="row" :prop="c.p" :wrap="c.wrap || h > 40" :writable="writable" links @toggle="emit('toggle', c.p)" />
       <i v-if="corner === i && writable" class="fill" data-fill />
@@ -58,6 +58,8 @@ const emit = defineEmits<{ toggle: [p: Prop]; open: [e: MouseEvent]; expand: [];
 .d-before::before, .d-after::after { content: ""; position: absolute; left: 0; right: 0; height: 3px; background: var(--accent); z-index: 5; border-radius: 2px; }
 .d-before::before { top: -2px; } .d-after::after { bottom: -1px; }
 .d-inside .td { background: var(--accent-soft); }
-@media (max-width: 760px) { .op { display: none; } .grip { display: none; } .gut > .check { opacity: .6; } }
+/* 触屏没有悬停：打开按钮常驻，只留图标 */
+@media (hover: none) { .op, .tr.wrap .op, .multi .op { position: static; translate: none; flex: none; justify-content: center; width: 34px; height: 34px; margin: -6px -7px -6px 2px; padding: 0; background: none; box-shadow: none; color: var(--fg-3); opacity: 1; pointer-events: auto; } .op span { display: none; } .op svg { width: 16px; height: 16px; } .tw.off { opacity: .45; } }
+@media (max-width: 760px) { .grip { display: none; } .gut > .check { opacity: .6; } }
 @media print { .gut { visibility: hidden; } }
 </style>

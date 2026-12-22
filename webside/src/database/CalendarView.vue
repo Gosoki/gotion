@@ -84,7 +84,11 @@ function resize(e: PointerEvent, s: Span) {
   addEventListener('pointermove', move)
   addEventListener('pointerup', up)
 }
+let mouse = false  // 以按下时为准，见 TableView 的同名变量
+/** 触屏没有悬停和双击：点一天就列出当天的条目，可以接着新建 */
+function tap(e: MouseEvent, d: Date) { if (!mouse && !(e.target as Element).closest('button')) listAt.value = { el: e.currentTarget as Element, day: d } }
 function down(e: PointerEvent, d: Date) {
+  mouse = e.pointerType === 'mouse'
   if (e.button || e.pointerType !== 'mouse' || !movable.value || (e.target as Element).closest('button')) return
   const a = ymd(d)
   let b = a
@@ -108,7 +112,7 @@ defineExpose({ insertRow: () => create(new Date()) })
       <div class="names"><span v-for="(n, i) in names" :key="i">{{ n }}</span></div>
       <div class="grid" :class="mode">
         <div v-for="(w, wi) in weeks" :key="ymd(w[0]!)" class="week" :style="{ minHeight: Math.max(mode === 'week' ? 420 : isMobile ? 78 : 112, 32 + layout[wi]!.rows * LH + (layout[wi]!.more.some(Boolean) ? 22 : 8)) + 'px' }">
-          <div v-for="d in w" :key="ymd(d)" class="day" :data-day="ymd(d)" :class="{ out: mode === 'month' && d.getMonth() !== cursor.getMonth(), over: overDay === ymd(d), sel: sel && ymd(d) >= sel[0] && ymd(d) <= sel[1], we: d.getDay() % 6 === 0 }" @pointerdown="down($event, d)" @dblclick.self="movable && create(d)" @dragover="movable && draggedPages.length && ($event.preventDefault(), overDay = ymd(d))" @dragleave="overDay = ''" @drop.prevent="drop(d)">
+          <div v-for="d in w" :key="ymd(d)" class="day" :data-day="ymd(d)" :class="{ out: mode === 'month' && d.getMonth() !== cursor.getMonth(), over: overDay === ymd(d), sel: sel && ymd(d) >= sel[0] && ymd(d) <= sel[1], we: d.getDay() % 6 === 0 }" @pointerdown="down($event, d)" @click="tap($event, d)" @dblclick.self="movable && mouse && create(d)" @dragover="movable && draggedPages.length && ($event.preventDefault(), overDay = ymd(d))" @dragleave="overDay = ''" @drop.prevent="drop(d)">
             <button v-if="movable" class="plus" :aria-label="t('新建')" @click="create(d)"><Plus :size="14" /></button><span class="n num" :class="{ today: ymd(d) === today() }">{{ d.getDate() === 1 && !isMobile ? fmt(d, { month: 'short', day: 'numeric' }) : d.getDate() }}</span>
           </div>
           <div v-for="b in layout[wi]!.bars" :key="b.s.row.id" class="ev" :class="{ head: b.head, tail: b.tail, done: isDone(b.s.row, status), drag: draggedPages.includes(b.s.row.id) }" :style="{ '--bg-raise': db.tint(b.s.row)?.row ? `var(--b-${db.tint(b.s.row)!.row})` : undefined, left: `calc(${pct(b.col)}% + ${b.head ? 4 : 0}px)`, width: `calc(${pct(lenOf(b))}% - ${(b.head ? 4 : 0) + (b.tail ? 4 : 0)}px)`, top: 30 + b.lane * LH + 'px', height: LH - 3 + 'px' }" tabindex="0" :draggable="movable" @click="db.open(b.s.row.id, $event)" @keydown.enter="db.open(b.s.row.id)" @contextmenu="openMenu($event, () => rowMenu(db, b.s.row), { width: 236 })" @dragstart="start($event, b)">
@@ -118,7 +122,7 @@ defineExpose({ insertRow: () => create(new Date()) })
         </div>
       </div>
     </template>
-    <Popover v-if="listAt" :anchor="listAt.el" :width="260" @close="listAt = null"><div class="lh">{{ fmt(listAt.day, { month: 'long', day: 'numeric', weekday: 'long' }) }}</div><div class="ll scroll"><button v-for="r in onDay(listAt.day)" :key="r.id" @click="db.open(r.id, $event)"><PageIcon :icon="r.icon" :size="16" /><span class="ellipsis">{{ pageTitle(r) }}</span></button></div></Popover>
+    <Popover v-if="listAt" :anchor="listAt.el" :width="260" @close="listAt = null"><div class="lh">{{ fmt(listAt.day, { month: 'long', day: 'numeric', weekday: 'long' }) }}</div><div class="ll scroll"><button v-for="r in onDay(listAt.day)" :key="r.id" @click="db.open(r.id, $event)"><PageIcon :icon="r.icon" :size="16" /><span class="ellipsis">{{ pageTitle(r) }}</span></button><button v-if="movable" class="nw" @click="create(listAt.day); listAt = null"><Plus :size="16" />{{ t('新建') }}</button></div></Popover>
     <Popover v-if="poolAt" :anchor="poolAt" :width="280" placement="bottom-end" @close="poolAt = null"><div class="lh">{{ t('没有日期的条目，拖到日历上即可安排') }}</div><div class="ll scroll"><button v-for="r in unscheduled.slice(0, 200)" :key="r.id" :draggable="movable" @dragstart="grab = 0; dragPages([r.id], $event)" @click="db.open(r.id, $event)"><PageIcon :icon="r.icon" :size="16" /><span class="ellipsis">{{ pageTitle(r) }}</span></button></div></Popover>
   </div>
 </template>
@@ -142,6 +146,7 @@ defineExpose({ insertRow: () => create(new Date()) })
 .ev small { color: var(--fg-3); font-weight: 400; } .xp { display: flex; gap: 6px; font-weight: 400; font-size: 12px; overflow: hidden; } .xp :deep(.tag) { height: 17px; line-height: 17px; font-size: 11.5px; }
 .rz { position: absolute; right: 0; top: 0; bottom: 0; width: 7px; cursor: ew-resize; }
 .mo { position: absolute; font-size: 12px; color: var(--fg-3); padding: 0 5px; border-radius: 4px; } .mo:hover { background: var(--bg-hover); color: var(--fg); }
-.lh { padding: 10px 12px 6px; font-weight: 550; font-size: 13px; color: var(--fg-2); } .ll { padding: 0 5px 6px; max-height: 320px; } .ll button { display: flex; align-items: center; gap: 8px; width: 100%; height: 31px; padding: 0 8px; border-radius: var(--r-2); } .ll button:hover { background: var(--bg-hover); }
-@media (max-width: 760px) { .cal { padding-inline: 6px; } .ev { font-size: 11px; padding: 0 3px !important; gap: 2px; } .plus { display: none; } }
+.lh { padding: 10px 12px 6px; font-weight: 550; font-size: 13px; color: var(--fg-2); } .ll { padding: 0 5px 6px; max-height: 320px; } .ll button { display: flex; align-items: center; gap: 8px; width: 100%; height: 31px; padding: 0 8px; border-radius: var(--r-2); } .ll button:hover { background: var(--bg-hover); } .ll .nw { color: var(--fg-3); }
+@media (max-width: 760px) { .cal { padding-inline: 6px; } .ev { font-size: 11px; padding: 0 3px !important; gap: 2px; } .plus { display: none; } .ll button { height: 40px; } }
+@media (hover: none) { .rz { display: none; } .plus { display: none; } }
 </style>
