@@ -1,0 +1,122 @@
+export type Role = 'view' | 'comment' | 'content' | 'edit' | 'full'
+export type WsRole = 'owner' | 'admin' | 'member' | 'guest'
+
+export interface PageSettings {
+  font?: 'serif' | 'mono'
+  small?: boolean
+  full_width?: boolean
+  locked?: boolean
+  toc?: boolean
+  cover_pos?: number
+  /** 页面验证：由服务端盖章 */
+  verified?: { by: string; at: number; until?: number }
+  /** 数据库：行的打开方式、默认模板、子项关系 */
+  open_in?: 'side' | 'center' | 'full'
+  default_template?: string
+  subitems?: { parent: string; child: string }
+  [k: string]: unknown
+}
+
+export interface Page {
+  id: string
+  workspace_id: string
+  parent_id: string | null
+  db_id?: string
+  kind: 'page' | 'database'
+  title: string
+  icon?: string
+  cover?: string
+  props?: Record<string, any>
+  settings?: PageSettings
+  position: string
+  teamspace_id?: string
+  owner_id?: string
+  inherit?: false
+  is_template?: boolean
+  num?: number
+  created_by: string
+  created_at: number
+  updated_by: string
+  updated_at: number
+  trashed_at?: number
+  trashed_by?: string
+}
+
+export type PropType =
+  | 'title' | 'text' | 'number' | 'select' | 'multi_select' | 'status' | 'date' | 'person' | 'files' | 'checkbox' | 'url' | 'email' | 'phone'
+  | 'relation' | 'rollup' | 'formula' | 'page_ref' | 'backlinks' | 'unique_id' | 'button' | 'created_time' | 'created_by' | 'updated_time' | 'updated_by'
+
+export interface Option { id: string; name: string; color?: string; group?: 'todo' | 'doing' | 'done' }
+
+export interface Prop {
+  id: string
+  database_id: string
+  name: string
+  type: PropType
+  config: Record<string, any>
+  position: string
+  description?: string
+  deleted_at?: number
+}
+
+export type ViewType = 'table' | 'board' | 'list' | 'gallery' | 'calendar' | 'timeline' | 'chart' | 'form' | 'feed'
+
+export interface FilterRule { id?: string; prop: string; op: string; value?: any }
+export interface FilterGroup { id?: string; and?: FilterNode[]; or?: FilterNode[] }
+export type FilterNode = FilterRule | FilterGroup
+export interface SortRule { prop: string; dir: 'asc' | 'desc' }
+
+export interface ViewConfig {
+  filter?: FilterGroup
+  sorts?: SortRule[]
+  group?: { prop: string; hidden?: string[]; collapsed?: string[]; hide_empty?: boolean; order?: string[]; sort?: 'asc' | 'desc'; by?: string }
+  subgroup?: { prop: string }
+  widths?: Record<string, number>
+  order?: string[]
+  hidden?: string[]
+  shown?: string[]
+  calc?: Record<string, string>
+  wrap?: boolean
+  freeze?: number
+  row_height?: 'short' | 'medium' | 'tall'
+  card_size?: 'small' | 'medium' | 'large'
+  card_cover?: string
+  cover_fit?: 'cover' | 'contain'
+  color_columns?: boolean
+  /** 条件配色：on 是 'row' 或某个属性的 id */
+  colors?: { id: string; filter: FilterGroup; color: string; on: string }[]
+  date?: string
+  date_end?: string
+  zoom?: 'day' | 'week' | 'month' | 'quarter' | 'year'
+  week_start?: 0 | 1
+  depends_on?: string
+  chart?: Record<string, any>
+  open_in?: 'side' | 'center' | 'full'
+  public?: boolean
+  [k: string]: any
+}
+
+export interface View { id: string; database_id: string; host_id: string | null; name: string; type: ViewType; config: ViewConfig; position: string }
+
+export interface Member { id: string; name: string; email: string; avatar?: string | null; role: WsRole; joined_at: number }
+export interface Group { id: string; name: string; icon?: string | null; members: string[] }
+export interface Teamspace {
+  id: string; name: string; icon?: string | null; description?: string | null; access: 'open' | 'closed' | 'private'; default_role: Role; auto_join: boolean
+  position: string; joined: boolean; my_role?: Role; members: { id: string; role: 'owner' | 'member' }[]
+}
+export interface Me { id: string; email: string; name: string; avatar?: string | null; settings: Record<string, any>; is_admin: boolean; totp: boolean; created_at: number }
+export interface WsInfo { id: string; name: string; icon?: string | null; role: WsRole; settings?: Record<string, any> }
+
+export interface CommentSeg { t: 'text' | 'user' | 'page' | 'file'; v?: string; id?: string; url?: string; name?: string; mime?: string }
+export interface CommentItem { id: string; author_id: string; body: CommentSeg[]; created_at: number; edited_at?: number | null; reactions: Record<string, string[]> }
+export interface Discussion {
+  id: string; page_id: string; anchor: { from: any; to: any; doc?: string } | null; quote?: string | null; created_by: string; created_at: number
+  resolved_at?: number | null; resolved_by?: string | null; comments: CommentItem[]
+}
+export interface Notice {
+  id: string; workspace_id: string; type: string; page_id?: string | null; actor_id?: string | null; data: Record<string, any>; created_at: number
+  read_at?: number | null; archived_at?: number | null; page_title?: string; page_icon?: string
+}
+export interface FileInfo { id: string; name: string; mime: string; size: number; url: string }
+
+export type Op = { op: string; id?: string; [k: string]: any }
