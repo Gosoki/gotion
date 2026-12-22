@@ -99,6 +99,7 @@ const iconsOf = (v: ViewType) => VIEW_ICONS[v]
           <button v-else-if="db.type.value !== 'dashboard'" v-tip="t('查找')" class="icon-btn" @click="searching = true"><Search :size="16" /></button>
           <template v-if="!['form', 'dashboard'].includes(db.type.value)"><button v-tip="t('筛选')" class="icon-btn" :class="{ active: rules }" @click="onFilter"><ListFilter :size="16" /></button><button v-if="db.type.value !== 'chart'" v-tip="t('排序')" class="icon-btn" :class="{ active: sorts }" @click="onSort"><ArrowDownUp :size="16" /></button></template>
           <button v-if="db.structural.value && !isMobile && !tile" v-tip="t('自动化')" class="icon-btn" @click="autos = true"><Zap :size="16" /></button>
+          <span v-if="tile && db.type.value === 'chart'" :id="`ct-${host}`" class="extra" />
           <button v-tip="t('视图设置')" class="icon-btn set" @click="panel = { el: $event.currentTarget as Element }"><component :is="isMobile ? Ellipsis : SlidersHorizontal" :size="16" /></button>
           <button v-if="tile && db.writable.value" v-tip="t('新建')" class="icon-btn" @click="add"><Plus :size="17" /></button><button v-if="tile" v-tip="t('打开为整页')" class="icon-btn" @click="openPage(id, openMode)"><ArrowUpRight :size="16" /></button>
           <div v-else-if="db.writable.value && can(id, 'content')" class="new"><button @click="add">{{ t('新建') }}</button><button :aria-label="t('模板')" @click="tplMenu"><ChevronDown :size="14" /></button></div>
@@ -131,6 +132,7 @@ const iconsOf = (v: ViewType) => VIEW_ICONS[v]
 @media (max-width: 760px) { .full > .bar { padding-inline: 14px; } .find input { width: 90px; font-size: 16px; } }
 /* 仪表盘组件：标题和工具收成一行，工具在悬停时出现 */
 .tile > .bar { position: sticky; top: 0; left: 0; z-index: 8; padding: 6px 8px 0 14px; } .tile .line { min-height: 32px; } .tile > :not(.bar) { padding-inline: 14px !important; } .tile .tools { position: absolute; right: 8px; top: 6px; height: 32px; padding-left: 6px; background: var(--bg); opacity: 0; transition: opacity .12s; } .tile:hover .tools, .tile .tools:focus-within { opacity: 1; }
+.extra { display: contents; }
 .tname { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 14px; } .tname b { font-weight: 600; } .tname small { font-size: 12px; color: var(--fg-3); opacity: 0; transition: opacity .12s; } .tile:hover .tname small { opacity: 1; }
 @media (hover: none) { .tile .tools { opacity: 1; } .slim > :not(.set) { display: none; } }
 @media print { .tools, .addv { display: none; } }

@@ -110,7 +110,8 @@ defineExpose({ insertRow: () => db.create({ open: true }) })
 
 <template>
   <div class="ch" :class="{ inline: !db.full, intile: tile }">
-    <div class="bar"><b>{{ cfg.type === 'number' ? '' : t('{y}，按{x}', { y: yp ? `${yp.name} · ${calcLabel(fn)}` : t('条目数'), x: xp?.name ?? '' }) }}</b><span class="grow" /><button v-tip="asTable ? t('显示图表') : t('显示数据表')" class="icon-btn" :class="{ active: asTable }" @click="asTable = !asTable"><Table2 :size="16" /></button><button class="btn sm ghost" @click="settings = $event.currentTarget as Element"><Settings2 :size="15" />{{ t('图表设置') }}</button></div>
+    <Teleport v-if="tile" defer :to="`#ct-${db.host}`"><button v-tip="asTable ? t('显示图表') : t('显示数据表')" class="icon-btn" :class="{ active: asTable }" @click="asTable = !asTable"><Table2 :size="16" /></button><button v-tip="t('图表设置')" class="icon-btn" @click="settings = $event.currentTarget as Element"><Settings2 :size="16" /></button></Teleport>
+    <div v-else class="bar"><b>{{ cfg.type === 'number' ? '' : t('{y}，按{x}', { y: yp ? `${yp.name} · ${calcLabel(fn)}` : t('条目数'), x: xp?.name ?? '' }) }}</b><span class="grow" /><button v-tip="asTable ? t('显示图表') : t('显示数据表')" class="icon-btn" :class="{ active: asTable }" @click="asTable = !asTable"><Table2 :size="16" /></button><button class="btn sm ghost" @click="settings = $event.currentTarget as Element"><Settings2 :size="15" />{{ t('图表设置') }}</button></div>
     <div ref="host" class="host">
       <div v-if="!db.rows.value.length" class="empty"><span>{{ t('还没有数据') }}</span></div>
       <div v-else-if="asTable" class="tw"><table><thead><tr><th>{{ xp?.name }}</th><th v-for="s in series" :key="s.key" class="r">{{ s.label }}</th><th v-if="series.length > 1" class="r">{{ t('合计') }}</th></tr></thead><tbody><tr v-for="(c, i) in cats" :key="c.key" @click="open($event, c.label, c.rows)"><td>{{ c.label }}</td><td v-for="s in series" :key="s.key" class="r num">{{ show(s.vals[i]!) }}</td><td v-if="series.length > 1" class="r num"><b>{{ show(totals[i]!) }}</b></td></tr></tbody></table></div>
@@ -167,7 +168,6 @@ text { fill: var(--fg-3); font-size: 12px; } .cat { fill: var(--fg-2); font-size
 .dh { display: flex; justify-content: space-between; padding: 10px 13px 6px; } .dl { padding: 0 5px 6px; max-height: 320px; } .dl button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border-radius: var(--r-2); } .dl button:hover { background: var(--bg-hover); }
 .kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; } .kinds button { display: grid; justify-items: center; gap: 4px; padding: 9px 2px 7px; border: 1px solid var(--line); border-radius: var(--r-2); font-size: 12px; color: var(--fg-2); } .kinds .on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 label, .sw { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 33px; width: 100%; } label .input { width: 160px; }
-.ch.intile { padding-block: 4px 0; position: relative; } .ch.intile > .bar { position: absolute; z-index: 2; right: 8px; top: 0; opacity: 0; background: var(--bg); border-radius: var(--r-2); } .ch.intile > .bar b { display: none; } .ch.intile:hover > .bar, .ch.intile > .bar:focus-within { opacity: 1; }
-@media (hover: none) { .ch.intile > .bar { display: none; } }
+.ch.intile { padding-block: 4px 0; }
 @media (max-width: 760px) { .ch { padding-inline: 16px; } }
 </style>
