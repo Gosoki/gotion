@@ -10,7 +10,7 @@ from ..errors import bad, not_found
 from ..models import Automation, DbProperty, DbView, Page
 from ..ops import Tx
 from ..perms import CONTENT, EDIT, VIEW, Access
-from ..util import new_id, now
+from ..util import fast, new_id, now
 from .pages import database_bundle, live_props
 
 router = APIRouter(prefix="/api")
@@ -25,14 +25,14 @@ def database(did: str, db: Db, user: OptUser):
     if p.kind != "database":
         raise bad("not_a_database")
     b = database_bundle(db, did, a.outsider(did))
-    return {"page": serialize.page(p), **b, **_rows(db, a, did, None, b)}
+    return fast({"page": serialize.page(p), **b, **_rows(db, a, did, None, b)})
 
 
 @router.get("/databases/{did}/rows")
 def rows(did: str, db: Db, user: OptUser, after: str | None = None):
     a = Access(db, user.id if user else None)
     a.require_live(did)
-    return _rows(db, a, did, after, None)
+    return fast(_rows(db, a, did, after, None))
 
 
 def _rows(db, a: Access, did: str, after: str | None, bundle: dict | None = None) -> dict:

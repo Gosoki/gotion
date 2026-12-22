@@ -63,7 +63,8 @@ class Hub:
     # ── 生命周期 ──
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
-        events.set_sink(lambda topic, payload: self.loop.call_soon_threadsafe(self.dispatch, topic, payload))
+        events.set_sink(lambda topic, payload: self.loop.call_soon_threadsafe(self.dispatch, topic, payload),
+                        lambda topic: topic in self.topics or topic.startswith("ws:") and f"perm:{topic[3:]}" in self.topics)
         self._tasks = [asyncio.create_task(self._derive_loop()), asyncio.create_task(self._session_loop())]
 
     async def stop(self) -> None:
@@ -328,10 +329,10 @@ class Hub:
                     log.warning("丢弃无法解析的正文增量 doc=%s user=%s", doc_id, c.user_id)
                     return False
                 with write_session() as db:
-                    page = db.get(Page, page_id)
-                    if page is None:
-                        return False
-                    ydoc.ensure_doc(db, doc_id, page_id)
+                    if db.scalar(select(Doc.page_id).where(Doc.id == doc_id)) != page_id:  # 第一次写正文
+                        if db.get(Page, page_id) is None:
+                            return False
+                        ydoc.ensure_doc(db, doc_id, page_id)
                     ydoc.append_update(db, doc_id, data, c.user_id)
                     events.emit(db, f"doc:{doc_id}", {"type": "doc", "kind": UPDATE, "doc": doc_id, "data": data, "origin": c.id})
                     return True
@@ -343,7 +344,7 @@ class Hub:
         elif kind == AWARENESS:
             if doc_id in c.docs and len(data) < 20_000:
                 payload = {"type": "doc", "kind": AWARENESS, "doc": doc_id, "data": data, "origin": c.id}
-                await run_in_threadpool(events.publish, [(f"doc:{doc_id}", payload)])
+                events.publish([(f"doc:{doc_id}", payload)])
         elif kind == LEAVE:
             self._announce_leave(c, doc_id)
             c.docs.pop(doc_id, None)
@@ -351,7 +352,7 @@ class Hub:
 
     def _announce_leave(self, c: Conn, doc_id: str) -> None:
         payload = {"type": "doc", "kind": LEAVE, "doc": doc_id, "data": c.id.encode(), "origin": c.id}
-        self.loop.run_in_executor(None, events.publish, [(f"doc:{doc_id}", payload)])
+        events.publish([(f"doc:{doc_id}", payload)])
 
     # ── 派生 ──
     async def _derive_loop(self) -> None:

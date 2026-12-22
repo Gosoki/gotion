@@ -1,8 +1,12 @@
 """通用小工具：时间、ID、排序键、文本。"""
+import json
 import re
 import secrets
 import time
 import unicodedata
+
+import orjson
+from fastapi import Response
 
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 POS_RE = re.compile(r"^[0-9A-Za-z]{1,200}$")
@@ -122,6 +126,15 @@ def query_terms(q: str) -> list[tuple[str, bool]]:
         else:
             out.extend((run[i:i + 2], False) for i in range(len(run) - 1))
     return out
+
+
+def fast(data) -> Response:
+    """直接输出 JSON：大响应跳过框架的逐字段转换，整表几千行时差十几倍。"""
+    try:
+        body = orjson.dumps(data)
+    except TypeError:  # orjson 不收超过 64 位的整数
+        body = json.dumps(data, ensure_ascii=False).encode()
+    return Response(body, media_type="application/json")
 
 
 def snippet(text: str, q: str, width: int = 120) -> str:

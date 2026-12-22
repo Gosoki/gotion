@@ -280,7 +280,7 @@ class Tx:
                     for n, (title, props, pos) in enumerate(rows[i:i + 1000])]
             self.db.execute(insert(Page), part)
             self.db.execute(insert(Activity), [{**common, "id": new_id(), "page_id": p["id"], "user_id": self.user, "type": "created", "data": {}} for p in part])
-            fts.index_new(self.db, [(p["id"], p["title"], derive.props_text(p["props"], schema)) for p in part])
+            fts.index_new(self.db, self.ws, [(p["id"], p["title"], derive.props_text(p["props"], schema)) for p in part])
         self.reload.add(db_id)  # 行数可能很大，不逐行推送，通知前端整体重载
 
     def _init_database(self, p: Page, op: dict) -> None:
@@ -316,6 +316,7 @@ class Tx:
         patch = op.get("set") or {}
         need = CONTENT if p.db_id else EDIT
         self.access.require(p.id, need)
+        self.touch(p, stamp=set(patch) != {"position"})  # 仅移动排序不算「编辑过」
         if "title" in patch:
             old, p.title = p.title, str(patch["title"] or "")[:TITLE_MAX].replace("\x00", "")
             if old != p.title:
@@ -335,8 +336,6 @@ class Tx:
             p.settings = _merge(p.settings, s)
         if "is_template" in patch:
             p.is_template = bool(patch["is_template"])
-        # 仅移动排序不算「编辑过」
-        self.touch(p, stamp=set(patch) != {"position"})
 
     def _verify(self, p: Page, v) -> dict | None:
         """页面验证：谁、何时、有效到何时，由服务端盖章；到期提醒验证人复核。"""
@@ -350,8 +349,8 @@ class Tx:
         p = self.page(op.get("id"), CONTENT)
         if not p.db_id:
             raise bad("not_a_row")
+        self.touch(p)  # 放在前面：中途查询会触发落库，后标记的话同一行要更新两遍
         self._set_props(p, op.get("set") or {})
-        self.touch(p)
 
     def _set_props(self, p: Page, patch: dict, record: bool = True) -> None:
         schema = self.schema(p.db_id)
@@ -964,4 +963,5 @@ def purge(db, ids: list[str]) -> int:
 
 def run_tx(db, workspace_id: str, user_id: str, ops: list[dict], origin: str | None = None) -> dict:
     tx = Tx(db, workspace_id, user_id, origin)
+    tx.access.require_member(workspace_id)
     return tx.run(ops).finish()

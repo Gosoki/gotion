@@ -1,24 +1,52 @@
-"""全文搜索：SQLite 用 FTS5，PostgreSQL 用 tsvector。分词统一在 Python 侧做（见 util.search_tokens），中日文两字词也能精确命中。"""
-from sqlalchemy import text
+"""全文搜索：SQLite 用 FTS5，PostgreSQL 用 tsvector。分词统一在 Python 侧做（见 util.search_tokens），中日文两字词也能精确命中。
+
+PostgreSQL 里每个词前面都带上工作区的短码：同一个词在不同工作区是不同的索引项，
+搜索只碰自己工作区的那一小段，全库再大也不变慢。向量由这里直接拼好，不经过数据库自带的分词。
+"""
+from sqlalchemy import select, text
 
 from . import config
 from .util import query_terms, search_tokens
 
 MAX_INDEX_CHARS = 400_000
+VERSION = 2  # 索引格式有变就加一，启动后在后台整体重建（见 jobs.rebuild_index）
+MAX_WORD = 200  # 单个词最长 2KB，再长的截断（多半是编码串）
+_LIMIT = 1_000_000  # tsvector 最大 1MB，超出的词不收
+_UPSERT = """INSERT INTO page_fts(page_id,tsv) VALUES(:p, CAST(:v AS tsvector)) ON CONFLICT(page_id) DO UPDATE SET tsv=excluded.tsv"""
 
 
-def index(db, page_id: str, title: str, body: str) -> None:
+def _quote(w: str) -> str:
+    return "'" + w.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def _vector(workspace_id: str, title: str, body: str) -> str:
+    pre, at, size, n = workspace_id[-8:], {}, 0, 0
+    for weight, tokens in (("A", title), ("C", body)):
+        for w in tokens.split():
+            w, n = w[:MAX_WORD], n + 1
+            seen = at.get(w)
+            if seen is None:
+                size += len(w.encode()) + 14
+                if size > _LIMIT:
+                    break
+                at[w] = [f"{min(n, 16383)}{weight}"]
+            elif len(seen) < 32:  # 出现次数只影响相关度，封顶即可
+                size += 2
+                seen.append(f"{min(n, 16383)}{weight}")
+    return " ".join(f"{_quote(pre + w)}:{','.join(l)}" for w, l in at.items())
+
+
+def index(db, workspace_id: str, page_id: str, title: str, body: str) -> None:
     t, b = search_tokens(title), search_tokens(body[:MAX_INDEX_CHARS])
     if config.IS_SQLITE:
         db.execute(text("DELETE FROM page_fts WHERE rowid IN (SELECT rowid FROM page_fts_map WHERE page_id=:p)"), {"p": page_id})
         rid = db.execute(text("INSERT INTO page_fts_map(page_id) VALUES(:p) ON CONFLICT(page_id) DO UPDATE SET page_id=excluded.page_id RETURNING rowid"), {"p": page_id}).scalar()
         db.execute(text("INSERT INTO page_fts(rowid,page_id,title,body) VALUES(:r,:p,:t,:b)"), {"r": rid, "p": page_id, "t": t, "b": b})
     else:
-        db.execute(text("""INSERT INTO page_fts(page_id,tsv) VALUES(:p, setweight(to_tsvector('simple',:t),'A')||setweight(to_tsvector('simple',:b),'C'))
-                           ON CONFLICT(page_id) DO UPDATE SET tsv=excluded.tsv"""), {"p": page_id, "t": t[:200_000], "b": b[:800_000]})
+        db.execute(text(_UPSERT), {"p": page_id, "v": _vector(workspace_id, t, b)})
 
 
-def index_new(db, docs: list[tuple[str, str, str]]) -> None:
+def index_new(db, workspace_id: str, docs: list[tuple[str, str, str]]) -> None:
     """整批收录刚插入的页面（导入用），调用方保证它们还没有索引。"""
     rows = [{"p": i, "t": search_tokens(t), "b": search_tokens(b[:MAX_INDEX_CHARS])} for i, t, b in docs]
     if config.IS_SQLITE:
@@ -28,7 +56,7 @@ def index_new(db, docs: list[tuple[str, str, str]]) -> None:
         db.execute(text("INSERT INTO page_fts_map(rowid,page_id) VALUES(:r,:p)"), rows)
         db.execute(text("INSERT INTO page_fts(rowid,page_id,title,body) VALUES(:r,:p,:t,:b)"), rows)
     else:
-        db.execute(text("INSERT INTO page_fts(page_id,tsv) VALUES(:p, setweight(to_tsvector('simple',:t),'A')||setweight(to_tsvector('simple',:b),'C'))"), rows)
+        db.execute(text(_UPSERT), [{"p": r["p"], "v": _vector(workspace_id, r["t"], r["b"])} for r in rows])
 
 
 def remove(db, ids: list[str]) -> None:
@@ -52,12 +80,10 @@ def search(db, workspace_id: str, q: str, limit: int = 200, title_only: bool = F
                                   WHERE page_fts MATCH :m AND p.workspace_id=:w AND p.trashed_at IS NULL ORDER BY s DESC LIMIT :n"""),
                           {"m": match, "w": workspace_id, "n": limit}).all()
     else:
-        weight = "A" if title_only else ""
-        parts = []
-        for w, prefix in terms:
-            suffix = ("*" if prefix else "") + weight
-            parts.append("'" + w.replace("'", "''").replace("\\", "") + "'" + (f":{suffix}" if suffix else ""))
-        rows = db.execute(text("""SELECT f.page_id, ts_rank(f.tsv, to_tsquery('simple',:m)) AS s FROM page_fts f JOIN pages p ON p.id=f.page_id
-                                  WHERE f.tsv @@ to_tsquery('simple',:m) AND p.workspace_id=:w AND p.trashed_at IS NULL ORDER BY s DESC LIMIT :n"""),
-                          {"m": " & ".join(parts), "w": workspace_id, "n": limit}).all()
+        pre = workspace_id[-8:]
+        match = " & ".join(_quote(pre + w[:MAX_WORD]) + (":" + "*" * prefix + "A" * title_only if prefix or title_only else "") for w, prefix in terms)
+        # 先按相关度截断再去核对页面，命中几千条时不必逐条查 pages；多取两倍给回收站里的留余量
+        rows = db.execute(text("""WITH f AS MATERIALIZED (SELECT page_id, ts_rank(tsv, CAST(:m AS tsquery)) AS s FROM page_fts WHERE tsv @@ CAST(:m AS tsquery) ORDER BY s DESC LIMIT :n * 3)
+                                  SELECT f.page_id, f.s FROM f JOIN pages p ON p.id=f.page_id WHERE p.workspace_id=:w AND p.trashed_at IS NULL ORDER BY f.s DESC LIMIT :n"""),
+                          {"m": match, "w": workspace_id, "n": limit}).all()
     return [(r[0], float(r[1])) for r in rows]

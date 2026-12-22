@@ -31,7 +31,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 async def lifespan(_: FastAPI):
     await run_in_threadpool(migrate.upgrade)
     await hub.start()
-    await run_in_threadpool(events.start_listener)
+    await run_in_threadpool(events.start)
     task = asyncio.create_task(jobs.loop())
     yield
     task.cancel()
@@ -39,11 +39,36 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Gotion API", version="2.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
-app.add_middleware(GZipMiddleware, minimum_size=1500, compresslevel=5)
+app.add_middleware(GZipMiddleware, minimum_size=1500, compresslevel=3)
 
 
-@app.middleware("http")
-async def guard(request: Request, call_next):
+HEADERS = ((b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"strict-origin-when-cross-origin"))
+
+
+class Guard:
+    """入口检查与统一响应头。直接写成 ASGI：框架自带的装饰器写法会给每个请求多开一个任务和两条内存管道。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        api = scope["path"].startswith("/api/")
+
+        async def out(m):
+            if m["type"] == "http.response.start":
+                names = {k.lower() for k, _ in m["headers"]}
+                m["headers"] = [*m["headers"], *(h for h in HEADERS if h[0] not in names), *([(b"cache-control", b"no-store")] if api and b"cache-control" not in names else [])]
+            await send(m)
+        denied = await deny(Request(scope))
+        await (denied or self.app)(scope, receive, out)
+
+
+app.add_middleware(Guard)
+
+
+async def deny(request: Request) -> JSONResponse | None:
     path = request.url.path
     # CSRF：跨站表单/脚本无法带自定义头；公开 API 用 Bearer 令牌，不依赖 cookie
     if request.method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/") and not path.startswith("/api/v1/") and request.headers.get("x-gotion") != "1":
@@ -59,12 +84,7 @@ async def guard(request: Request, call_next):
         size = request.headers.get("content-length", "")
         if not size.isdigit() or int(size) > (mb + 1) * 1048576:
             return JSONResponse({"code": "file_too_large", "max_mb": mb}, 413)
-    res = await call_next(request)
-    res.headers.setdefault("X-Content-Type-Options", "nosniff")
-    res.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    if path.startswith("/api/") and "cache-control" not in res.headers:
-        res.headers["Cache-Control"] = "no-store"
-    return res
+    return None
 
 
 @app.exception_handler(ApiError)
@@ -175,4 +195,4 @@ if __name__ == "__main__":
         print(f"在浏览器打开「你的网址」加上这段路径，24 小时内有效：\n{path}" if path else "没有这个邮箱的账号")
         sys.exit(not path)
     import uvicorn
-    uvicorn.run(app, host=config.HOST, port=config.PORT, proxy_headers=True, ws_max_size=32 * 1024 * 1024)
+    uvicorn.run("main:app" if config.WORKERS > 1 else app, workers=config.WORKERS, host=config.HOST, port=config.PORT, proxy_headers=True, timeout_keep_alive=75, ws_max_size=32 * 1024 * 1024)

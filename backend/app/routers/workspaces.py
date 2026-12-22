@@ -12,7 +12,7 @@ from ..errors import bad, forbidden, not_found
 from ..models import (Favorite, Group, GroupMember, Invite, Member, Page, PagePermission, Teamspace, TeamspaceMember, User, Visit, Workspace)
 from ..notify import unread_count
 from ..perms import NONE, ROLE_NAMES, ROLES, Access, chunks
-from ..util import new_id, now, pos_between
+from ..util import fast, new_id, now, pos_between
 
 router = APIRouter(prefix="/api")
 WS_ROLES = ("owner", "admin", "member", "guest")
@@ -85,7 +85,7 @@ def workspace_boot(ws_id: str, db: Db, user: CurUser):
     known = ids | {p["id"] for p in shared_rows}
     rows = [p for part in chunks([i for i in extra if i not in known]) for p in serialize.pages_where(db, Page.id.in_(part))]
     visible = known | set(extra)
-    return {
+    return fast({
         "workspace": {"id": w.id, "name": w.name, "icon": w.icon, "settings": w.settings or {}, "role": role, "created_at": w.created_at},
         "members": member_list(db, ws_id, emails=role != "guest"),
         "groups": group_list(db, ws_id), "teamspaces": teamspace_list(db, ws_id, a),
@@ -94,7 +94,7 @@ def workspace_boot(ws_id: str, db: Db, user: CurUser):
         "recents": [{"page_id": p, "visited_at": v} for p, v in recents if p in visible],
         "unread": unread_count(db, user.id, ws_id),
         "roles": {i: ROLE_NAMES[a.role(i)] for i in ids if a.role(i) < ROLES["full"]},
-    }
+    })
 
 
 class WsCreate(BaseModel):
@@ -194,7 +194,7 @@ def member_remove(ws_id: str, uid: str, user: CurUser):
         db.delete(m)
         # 离开的人不再是自己页面的主人：他共享出来的根页面交给执行移除的人（自己退出时交给工作区所有者），没共享过的原样封存，回来还在
         heir = user.id if uid != user.id else db.scalar(select(Member.user_id).where(Member.workspace_id == ws_id, Member.role == "owner", Member.user_id != uid).order_by(Member.created_at).limit(1))
-        db.execute(update(Page).where(Page.workspace_id == ws_id, Page.owner_id == uid, Page.parent_id.is_(None), Page.id.in_(select(PagePermission.page_id).where(PagePermission.principal != f"user:{uid}"))).values(owner_id=heir)
+        db.execute(update(Page).where(Page.workspace_id == ws_id, Page.owner_id == uid, Page.parent_id.is_(None), Page.id.in_(select(PagePermission.page_id).where(PagePermission.principal != f"user:{uid}"))).values(owner_id=heir, rev=Page.rev + 1)
                    .execution_options(synchronize_session=False))
         # 清掉所有残留授权，重新加入时不会意外恢复旧权限
         ws_pages = select(Page.id).where(Page.workspace_id == ws_id)
@@ -386,7 +386,7 @@ def ts_delete(ws_id: str, tid: str, user: CurUser):
     """删除团队空间：里面的页面移入回收站（归删除者），不会直接消失。"""
     with write_session() as db:
         t = _ts_admin(db, ws_id, tid, user)
-        for p in db.scalars(select(Page).where(Page.teamspace_id == tid, Page.parent_id.is_(None))):
+        for p in db.scalars(select(Page).where(Page.teamspace_id == tid, Page.parent_id.is_(None)).with_for_update()):
             p.teamspace_id, p.owner_id = None, user.id
             if not p.trashed_at:
                 p.trashed_at, p.trashed_by = now(), user.id

@@ -528,6 +528,39 @@ def test_bind_synced_doc(owner, member):
         assert _recv(w, 6) == b"none"
 
 
+def test_record_revision_and_big_events(owner, member):
+    """版本号只增不减；一次改几十页时通知超过 NOTIFY 的 8KB，也要完整送到。"""
+    ts = owner.boot()["teamspaces"][0]["id"]
+    ids = [owner.page("短", teamspace_id=ts) for _ in range(30)]
+    rev = owner.get(f"/pages/{ids[0]}")["page"]["rev"]
+    with member.http.websocket_connect(f"/api/ws?workspace={owner.ws}&client=big") as w:
+        out = owner.tx(*({"op": "page.update", "id": i, "set": {"title": "很长的标题" * 60}} for i in ids))
+        now = {p["id"]: p["rev"] for p in out["pages"]}
+        assert all(r > rev for r in now.values())
+        got = _recv(w, typ="records")["pages"]
+        assert {p["id"] for p in got} == set(ids) and all(p["rev"] == now[p["id"]] and len(p["title"]) == 300 for p in got)
+
+
+def test_rebuild_search_index(owner):
+    """索引格式升级后在后台整体重建。"""
+    from sqlalchemy import text
+
+    from app import config, jobs
+    from app.db import write_session
+    from app.models import Setting
+    if config.IS_SQLITE:
+        pytest.skip("只有 PostgreSQL 需要")
+    p = owner.page("重建索引 o'neil", content={"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "犀牛出没"}]}]})
+    find = lambda q: [r["id"] for r in owner.get(f"/workspaces/{owner.ws}/search?q={q}")["results"]]  # noqa: E731
+    assert find("犀牛") == find("o'neil") == [p]
+    with write_session() as db:
+        db.execute(text("TRUNCATE page_fts"))
+        db.merge(Setting(key="_index", value=1))
+    assert find("犀牛") == []
+    jobs.rebuild_index()
+    assert find("犀牛") == find("犀") == [p]
+
+
 def test_ws_rejects_strangers(owner, outsider):
     from starlette.websockets import WebSocketDisconnect
     with pytest.raises(WebSocketDisconnect) as e, outsider.http.websocket_connect(f"/api/ws?workspace={owner.ws}") as w:

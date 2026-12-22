@@ -5,9 +5,9 @@ from .models import DbProperty, DbView, Page, User
 
 PAGE_COLS = (Page.id, Page.workspace_id, Page.parent_id, Page.db_id, Page.kind, Page.title, Page.icon, Page.cover, Page.props, Page.settings,
              Page.position, Page.teamspace_id, Page.owner_id, Page.inherit, Page.is_template, Page.num, Page.created_by, Page.created_at,
-             Page.updated_by, Page.updated_at, Page.trashed_at, Page.trashed_by)
+             Page.updated_by, Page.updated_at, Page.trashed_at, Page.trashed_by, Page.rev)
 _NAMES = [c.key for c in PAGE_COLS]
-_KEEP = {"id", "workspace_id", "parent_id", "kind", "title", "position", "created_by", "created_at", "updated_by", "updated_at"}
+_KEEP = {"id", "workspace_id", "parent_id", "kind", "title", "position", "created_by", "created_at", "updated_by", "updated_at", "rev"}
 
 
 def page_row(row) -> dict:

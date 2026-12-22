@@ -40,6 +40,7 @@ export interface Page {
   updated_at: number
   trashed_at?: number
   trashed_by?: string
+  rev?: number
 }
 
 export type PropType =

@@ -1,7 +1,10 @@
 """数据库引擎与会话。SQLite 零配置可用；设置 GOTION_DATABASE_URL 即切换到 PostgreSQL。"""
+import time
 from contextlib import contextmanager
 
+import orjson
 from sqlalchemy import BigInteger, JSON, String, create_engine, event
+from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Session
 
@@ -14,12 +17,16 @@ Ms = BigInteger()
 Pos = String(255).with_variant(String(255, collation="C"), "postgresql")
 
 
+def _loads(v):
+    return orjson.loads(v) if isinstance(v, (str, bytes)) else v  # SQLite 会把单个数字读成数字而不是字符串
+
+
 class Base(DeclarativeBase):
     pass
 
 
 if config.IS_SQLITE:
-    engine = create_engine(config.DATABASE_URL, pool_size=20, max_overflow=40, connect_args={"timeout": 30, "check_same_thread": False})
+    engine = create_engine(config.DATABASE_URL, json_deserializer=_loads, pool_size=20, max_overflow=40, connect_args={"timeout": 30, "check_same_thread": False})
 
     @event.listens_for(engine, "connect")
     def _on_connect(dbapi, _):
@@ -33,15 +40,33 @@ if config.IS_SQLITE:
     def _on_begin(conn):
         # 写事务一开始就拿写锁，避免读后升级锁时的 SQLITE_BUSY
         conn.exec_driver_sql("BEGIN IMMEDIATE" if conn.get_execution_options().get("write") else "BEGIN")
+    _read_engine = engine
 else:
-    engine = create_engine(config.DATABASE_URL, pool_size=20, max_overflow=20, pool_pre_ping=True)
+    # 请求在 40 个工作线程里执行，每个线程同时最多占一条连接；多出来的留给后台任务
+    engine = create_engine(config.DATABASE_URL, json_deserializer=orjson.loads, pool_size=20, max_overflow=30)
+    # 只读会话不开事务：每条语句本来就各取最新快照，省掉 BEGIN / ROLLBACK 两次往返
+    _read_engine = engine.execution_options(isolation_level="AUTOCOMMIT")
+
+    @event.listens_for(engine, "checkin")
+    def _on_checkin(_, rec):
+        rec.info["idle_since"] = time.monotonic()
+
+    @event.listens_for(engine, "checkout")
+    def _on_checkout(dbapi, rec, _):
+        """闲置久了的连接可能已被对端断开，先探一下；刚用过的不探，省一次往返。"""
+        if time.monotonic() - rec.info.get("idle_since", time.monotonic()) > 30:
+            try:
+                dbapi.execute("SELECT 1")
+                dbapi.rollback()
+            except Exception as e:
+                raise DisconnectionError() from e
 
 _write_engine = engine.execution_options(write=True)
 
 
 @contextmanager
 def read_session():
-    with Session(engine, expire_on_commit=False, autoflush=False) as s:
+    with Session(_read_engine, expire_on_commit=False, autoflush=False) as s:
         yield s
 
 
@@ -61,7 +86,7 @@ def write_session():
     automations.flush_webhooks(s)
 
 
-def get_db():
-    """FastAPI 依赖：只读会话。"""
+async def get_db():
+    """FastAPI 依赖：只读会话。建和关都不碰数据库，不必为它们各排一次线程池。"""
     with read_session() as s:
         yield s

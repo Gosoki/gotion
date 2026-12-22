@@ -38,7 +38,7 @@ def reindex(db, page: Page, body: str | None = None, schema=None) -> None:
         body = row.text if row else ""
     if page.db_id and page.props and schema is None:
         schema = {p.id: p for p in db.scalars(select(DbProperty).where(DbProperty.database_id == page.db_id, DbProperty.deleted_at.is_(None)))}
-    fts.index(db, page.id, page.title or "", "\n".join(filter(None, (props_text(page.props, schema) if page.db_id and page.props else "", body))))
+    fts.index(db, page.workspace_id, page.id, page.title or "", "\n".join(filter(None, (props_text(page.props, schema) if page.db_id and page.props else "", body))))
 
 
 def sync_links(db, pages: list[Page], schema: dict[str, DbProperty]) -> None:
@@ -121,8 +121,11 @@ def derive(db, doc_id: str, actor: str | None, *, force_version: bool = False, q
         refs.reminders += extra.reminders
         body += "\n" + to_text(sub)
     body = body.replace("\x00", "")
+    # 解析正文很慢，做完才锁住这一页；同时换成最新内容，免得把别人刚改的标题按旧值推出去
+    db.refresh(page, with_for_update=True)
 
     row = db.get(PageText, page.id)
+    text_changed = row is None or row.text != body
     if row is None:
         db.add(PageText(page_id=page.id, text=body))
     else:
@@ -155,7 +158,8 @@ def derive(db, doc_id: str, actor: str | None, *, force_version: bool = False, q
             activity(db, page.workspace_id, page.id, actor, "content")
             page.updated_at, page.updated_by = now(), actor
 
-    reindex(db, page, body)
+    if text_changed or force_version:
+        reindex(db, page, body)
     _snapshot(db, page, state, actor, force_version)
     doc.derived_seq = max(doc.derived_seq or 0, seq)
     doc.updated_at = now()

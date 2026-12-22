@@ -1,8 +1,8 @@
 """数据模型。核心思想：一切皆页面——普通页面、数据库、数据库里的每一行都是 pages 表的一条记录。"""
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, event
+from sqlalchemy.orm import Mapped, mapped_column, object_session
 
 from .db import Base, Id, JSONType, Ms, Pos
 
@@ -151,6 +151,7 @@ class Page(Base):
     updated_at: Mapped[int] = mapped_column(Ms)
     trashed_at: Mapped[int | None] = mapped_column(Ms)
     trashed_by: Mapped[str | None] = mapped_column(Id)
+    rev: Mapped[int] = mapped_column(Integer, default=1)  # 每改一次加一：前端据此丢弃迟到的旧版本
 
     __table_args__ = (
         Index("ix_pages_parent", "parent_id"),
@@ -158,6 +159,12 @@ class Page(Base):
         Index("ix_pages_ws_kind", "workspace_id", "db_id", "trashed_at"),
         Index("ix_pages_ws_updated", "workspace_id", "updated_at"),
     )
+
+
+@event.listens_for(Page, "before_update")
+def _bump_rev(_, __, p: Page) -> None:
+    if object_session(p).is_modified(p):
+        p.rev += 1
 
 
 class PagePermission(Base):
@@ -227,7 +234,7 @@ class Doc(Base):
     __tablename__ = "docs"
     id: Mapped[str] = mapped_column(Id, primary_key=True)
     page_id: Mapped[str] = _fk("pages.id", index=True)
-    state: Mapped[bytes | None] = mapped_column(LargeBinary)
+    state: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)  # 可能有几 MB，用到才读
     updated_at: Mapped[int] = mapped_column(Ms)
     derived_seq: Mapped[int] = mapped_column(BigInteger, default=0)  # 已做派生（索引/链接）的最大 update id
 
@@ -398,7 +405,7 @@ class Setting(Base):
 
 
 class Outbox(Base):
-    """跨进程事件中转：PostgreSQL NOTIFY 有 8KB 上限，正文放这里，通知只带 id。"""
+    """跨进程事件中转：PostgreSQL NOTIFY 有 8KB 上限，放不下的正文存这里，通知只带 id。"""
     __tablename__ = "outbox"
     id: Mapped[int] = mapped_column(BigAuto, primary_key=True, autoincrement=True)
     payload: Mapped[bytes] = mapped_column(LargeBinary)

@@ -5,7 +5,7 @@
 """
 from collections import defaultdict
 
-from sqlalchemy import literal, select
+from sqlalchemy import and_, literal, select
 
 from .errors import ApiError, forbidden, not_found
 from .models import Group, GroupMember, Member, Page, PagePermission, Teamspace, TeamspaceMember
@@ -51,7 +51,6 @@ class Access:
         self._roles: dict[str, int] = {}
         self._member: dict[str, str | None] = {}
         self._ts: dict[str, tuple | None] = {}
-        self._ts_roles: dict[str, str] | None = None
         self._groups: set[str] | None = None
 
     # ── 基础数据 ──
@@ -71,18 +70,15 @@ class Access:
 
     def teamspace_role(self, ts_id: str) -> int:
         if ts_id not in self._ts:
-            t = self.db.get(Teamspace, ts_id)
-            self._ts[ts_id] = (t.workspace_id, t.access, t.default_role) if t else None
+            self._load_teamspaces(Teamspace.id == ts_id)
+            self._ts.setdefault(ts_id, None)
         info = self._ts[ts_id]
         if info is None or self.user_id is None:
             return NONE
-        ws_id, access, default_role = info
+        ws_id, access, default_role, mine = info
         role = self.member_role(ws_id)
         if role is None:
             return NONE
-        if self._ts_roles is None:
-            self._ts_roles = dict(self.db.execute(select(TeamspaceMember.teamspace_id, TeamspaceMember.role).where(TeamspaceMember.user_id == self.user_id)).all())
-        mine = self._ts_roles.get(ts_id)
         if mine == "owner":
             return FULL
         if role in ("owner", "admin") and access != "private":
@@ -91,6 +87,11 @@ class Access:
             return ROLES[default_role]
         return NONE
 
+    def _load_teamspaces(self, where) -> None:
+        for r in self.db.execute(select(Teamspace.id, Teamspace.workspace_id, Teamspace.access, Teamspace.default_role, TeamspaceMember.role)
+                                 .outerjoin(TeamspaceMember, and_(TeamspaceMember.teamspace_id == Teamspace.id, TeamspaceMember.user_id == self.user_id)).where(where)):
+            self._ts[r[0]] = tuple(r[1:])
+
     # ── 页面 ──
     def preload(self, ids) -> None:
         """一次性把这批页面及其祖先链、授权记录全部读入缓存。"""
@@ -98,15 +99,11 @@ class Access:
         cols = [getattr(Page, s) for s in _Node.__slots__]
         for part in chunks(missing):
             chain = ancestors_cte(part)
-            for row in self.db.execute(select(*cols).where(Page.id.in_(select(chain.c.id)))):
-                self._nodes[row[0]] = _Node(row)
-                self._perms.setdefault(row[0], [])
-            found = [i for i in part if i in self._nodes]
-            chain2 = ancestors_cte(found)
             fresh = defaultdict(list)
-            for pid, principal, role in self.db.execute(select(PagePermission.page_id, PagePermission.principal, PagePermission.role)
-                                                        .where(PagePermission.page_id.in_(select(chain2.c.id)))):
-                fresh[pid].append((principal, ROLES.get(role, NONE)))
+            for *row, principal, role in self.db.execute(select(*cols, PagePermission.principal, PagePermission.role)
+                                                         .outerjoin(PagePermission, PagePermission.page_id == Page.id).where(Page.id.in_(select(chain.c.id)))):
+                self._nodes[row[0]] = _Node(row)
+                fresh[row[0]] += [(principal, ROLES.get(role, NONE))] if principal else []
             self._perms.update(fresh)
             for i in part:
                 self._nodes.setdefault(i, None)
@@ -123,6 +120,7 @@ class Access:
         for pid, principal, role in self.db.execute(select(PagePermission.page_id, PagePermission.principal, PagePermission.role)
                                                     .join(Page, Page.id == PagePermission.page_id).where(Page.workspace_id == ws_id, Page.db_id.is_(None))):
             self._perms[pid].append((principal, ROLES.get(role, NONE)))
+        self._load_teamspaces(Teamspace.workspace_id == ws_id)
         # 数据库行下面的子页：父行不在上面那批里，一次补齐，避免逐个查
         self.preload([n.parent_id for n in list(self._nodes.values()) if n and n.parent_id and n.parent_id not in self._nodes])
         return ids

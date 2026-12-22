@@ -50,8 +50,10 @@ function mark(key: string): boolean {
 }
 
 export function putPage(p: Page) {
-  if (!mark(p.id)) return
   const old = rec.get(p.id)
+  if (since === 0) p = { ...p, rev: 0 }  // 本机缓存只用来先出画面，不参与比较
+  else if (old?.rev && p.rev && p.rev < old.rev) return  // 多个服务进程各自推送，偶尔后发先至：丢弃迟到的旧版本
+  if (!mark(p.id)) return
   rec.set(p.id, Object.freeze(p))
   if (old?.db_id && old.db_id !== p.db_id) dbs.get(old.db_id)?.rows.delete(p.id)
   if (p.db_id) {

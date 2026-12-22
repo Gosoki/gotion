@@ -14,7 +14,7 @@ from ..models import (Activity, DbProperty, DbView, Discussion, Doc, Favorite, M
 from ..notify import activity, notify
 from ..ops import Tx, run_tx
 from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks
-from ..util import new_id, now, pos_between, valid_id
+from ..util import fast, new_id, now, pos_between, valid_id
 from ..values import link_ids
 
 router = APIRouter(prefix="/api")
@@ -28,8 +28,8 @@ class TxBody(BaseModel):
 @router.post("/tx")
 def tx(body: TxBody, user: CurUser, cid: ClientId):
     with write_session() as db:
-        Access(db, user.id).require_member(body.workspace_id)
-        return run_tx(db, body.workspace_id, user.id, body.ops, cid)
+        out = run_tx(db, body.workspace_id, user.id, body.ops, cid)
+    return fast(out)
 
 
 def database_bundle(db, page_id: str, outsider: bool = False) -> dict:
@@ -54,19 +54,23 @@ def live_props(rows: list[dict], props: list[dict]) -> None:
 def page_detail(pid: str, db: Db, user: OptUser):
     a = Access(db, user.id if user else None)
     role = a.require_live(pid)
-    p = db.get(Page, pid)
-    chain, cur, seen = [], p.parent_id, {pid}
+    chain, cur, seen = [], a.node(pid).parent_id, {pid}
     while cur and cur not in seen:
         seen.add(cur)
         if a.role(cur) >= VIEW:
-            q = db.get(Page, cur)
-            chain.append({"id": q.id, "title": q.title, "icon": q.icon, "kind": q.kind})
+            chain.append(cur)
         cur = a.node(cur).parent_id if a.node(cur) else None
+    # 本页、祖先、所在数据库一次取齐
+    got = {q.id: q for q in db.scalars(select(Page).where(Page.id.in_([pid, *chain, *([a.node(pid).db_id] if a.node(pid).db_id else [])])))}
+    p, home = got.get(pid), got.get(a.node(pid).db_id or pid)
+    if p is None or home is None:  # 刚好在这一瞬间被彻底删除
+        raise not_found()
+    chain = [{"id": q.id, "title": q.title, "icon": q.icon, "kind": q.kind} for q in (got[i] for i in chain if i in got)]
     out = {"page": serialize.page(p), "role": ROLE_NAMES[role], "ancestors": chain[::-1], "trashed": a.trashed(pid), "member": a.member_role(p.workspace_id) if user else None}
-    target = pid if p.kind == "database" else p.db_id
-    if target:
+    target = home.id
+    if p.kind == "database" or p.db_id:
         b = database_bundle(db, target, out["member"] is None)
-        out["database"] = {"page": serialize.page(db.get(Page, target)), **b} if a.role(target) >= VIEW else {"page": None, "props": b["props"], "views": []}
+        out["database"] = {"page": serialize.page(home), **b} if a.role(target) >= VIEW else {"page": None, "props": b["props"], "views": []}
         if out["member"] is None and p.db_id:
             live_props([out["page"]], b["props"])
             out["people"] = serialize.people(db, [out["page"]], out["database"]["props"], [])
@@ -74,13 +78,14 @@ def page_detail(pid: str, db: Db, user: OptUser):
     if pub:
         out["publish"] = {"slug": pub.slug, "indexable": pub.indexable, "allow_duplicate": pub.allow_duplicate, "expires_at": pub.expires_at}
     if user:
-        sub = db.get(Subscription, (user.id, pid))
-        out["subscription"] = sub.level if sub else "all"
-        out["backlinks"] = db.scalar(select(func.count(PageLink.source_id.distinct())).join(Page, Page.id == PageLink.source_id).where(PageLink.target_id == pid, PageLink.kind != "user", Page.trashed_at.is_(None))) or 0
-        out["open_comments"] = db.scalar(select(func.count()).select_from(Discussion).where(Discussion.page_id == pid, Discussion.resolved_at.is_(None))) or 0
+        links = select(func.count(PageLink.source_id.distinct())).join(Page, Page.id == PageLink.source_id).where(PageLink.target_id == pid, PageLink.kind != "user", Page.trashed_at.is_(None))
+        open_ = select(func.count()).select_from(Discussion).where(Discussion.page_id == pid, Discussion.resolved_at.is_(None))
+        level = select(Subscription.level).where(Subscription.user_id == user.id, Subscription.page_id == pid)
+        out["backlinks"], out["open_comments"], level = db.execute(select(links.scalar_subquery(), open_.scalar_subquery(), level.scalar_subquery())).one()
+        out["subscription"] = level or "all"
     else:
         out["children"] = [c for c in serialize.pages_where(db, Page.parent_id == pid, Page.db_id.is_(None), Page.trashed_at.is_(None), order=Page.position) if a.role(c["id"]) >= VIEW]
-    return out
+    return fast(out)
 
 
 @router.get("/docs/{doc_id}")
@@ -106,7 +111,7 @@ def lookup(body: Ids, db: Db, user: OptUser):
     for p in out:
         if a.outsider(p["id"]):
             p.pop("props", None)
-    return out
+    return fast(out)
 
 
 # ── 分享 ─────────────────────────────────────────────────
@@ -189,7 +194,7 @@ def share_inherit(pid: str, body: InheritBody, user: CurUser):
     """关闭继承：只保留直接授权。先把自己写成完全访问，避免把自己锁在门外。"""
     with write_session() as db:
         Access(db, user.id).require(pid, FULL)
-        p = db.get(Page, pid)
+        p = db.get(Page, pid, with_for_update=True)
         if not body.inherit:
             grant(db, pid, f"user:{user.id}", "full", user.id)
         p.inherit = body.inherit
@@ -299,7 +304,7 @@ def version_restore(pid: str, vid: str, user: CurUser):
     """还原 = 追加一次「整体替换」的编辑，正在协作的人会实时看到，历史也不会丢。"""
     with write_session() as db:
         Access(db, user.id).require(pid, CONTENT)
-        v, p = _version(db, pid, vid), db.get(Page, pid)
+        v, p = _version(db, pid, vid), db.get(Page, pid, with_for_update=True)
         target = ydoc.to_json(v.state)
         ydoc.ensure_doc(db, pid, pid)
         data = ydoc.replace_content(ydoc.load_state(db, pid), target)
@@ -346,7 +351,7 @@ def backlinks(pid: str, db: Db, user: CurUser):
         via = [sc[k].name for k, v in (p.get("props") or {}).items() if k in sc and pid in link_ids({k: v}, sc)]
         if via or "page" in kinds[p["id"]]:  # 只剩已删除的属性在引用，就不算
             out.append({"page": p, "via": via})
-    return out
+    return fast(out)
 
 
 @router.get("/databases/{did}/backlinks")
@@ -354,7 +359,7 @@ def database_backlinks(did: str, db: Db, user: CurUser):
     """供「反向链接」列使用。"""
     a = Access(db, user.id)
     a.require(did, VIEW)
-    return backlink_map(db, a, did)
+    return fast(backlink_map(db, a, did))
 
 
 # ── 个人状态 ─────────────────────────────────────────────

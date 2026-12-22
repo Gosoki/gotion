@@ -2,12 +2,13 @@
 import asyncio
 import logging
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from starlette.concurrency import run_in_threadpool
 
-from . import derive, events, files, settings
-from .db import read_session, write_session
-from .models import Automation, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageVersion, PasswordReset, Publish, Reminder, Throttle, User, UserSession
+from . import config, derive, events, files, fts, settings
+from .db import engine, read_session, write_session
+from .models import (Automation, DbProperty, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageText, PageVersion, PasswordReset, Publish, Reminder, Setting, Throttle, User,
+                     UserSession)
 from .notify import notify
 from .util import now
 
@@ -97,6 +98,44 @@ def _derive(db, doc_id: str) -> None:
     derive.derive(db, doc_id, last)
 
 
+def rebuild_index() -> None:
+    """搜索索引的格式升级后整体重建。分批进行，期间照常使用，只是还没轮到的页面暂时搜不到。"""
+    if config.IS_SQLITE:
+        return
+    with read_session() as db:
+        done = db.get(Setting, "_index")
+        if done and done.value == fts.VERSION:
+            return
+    with engine.connect() as lock:
+        if not lock.scalar(text("SELECT pg_try_advisory_lock(727275)")):
+            return  # 别的进程正在建
+        try:
+            after = ""
+            while after is not None:
+                with write_session() as db:
+                    after = _index_batch(db, after)
+        finally:
+            lock.execute(text("SELECT pg_advisory_unlock(727275)"))
+
+
+def _index_batch(db, after: str) -> str | None:
+    pages = list(db.scalars(select(Page).where(Page.id > after).order_by(Page.id).limit(500).with_for_update()))
+    if not pages:
+        db.merge(Setting(key="_index", value=fts.VERSION))
+        return None
+    texts = dict(db.execute(select(PageText.page_id, PageText.text).where(PageText.page_id.in_([p.id for p in pages]))).all())
+    schemas: dict[str, dict] = {}
+    for s in db.scalars(select(DbProperty).where(DbProperty.database_id.in_({p.db_id for p in pages if p.db_id}), DbProperty.deleted_at.is_(None))):
+        schemas.setdefault(s.database_id, {})[s.id] = s
+    docs: dict[str, list] = {}
+    for p in pages:
+        body = "\n".join(filter(None, (derive.props_text(p.props or {}, schemas.get(p.db_id, {})), texts.get(p.id))))
+        docs.setdefault(p.workspace_id, []).append((p.id, p.title or "", body))
+    for ws, items in docs.items():
+        fts.index_new(db, ws, items)
+    return pages[-1].id
+
+
 def empty_trash() -> None:
     from .ops import purge
     with write_session() as db:
@@ -151,7 +190,7 @@ async def loop() -> None:
         await _safe(run_scheduled)
         await _safe(unpublish_expired)
         if tick % 180 == 0:  # 每小时
-            for fn in (empty_trash, expire, sweep_files):
+            for fn in (rebuild_index, empty_trash, expire, sweep_files):
                 await _safe(fn)
         tick += 1
         await asyncio.sleep(20)

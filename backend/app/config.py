@@ -16,6 +16,8 @@ IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
 HOST = os.environ.get("GOTION_HOST", "0.0.0.0")
 PORT = int(os.environ.get("GOTION_PORT", "8900"))
+# 工作进程数。SQLite 只能单进程（实时事件在进程内派发）；PostgreSQL 建议设为 CPU 核数
+WORKERS = 1 if IS_SQLITE else max(1, int(os.environ.get("GOTION_WORKERS", "1")))
 
 # 旧版（纯表格时代）的数据库，首个账号注册时只读导入
 LEGACY_DB = Path(os.environ.get("GOTION_LEGACY_DB", BACKEND_DIR / "gotion.db"))

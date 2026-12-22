@@ -6,12 +6,12 @@ from html import unescape
 from fastapi import APIRouter
 from sqlalchemy import select
 
-from .. import fts, net, serialize, settings
+from .. import fts, net, settings
 from ..deps import CurUser, Db
 from ..errors import ApiError, bad
 from ..models import Page, PageText, Visit
 from ..perms import VIEW, Access, chunks
-from ..util import normalize, now, snippet
+from ..util import fast, normalize, now, snippet
 
 router = APIRouter(prefix="/api")
 DAY = 86_400_000
@@ -36,13 +36,14 @@ def search(ws_id: str, db: Db, user: CurUser, q: str = "", title_only: bool = Fa
     if not score:
         return {"total": 0, "results": []}
     ids = list(score)
-    rows = {p["id"]: p for part in chunks(ids) for p in serialize.pages_where(db, Page.id.in_(part), Page.is_template.is_(False))}
+    cols = (Page.id, Page.title, Page.icon, Page.kind, Page.parent_id, Page.db_id, Page.updated_at, Page.created_at, Page.created_by)
+    rows = {r.id: r._asdict() for part in chunks(ids) for r in db.execute(select(*cols).where(Page.id.in_(part), Page.is_template.is_(False)))}
     a.preload(rows)
     visits = dict(db.execute(select(Visit.page_id, Visit.visited_at).where(Visit.user_id == user.id, Visit.page_id.in_(ids[:400]))).all())
     nq, t = normalize(q).strip(), now()
     out = []
     for pid, p in rows.items():
-        if created_by and p["created_by"] != created_by or kind == "page" and p["kind"] != "page" or kind == "database" and p["kind"] != "database" or kind == "row" and not p.get("db_id"):
+        if created_by and p["created_by"] != created_by or kind == "page" and p["kind"] != "page" or kind == "database" and p["kind"] != "database" or kind == "row" and not p["db_id"]:
             continue
         if days and p["updated_at"] < t - days * DAY:
             continue
@@ -56,7 +57,10 @@ def search(ws_id: str, db: Db, user: CurUser, q: str = "", title_only: bool = Fa
     out.sort(key=lambda x: -x[0])
     top = [p for _, p in out[:limit]]
     texts = dict(db.execute(select(PageText.page_id, PageText.text).where(PageText.page_id.in_([p["id"] for p in top]))).all())
-    return {"total": len(out), "results": [{**{k: p.get(k) for k in ("id", "title", "icon", "kind", "parent_id", "db_id", "updated_at", "created_by")}, "snippet": snippet(texts.get(p["id"], ""), q), "path": _path(db, a, p)} for p in top]}
+    paths = {p["id"]: _path(a, p) for p in top}
+    names = {i: {"id": i, "title": t, "icon": c} for i, t, c in db.execute(select(Page.id, Page.title, Page.icon).where(Page.id.in_({i for l in paths.values() for i in l})))}
+    return fast({"total": len(out), "results": [{**{k: p[k] for k in ("id", "title", "icon", "kind", "parent_id", "db_id", "updated_at", "created_by")}, "snippet": snippet(texts.get(p["id"], ""), q),
+                                                 "path": [names[i] for i in paths[p["id"]] if i in names]} for p in top]})
 
 
 def _inside(a: Access, pid: str, root: str) -> bool:
@@ -70,13 +74,12 @@ def _inside(a: Access, pid: str, root: str) -> bool:
     return False
 
 
-def _path(db, a: Access, p: dict) -> list[dict]:
-    out, cur, seen = [], p.get("parent_id"), set()
+def _path(a: Access, p: dict) -> list[str]:
+    out, cur, seen = [], p["parent_id"], set()
     while cur and cur not in seen and len(out) < 6:
         seen.add(cur)
         if a.role(cur) >= VIEW:
-            q = db.get(Page, cur)
-            out.append({"id": q.id, "title": q.title, "icon": q.icon})
+            out.append(cur)
         n = a.node(cur)
         cur = n.parent_id if n else None
     return out[::-1]
@@ -110,8 +113,10 @@ def unfurl(url: str, db: Db, user: CurUser):
     hit = _cache.get(url)
     if hit and hit[0] > time.monotonic():
         return hit[1]
+    private = settings.get(db, "webhook_allow_private")
+    db.commit()  # 抓网页可能要等十几秒，先把数据库连接还回去
     try:
-        final, headers, body, status = net.fetch("GET", url, allow_private=settings.get(db, "webhook_allow_private"), max_bytes=600_000, headers={"Accept": "text/html,*/*;q=0.5"})
+        final, headers, body, status = net.fetch("GET", url, allow_private=private, max_bytes=600_000, headers={"Accept": "text/html,*/*;q=0.5"})
     except ApiError:
         return {"url": url}
     out = {"url": url}

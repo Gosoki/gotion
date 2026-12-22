@@ -25,6 +25,7 @@ def token_auth(db: Db, authorization: Annotated[str, Header()] = "") -> ApiToken
     u = db.get(User, t.user_id) if t else None
     if t is None or u is None or u.disabled_at:
         raise ApiError(401, "unauthorized")
+    db.commit()  # 归还连接，下面写入时不会一个线程占着两条
     if not t.last_used_at or now() - t.last_used_at > 60_000:
         with write_session() as w:
             w.get(ApiToken, t.id).last_used_at = now()
