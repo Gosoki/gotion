@@ -80,6 +80,11 @@ vite.config.ts.timestamp-*
 # Editor / test
 .vscode-test
 
+# 测试产物
+webside/test-results/
+webside/playwright-report/
+.pytest_cache/
+
 # Python bytecode / virtualenv
 *.py[cod]
 __pycache__/

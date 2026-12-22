@@ -1,0 +1,172 @@
+# Gotion
+
+随手记、随便链接的数据表，外加一整套 Notion 式的文档和多人实时协作。自己部署，数据都在自己的机器上。
+
+一个进程、一个 SQLite 文件就能跑；人多了换成 PostgreSQL，加进程、加机器即可，不需要 Redis 或消息队列。
+
+## 开始使用
+
+需要 Python 3.11+ 和 Node.js 22+。
+
+```bash
+./start.sh
+```
+
+首次运行会自动安装依赖并构建前端，然后打开 <http://localhost:8900>。第一个注册的账号就是管理员。
+
+如果 `backend/gotion.db` 是旧版（纯表格时代）的数据库，第一个账号注册时会把里面的表格全部导入新版。旧文件只读，不会被改动。
+
+## 功能
+
+**自由记录**
+- 不用先设计表。最右边永远空着一列，直接写就多出一列，类型按内容猜（数字、金额、日期、网址……）
+- 猜错了也不拦人：往数字列里写文字，整列自动变回文本，写下的内容一个字都不会丢
+- 从 Excel 或网页粘贴时自动补行补列，认得出表头，一次撤销就能全部退回
+
+**自由链接**
+- 任何一格文字里输入 `[[`，就能链接到任何表的任何一条、任何页面；对方不存在就当场新建
+- 「自由链接」列：一格放多个链接，不限定对方在哪张表
+- 每一条的页脚都列出谁链接到了它；加一列「反向链接」可以直接在表里看，还能拿来筛选、写公式
+- 对方改名，所有链接跟着变；链接列和文本列来回转换，链接都还在
+
+**写作**
+- 标题、待办、折叠、标注、代码、表格、分栏、标签页、同步块、目录、公式、Mermaid 图、按钮、图片/视频/音频/文件、网页书签与嵌入
+- `/` 插入，`@` 提及成员/页面/日期，`[[` 链接页面，支持 Markdown 输入与粘贴
+- 块可以框选、拖动、批量转换；手机上有专用工具条
+- 建议模式：改动先以建议形式留下，逐条采纳或拒绝
+- 行内评论、讨论、历史版本、页面验证（到期提醒）、演示模式
+
+**数据库**
+- 视图：表格、看板、画廊、列表、日历、时间线、图表、动态、表单
+- 属性：文本、数字、单选、多选、状态、日期、人员、文件、复选框、网址、邮箱、电话、自由链接、反向链接、关联、汇总、公式、按钮、自动编号、创建/修改信息
+- 嵌套筛选、多级排序、分组与子分组、子条目、条件配色、行模板
+- 表格操作和 Excel 一致：方向键、范围选择、复制粘贴、拖动填充
+- 自动化：属性变化、新建条目或定时触发，可改属性、建条目、通知、发 Webhook
+- 公开表单，题目可以按前面的回答决定是否出现
+
+**协作**
+- 实时光标与同步编辑（CRDT，断网也能写，恢复后自动合并）
+- 工作区、团队空间、用户组、访客；页面级权限：查看、评论、填内容、编辑、完全
+- 发布成网页，可设到期时间、是否允许搜索引擎收录、是否允许别人复制
+
+**其他**
+- 离线可用，可安装为桌面/手机应用
+- 所有操作都能撤销，包括删除页面、移动和数据库改动
+- 中文、日文全文搜索；界面有中文、日本語、English
+- 导入 Markdown、CSV、Excel、HTML、Notion 导出包；导出 Markdown、CSV、HTML
+- 两步验证、API 令牌
+
+按 `?` 查看全部快捷键，按 `⌘K` / `Ctrl K` 打开命令面板。
+
+## 部署
+
+用 systemd 常驻（路径按实际情况改）：
+
+```ini
+[Unit]
+Description=Gotion
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/gotion
+ExecStart=/opt/gotion/start.sh
+Environment=GOTION_HOST=127.0.0.1
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+对外开放时请放在 HTTPS 反向代理后面，并放行 WebSocket：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8900;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;
+    client_max_body_size 0;
+}
+```
+
+`Host` 必须原样传递，后端靠它拦截跨站的 WebSocket 连接。
+
+### 环境变量
+
+只有改了必须重启的项放在这里。注册开关、上传上限、回收站天数等规则在「设置 → 管理」里改，立即生效。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `GOTION_PORT` | `8900` | 端口 |
+| `GOTION_HOST` | `0.0.0.0` | 监听地址 |
+| `GOTION_DATA_DIR` | `backend/data` | 数据库与上传文件的目录 |
+| `GOTION_DATABASE_URL` | 数据目录里的 SQLite | 例：`postgresql://user:pass@host/gotion` |
+| `GOTION_WEB_DIST` | `webside/dist` | 前端构建产物 |
+| `GOTION_LEGACY_DB` | `backend/gotion.db` | 旧版数据库 |
+
+### 扩容
+
+设置 `GOTION_DATABASE_URL` 后，可以在不同端口或机器上启动任意多个进程，前面放负载均衡，不需要会话保持。实时消息通过 PostgreSQL 的 `LISTEN/NOTIFY` 在进程间传递，定时任务由数据库保证只执行一次。多台机器需要共享 `GOTION_DATA_DIR`（NFS 等），因为上传的文件存在那里。
+
+### 备份
+
+备份整个 `GOTION_DATA_DIR`。SQLite 运行时请用 `sqlite3 gotion.db ".backup 备份.db"`，不要直接复制文件。使用 PostgreSQL 时另外执行 `pg_dump`。
+
+### 忘记密码
+
+管理员可以在「设置 → 管理」里给任何人生成重设链接。管理员自己也进不去时，在服务器上执行：
+
+```bash
+cd backend && .venv/bin/python main.py reset 你的邮箱
+```
+
+重设链接会同时关闭两步验证。
+
+## API
+
+在「设置 → API」生成令牌，接口文档在 `/api/docs`。
+
+```bash
+curl http://localhost:8900/api/v1/databases/<id>/query \
+  -H "Authorization: Bearer <令牌>" -H "Content-Type: application/json" -d '{"limit": 50}'
+```
+
+## 开发
+
+```bash
+./start.sh dev        # 后端 8900 + Vite 热更新 9700
+```
+
+```bash
+cd backend
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pytest                      # SQLite
+GOTION_TEST_PG=1 .venv/bin/python -m pytest     # 内嵌 PostgreSQL，同一套用例
+
+cd webside
+npm test              # 单元测试
+npm run build         # 类型检查 + 构建
+npm run e2e           # 端到端测试，需要先 build，并执行 npx playwright install chromium
+```
+
+```
+backend/
+  main.py             入口，提供 API、WebSocket 和前端静态文件
+  app/ops.py          所有写操作：一次请求里的多个操作要么全成功，要么全不生效
+  app/perms.py        权限计算
+  app/realtime.py     实时网关
+  app/ydoc.py         正文（Yjs 文档）的读写与转换
+  app/routers/        各接口
+  migrations/         数据库迁移，启动时自动执行
+webside/src/
+  editor/             编辑器
+  database/           数据库视图与公式
+  store/              本地数据、离线队列、撤销、实时连接
+  locales/            译文，键就是中文原文
+```
+
+页面、数据库、数据库里的每一行都是同一种记录（`pages` 表），所以任何一行都能打开成完整页面，也能嵌套子页面。
