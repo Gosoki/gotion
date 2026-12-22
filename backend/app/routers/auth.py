@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
-from .. import ai, legacy, oidc, security, settings
+from .. import ai, audit, legacy, oidc, security, settings
 from ..db import read_session, write_session
 from ..deps import CurUser, Db, OptUser
 from ..errors import ApiError, bad
@@ -293,6 +293,7 @@ def accept_invite(db, inv: Invite, user: User) -> str:
     if m is None:
         db.add(Member(workspace_id=inv.workspace_id, user_id=user.id, role=inv.role, created_at=now()))
         inv.uses += 1
+        audit.log(db, inv.workspace_id, user.id, "member.join", role=inv.role, user=inv.created_by)
         db.flush()
         if inv.role != "guest":
             from .workspaces import join_defaults

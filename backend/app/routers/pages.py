@@ -5,7 +5,7 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
-from .. import derive, events, serialize, ydoc
+from .. import audit, derive, events, serialize, ydoc
 from ..db import write_session
 from ..deps import ClientId, CurUser, Db, OptUser
 from ..derive import backlink_map
@@ -168,7 +168,10 @@ def share_set(pid: str, body: ShareBody, user: CurUser):
         p = db.get(Page, pid)
         if kind == "user" and db.get(Member, (p.workspace_id, ident)) is None:
             raise not_found("member")
-        is_new = body.role and db.get(PagePermission, (pid, body.principal)) is None
+        had = db.get(PagePermission, (pid, body.principal))
+        is_new = body.role and had is None
+        if (had.role if had else None) != body.role:
+            audit.log_page(db, a, user.id, "page.share", pid, role=body.role, **audit.who(db, body.principal))
         grant(db, pid, body.principal, body.role, user.id)
         _assert_still_full(db, pid, user.id)
         if is_new and kind == "user":
@@ -193,8 +196,11 @@ class InheritBody(BaseModel):
 def share_inherit(pid: str, body: InheritBody, user: CurUser):
     """关闭继承：只保留直接授权。先把自己写成完全访问，避免把自己锁在门外。"""
     with write_session() as db:
-        Access(db, user.id).require(pid, FULL)
+        a = Access(db, user.id)
+        a.require(pid, FULL)
         p = db.get(Page, pid, with_for_update=True)
+        if p.inherit != body.inherit:
+            audit.log_page(db, a, user.id, "page.inherit", pid, on=body.inherit)
         if not body.inherit:
             grant(db, pid, f"user:{user.id}", "full", user.id)
         p.inherit = body.inherit
@@ -218,8 +224,11 @@ class PublishBody(BaseModel):
 @router.put("/pages/{pid}/publish")
 def publish(pid: str, body: PublishBody, user: CurUser):
     with write_session() as db:
-        Access(db, user.id).require(pid, FULL)
+        a = Access(db, user.id)
+        a.require(pid, FULL)
         p, pub = db.get(Page, pid), db.get(Publish, pid)
+        if body.enabled != bool(pub):
+            audit.log_page(db, a, user.id, "page.publish", pid, on=body.enabled)
         if not body.enabled:
             if pub:
                 db.delete(pub)

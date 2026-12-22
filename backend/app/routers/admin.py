@@ -5,7 +5,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from .. import security, settings
+from .. import audit, security, settings
 from ..config import IS_SQLITE
 from ..db import write_session
 from ..deps import Admin, CurUser, Db
@@ -23,12 +23,17 @@ def get_settings(db: Db, _: Admin):
 
 
 @router.patch("/admin/settings")
-def patch_settings(body: dict, _: Admin):
+def patch_settings(body: dict, admin: Admin):
     with write_session() as db:
         try:
-            return {"values": settings.update(db, body)}
+            old = settings.get_all(db)
+            new = settings.update(db, body)
         except ValueError as e:
             raise bad("invalid_value", str(e)) from e
+        for k in body:
+            if new[k] != old[k] or (k in settings.SECRET and body[k] != settings.MASK):
+                audit.log(db, None, admin.id, "server.setting", key=k, value=None if k in settings.SECRET else new[k])
+        return {"values": new}
 
 
 @router.get("/admin/overview")
@@ -67,19 +72,33 @@ def user_patch(uid: str, body: UserPatch, admin: Admin):
             raise not_found("user")
         if body.is_admin is not None:
             u.is_admin = body.is_admin
+            audit.log(db, None, admin.id, "server.admin", user=uid, on=body.is_admin)
         if body.disabled is not None:
             u.disabled_at = now() if body.disabled else None
+            audit.log(db, None, admin.id, "server.disable", user=uid, on=body.disabled)
             if body.disabled:
                 security.revoke_sessions(db, uid)
     return {"ok": True}
 
 
 @router.post("/admin/users/{uid}/reset-link")
-def reset_link(uid: str, _: Admin):
+def reset_link(uid: str, admin: Admin):
     with write_session() as db:
         if db.get(User, uid) is None:
             raise not_found("user")
+        audit.log(db, None, admin.id, "server.reset", user=uid)
         return {"token": security.new_reset(db, uid)}
+
+
+@router.get("/admin/audit")
+def server_audit(db: Db, admin: Admin, before: str = "", kind: str = ""):
+    return audit.entries(db, admin.id, None, before, kind)
+
+
+@router.get("/workspaces/{ws_id}/audit")
+def workspace_audit(ws_id: str, db: Db, user: CurUser, before: str = "", kind: str = ""):
+    Access(db, user.id).require_member(ws_id, "owner", "admin")
+    return audit.entries(db, user.id, ws_id, before, kind)
 
 
 # ── API 令牌 ─────────────────────────────────────────────
@@ -101,6 +120,7 @@ def token_create(ws_id: str, body: TokenBody, user: CurUser):
     with write_session() as db:
         Access(db, user.id).require_member(ws_id)
         db.add(ApiToken(id=new_id(), workspace_id=ws_id, user_id=user.id, name=body.name, prefix=raw[:10], token_hash=security.sha(raw), readonly=body.readonly, created_at=now()))
+        audit.log(db, ws_id, user.id, "token.create", name=body.name, readonly=body.readonly)
     return {"token": raw}  # 明文只在这里出现一次
 
 
@@ -110,5 +130,6 @@ def token_delete(tid: str, user: CurUser):
         t = db.get(ApiToken, tid)
         if t is None or t.user_id != user.id:
             raise not_found("token")
+        audit.log(db, t.workspace_id, user.id, "token.revoke", name=t.name)
         db.delete(t)
     return {"ok": True}

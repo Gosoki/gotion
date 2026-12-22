@@ -6,7 +6,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 
-from .. import events, serialize, settings
+from .. import audit, events, serialize, settings
 from ..db import write_session
 from ..deps import CurUser, Db
 from ..errors import ApiError, bad, forbidden, not_found
@@ -127,7 +127,8 @@ def ws_update(ws_id: str, body: WsPatch, user: CurUser):
     with write_session() as db:
         Access(db, user.id).require_member(ws_id, "owner", "admin")
         w = db.get(Workspace, ws_id)
-        if body.name and body.name.strip():
+        if body.name and body.name.strip() and body.name.strip() != w.name:
+            audit.log(db, ws_id, user.id, "workspace.rename", name=body.name.strip(), old=w.name)
             w.name = body.name.strip()
         if "icon" in body.model_fields_set:
             w.icon = body.icon or None
@@ -193,6 +194,7 @@ def ws_delete(ws_id: str, body: WsDelete, user: CurUser):
         if body.confirm != w.name:
             raise bad("confirm_mismatch")
         from ..ops import purge
+        audit.log(db, None, user.id, "server.workspace_delete", name=w.name)
         purge(db, list(db.scalars(select(Page.id).where(Page.workspace_id == ws_id))))
         db.execute(delete(Workspace).where(Workspace.id == ws_id))
         events.emit(db, f"ws:{ws_id}", {"type": "workspace_deleted"})
@@ -223,6 +225,8 @@ def member_update(ws_id: str, uid: str, body: MemberPatch, user: CurUser):
             raise bad("last_owner")
         if m.role == "guest" and body.role != "guest":
             join_defaults(db, ws_id, uid)
+        if m.role != body.role:
+            audit.log(db, ws_id, user.id, "member.role", user=uid, role=body.role, old=m.role)
         m.role = body.role
         events.emit(db, f"ws:{ws_id}", {"type": "members"})
         events.emit(db, f"ws:{ws_id}", {"type": "perms"})
@@ -241,6 +245,7 @@ def member_remove(ws_id: str, uid: str, user: CurUser):
             raise forbidden()
         if m.role == "owner" and _owner_count(db, ws_id) <= 1:
             raise bad("last_owner")
+        audit.log(db, ws_id, user.id, "member.remove", user=uid)
         db.delete(m)
         # 离开的人不再是自己页面的主人：他共享出来的根页面交给执行移除的人（自己退出时交给工作区所有者），没共享过的原样封存，回来还在
         heir = user.id if uid != user.id else db.scalar(select(Member.user_id).where(Member.workspace_id == ws_id, Member.role == "owner", Member.user_id != uid).order_by(Member.created_at).limit(1))
@@ -292,6 +297,7 @@ def invite_create(ws_id: str, body: InviteCreate, user: CurUser):
         i = Invite(id=new_id(), workspace_id=ws_id, token=secrets.token_urlsafe(24), email=(body.email or "").strip().lower() or None, role=body.role, page_id=body.page_id, page_role=body.page_role,
                    created_by=user.id, created_at=now(), expires_at=now() + body.days * 86_400_000, max_uses=1 if body.email else body.max_uses, uses=0)
         db.add(i)
+        audit.log(db, ws_id, user.id, "member.invite", role=body.role, email=i.email, page=body.page_id)
         db.flush()
         return _invite_json(i)
 
@@ -300,7 +306,10 @@ def invite_create(ws_id: str, body: InviteCreate, user: CurUser):
 def invite_delete(ws_id: str, iid: str, user: CurUser):
     with write_session() as db:
         Access(db, user.id).require_member(ws_id, "owner", "admin")
-        db.execute(delete(Invite).where(Invite.id == iid, Invite.workspace_id == ws_id))
+        i = db.get(Invite, iid)
+        if i and i.workspace_id == ws_id:
+            audit.log(db, ws_id, user.id, "member.uninvite", role=i.role, email=i.email)
+            db.delete(i)
     return {"ok": True}
 
 
@@ -329,6 +338,7 @@ def group_create(ws_id: str, body: GroupBody, user: CurUser):
         db.add(g)
         db.flush()
         _save_group(db, ws_id, g, body)
+        audit.log(db, ws_id, user.id, "group.create", name=g.name)
         return {"id": g.id}
 
 
@@ -339,7 +349,12 @@ def group_update(ws_id: str, gid: str, body: GroupBody, user: CurUser):
         g = db.get(Group, gid)
         if g is None or g.workspace_id != ws_id:
             raise not_found("group")
+        old = set(db.scalars(select(GroupMember.user_id).where(GroupMember.group_id == gid)))
         _save_group(db, ws_id, g, body)
+        db.flush()
+        new = set(db.scalars(select(GroupMember.user_id).where(GroupMember.group_id == gid)))
+        if old != new:
+            audit.log(db, ws_id, user.id, "group.members", name=g.name, added=len(new - old), removed=len(old - new))
     return {"ok": True}
 
 
@@ -351,6 +366,7 @@ def group_delete(ws_id: str, gid: str, user: CurUser):
         if g is None or g.workspace_id != ws_id:
             raise not_found("group")
         db.execute(delete(PagePermission).where(PagePermission.principal == f"group:{gid}"))
+        audit.log(db, ws_id, user.id, "group.delete", name=g.name)
         db.delete(g)
         events.emit(db, f"ws:{ws_id}", {"type": "members"})
         events.emit(db, f"ws:{ws_id}", {"type": "perms"})
@@ -402,6 +418,7 @@ def ts_create(ws_id: str, body: TeamspaceBody, user: CurUser):
         db.add(t)
         db.flush()
         db.add(TeamspaceMember(teamspace_id=t.id, user_id=user.id, role="owner"))
+        audit.log(db, ws_id, user.id, "teamspace.create", name=audit.space(t), access=t.access)
         events.emit(db, f"ws:{ws_id}", {"type": "members"})
         return {"id": t.id}
 
@@ -426,7 +443,11 @@ def _ts_changed(db, ws_id):
 @router.patch("/workspaces/{ws_id}/teamspaces/{tid}")
 def ts_update(ws_id: str, tid: str, body: TeamspaceBody, user: CurUser):
     with write_session() as db:
-        _apply_ts(_ts_admin(db, ws_id, tid, user), body)
+        t = _ts_admin(db, ws_id, tid, user)
+        old = (t.access, t.default_role)
+        _apply_ts(t, body)
+        if (t.access, t.default_role) != old:
+            audit.log(db, ws_id, user.id, "teamspace.access", name=audit.space(t), access=t.access, role=t.default_role)
         _ts_changed(db, ws_id)
     return {"ok": True}
 
@@ -440,6 +461,7 @@ def ts_delete(ws_id: str, tid: str, user: CurUser):
             p.teamspace_id, p.owner_id = None, user.id
             if not p.trashed_at:
                 p.trashed_at, p.trashed_by = now(), user.id
+        audit.log(db, ws_id, user.id, "teamspace.delete", name=audit.space(t))
         db.delete(t)
         _ts_changed(db, ws_id)
     return {"ok": True}
@@ -462,6 +484,8 @@ def ts_member_set(ws_id: str, tid: str, body: TsMember, user: CurUser):
         if db.get(Member, (ws_id, body.user_id)) is None:
             raise not_found("member")
         m = db.get(TeamspaceMember, (tid, body.user_id))
+        if not m or not (self_join or m.role == body.role):
+            audit.log(db, ws_id, user.id, "teamspace.member", name=audit.space(db.get(Teamspace, tid)), user=body.user_id, role=body.role)
         if m:
             if not self_join:
                 m.role = body.role
@@ -481,6 +505,7 @@ def ts_member_remove(ws_id: str, tid: str, uid: str, user: CurUser):
         if m and m.role == "owner" and (db.scalar(select(func.count()).select_from(TeamspaceMember).where(TeamspaceMember.teamspace_id == tid, TeamspaceMember.role == "owner")) or 0) <= 1:
             raise bad("last_owner")
         if m:
+            audit.log(db, ws_id, user.id, "teamspace.unmember", name=audit.space(t), user=uid)
             db.delete(m)
         _ts_changed(db, ws_id)
     return {"ok": True}

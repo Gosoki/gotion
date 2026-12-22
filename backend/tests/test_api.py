@@ -10,7 +10,7 @@ from sqlalchemy import update
 
 from app import automations, jobs, ydoc
 from app.db import read_session, write_session
-from app.models import Automation, Page, PageText, Reminder
+from app.models import AuditEntry, Automation, Page, PageText, Reminder
 from app.util import new_id, now, pos_between, pos_sequence, query_terms, search_tokens
 from tests.conftest import TestClient, User, app
 
@@ -395,6 +395,43 @@ def test_calendar_feed(owner, member, outsider):
     owner.tx({"op": "page.trash", "id": d})
     feed(theirs, 404)
     assert member.req("DELETE", path)
+
+
+def test_audit(owner, member, outsider):
+    me, ts, path = member.id, owner.boot()["teamspaces"][0]["id"], f"/workspaces/{owner.ws}/audit"
+    member.get(path, 403)
+    outsider.get(path, 404)
+    shared, private = owner.page("公开计划", teamspace_id=ts), member.page("我的日记")
+    first = owner.get(path)["items"][0]["id"] if owner.get(path)["items"] else ""
+    owner.req("PUT", f"/pages/{shared}/share", json={"principal": f"user:{me}", "role": "edit"})
+    owner.req("PUT", f"/pages/{shared}/share", json={"principal": f"user:{me}", "role": "edit"})  # 没有变化，不记
+    owner.req("PUT", f"/pages/{shared}/publish", json={"enabled": True})
+    member.req("PUT", f"/pages/{private}/share", json={"principal": "public", "role": "view"})
+    member.req("PUT", f"/pages/{private}/share", json={"principal": "public", "role": None})
+    member.get(f"/pages/{private}/export")
+    owner.req("PATCH", f"/workspaces/{owner.ws}/members/{me}", json={"role": "admin"})
+    owner.req("PATCH", f"/workspaces/{owner.ws}/members/{me}", json={"role": "member"})
+    for u, p in ((owner, shared), (member, private)):
+        u.tx({"op": "page.trash", "id": p}, {"op": "page.purge", "id": p})
+    l = [x for x in owner.get(path)["items"] if x["id"] > first]
+    assert [x["action"] for x in reversed(l)] == ["page.share", "page.publish", "page.share", "page.share", "page.export", "member.role", "member.role", "page.purge", "page.purge"]
+    assert l[-1]["by"]["id"] == owner.id and l[-1]["data"]["user"]["id"] == me and l[-1]["data"]["role"] == "edit"
+    assert "我的日记" not in json.dumps(l, ensure_ascii=False)  # 管理员看得到发生了什么，看不到别人私人页面的标题
+    assert l[0]["data"] == {"count": 1} and l[1]["data"]["title"] == "公开计划"
+    assert {x["action"] for x in owner.get(path + "?kind=member")["items"]} <= {"member.role", "member.invite", "member.join", "member.remove", "member.uninvite"}
+    assert all(x["id"] < l[0]["id"] for x in owner.get(f"{path}?before={l[0]['id']}")["items"])
+
+    # 服务器一级：改规则要记，密钥只记改过、不记内容
+    owner.req("PATCH", "/admin/settings", json={"ai_key": "sk-secret", "trash_days": 31})
+    owner.req("PATCH", "/admin/settings", json={"ai_key": "", "trash_days": 30})
+    s = owner.get("/admin/audit")["items"]
+    assert {x["data"]["key"] for x in s[:4]} == {"ai_key", "trash_days"} and "sk-secret" not in json.dumps(s)
+    member.get("/admin/audit", 403)
+    # 到期清理
+    with write_session() as db:
+        db.execute(update(AuditEntry).where(AuditEntry.id == l[0]["id"]).values(created_at=1))
+    jobs.expire()
+    assert l[0]["id"] not in [x["id"] for x in owner.get(path)["items"]]
 
 
 def test_automation(owner, member):

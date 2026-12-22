@@ -448,6 +448,19 @@ class ApiToken(Base):
     last_used_at: Mapped[int | None] = mapped_column(Ms)
 
 
+class AuditEntry(Base):
+    """操作记录。操作人不设外键：账号没了，记录还在。"""
+    __tablename__ = "audit_entries"
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    workspace_id: Mapped[str | None] = mapped_column(Id, ForeignKey("workspaces.id", ondelete="CASCADE"))  # 空 = 整个服务器的事
+    user_id: Mapped[str] = mapped_column(Id)
+    action: Mapped[str] = mapped_column(String(40))
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)
+    created_at: Mapped[int] = mapped_column(Ms, index=True)
+
+    __table_args__ = (Index("ix_audit_ws", "workspace_id", "id"),)
+
+
 class CalendarFeed(Base):
     """把数据库的一列日期订阅到外部日历。网址本身就是凭据，之后还要能再次复制，所以存原文；内容按订阅人的权限给。"""
     __tablename__ = "calendar_feeds"

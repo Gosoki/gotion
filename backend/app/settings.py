@@ -13,6 +13,7 @@ SPEC: dict[str, tuple] = {
     "trash_days": (int, 30, 0, 3650),                      # 回收站保留天数，0 = 永久
     "history_days": (int, 90, 0, 3650),                    # 历史版本保留天数，0 = 永久
     "history_interval_min": (int, 10, 1, 1440),            # 两个历史版本的最短间隔（分钟）
+    "audit_days": (int, 365, 0, 3650),                     # 操作记录保留天数，0 = 永久
     "link_preview": (bool, True, None, None),              # 服务端抓取网址标题与封面
     "webhook_enabled": (bool, True, None, None),           # 自动化是否允许发 Webhook
     "webhook_allow_private": (bool, False, None, None),    # Webhook/预览是否允许访问内网地址

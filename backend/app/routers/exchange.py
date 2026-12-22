@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import select
 from starlette.background import BackgroundTask
 
-from .. import derive, files, markdown_in, render, settings, tabular, ydoc
+from .. import audit, derive, files, markdown_in, render, settings, tabular, ydoc
 from ..db import read_session, write_session
 from ..deps import ClientId, CurUser, Db
 from ..derive import backlink_map
@@ -177,7 +177,10 @@ def _zip_response(name: str, build) -> FileResponse:
 def export_page(pid: str, db: Db, user: CurUser, format: str = "md", subpages: bool = False):
     if format not in ("md", "html", "csv"):
         raise bad("invalid_value")
-    Access(db, user.id).require(pid, VIEW)
+    a = Access(db, user.id)
+    a.require(pid, VIEW)
+    with write_session() as w:
+        audit.log_page(w, a, user.id, "page.export", pid, format=format)
     e = Exporter(db, user.id, db.get(Page, pid), format, subpages)
     return _zip_response(render.slug_name(e.root.title, "Untitled"), e.write)
 
@@ -200,6 +203,8 @@ def page_html(pid: str, db: Db, user: CurUser):
 def export_workspace(ws_id: str, db: Db, user: CurUser, format: str = "md"):
     a = Access(db, user.id)
     a.require_member(ws_id, "owner", "admin", "member")
+    with write_session() as w:
+        audit.log(w, ws_id, user.id, "workspace.export", format=format)
     roots = [p for p in db.scalars(select(Page).where(Page.workspace_id == ws_id, Page.parent_id.is_(None), Page.trashed_at.is_(None)).order_by(Page.position)) if a.role(p.id) >= VIEW]
 
     def build(z):

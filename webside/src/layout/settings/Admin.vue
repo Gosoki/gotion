@@ -9,6 +9,7 @@ import { copyText, debounce, fileSize } from '@/lib/util'
 import { session } from '@/store/session'
 import { openMenu, toast, toastError } from '@/store/ui'
 import Avatar from '@/ui/Avatar.vue'
+import Audit from './Audit.vue'
 
 defineOptions({ inheritAttrs: false })
 
@@ -17,7 +18,7 @@ const values = ref<Record<string, any>>({}), spec = ref<Record<string, Spec>>({}
 const LABEL = computed<Record<string, [string, string]>>(() => ({
   allow_signup: [t('允许注册'), t('关闭后只能通过邀请链接加入')], signup_hourly_max: [t('每小时注册上限'), t('同一个 IP 每小时最多注册几个账号，0 表示不限。整间办公室通常共用一个 IP')], allow_workspace_create: [t('允许成员新建工作区'), t('关闭后只有服务器管理员可以新建')], session_days: [t('登录保持天数'), t('超过这么久没使用需要重新登录')], max_upload_mb: [t('单个文件上限（MB）'), t('上传和导入都按这个限制')],
   trash_days: [t('回收站保留天数'), t('到期自动永久删除，0 表示一直保留')], history_days: [t('历史版本保留天数'), t('0 表示一直保留')], history_interval_min: [t('历史版本间隔（分钟）'), t('连续编辑时，至少隔这么久才存一个版本')],
-  link_preview: [t('抓取网页标题和封面'), t('粘贴网址变成书签时使用')], webhook_enabled: [t('允许自动化发送 Webhook'), t('关闭后已有的 Webhook 动作会跳过')], webhook_allow_private: [t('允许访问内网地址'), t('仅在可信环境打开，否则成员可能借此探测内网')], hook_hourly_max: [t('入站 Webhook 每小时次数'), t('每个接收网址每小时最多触发几次，0 表示全部关闭')], calendar_past_days: [t('日历订阅保留的天数'), t('订阅到外部日历时，早于这么多天的条目不再输出')], login_max_attempts: [t('登录失败次数上限'), t('15 分钟内超过这个次数会暂时锁定')],
+  audit_days: [t('操作记录保留天数'), t('谁改了权限、成员、规则等。0 表示一直保留')], link_preview: [t('抓取网页标题和封面'), t('粘贴网址变成书签时使用')], webhook_enabled: [t('允许自动化发送 Webhook'), t('关闭后已有的 Webhook 动作会跳过')], webhook_allow_private: [t('允许访问内网地址'), t('仅在可信环境打开，否则成员可能借此探测内网')], hook_hourly_max: [t('入站 Webhook 每小时次数'), t('每个接收网址每小时最多触发几次，0 表示全部关闭')], calendar_past_days: [t('日历订阅保留的天数'), t('订阅到外部日历时，早于这么多天的条目不再输出')], login_max_attempts: [t('登录失败次数上限'), t('15 分钟内超过这个次数会暂时锁定')],
   oidc_issuer: [t('身份服务地址'), t('OpenID Connect 的 issuer，例如 Authentik、Keycloak、Google、Entra ID。和客户端 ID 都填了才会启用')], oidc_client_id: [t('客户端 ID'), t('在身份服务里登记应用时得到')], oidc_client_secret: [t('客户端密钥'), t('公开客户端可以不填。保存后不再显示')], oidc_name: [t('按钮上的名字'), t('显示为「用 … 登录」')],
   oidc_signup: [t('第一次来的人自动建账号'), t('关闭后，还要看上面是否允许注册')], oidc_trust_email: [t('相信身份服务给的邮箱'), t('对方没有声明邮箱已验证时也接受。只在邮箱由你自己管理时打开')],
   stt_url: [t('转写服务地址'), t('兼容 OpenAI 的 /audio/transcriptions 接口，例如本机 Speaches 的 http://localhost:8000/v1')], stt_model: [t('模型名称'), t('有的服务可以留空')], stt_key: [t('密钥'), t('本地服务一般不需要。保存后不再显示')],
@@ -51,6 +52,7 @@ const menu = (e: Event, u: any) => openMenu(e, [{ label: t('复制重设密码�
   <input v-model="q" class="input" :placeholder="t('搜索姓名或邮箱')" style="margin: 10px 0">
   <table><tbody><tr v-for="u in users" :key="u.id" :style="{ opacity: u.disabled ? .5 : 1 }"><td style="width: 40px"><Avatar :user="u" :size="28" /></td><td><b>{{ u.name }}</b><small>{{ u.email }}</small></td><td><span v-if="u.is_admin" class="tag">{{ t('服务器管理员') }}</span> <span v-if="u.disabled" class="tag" style="background: var(--t-red)">{{ t('已停用') }}</span></td><td class="dimmer">{{ formatDay(new Date(u.created_at)) }}</td><td style="text-align: right"><button v-if="u.id !== session.user!.id" class="icon-btn" :aria-label="t('更多')" @click="menu($event, u)"><MoreHorizontal :size="16" /></button></td></tr></tbody></table>
   <button v-if="!end" class="btn" style="margin-top: 12px" @click="load(true)">{{ t('加载更多') }}</button>
+  <Audit server :labels="LABEL" />
 </template>
 
 <style scoped>.hd { margin-top: 22px; } .hd small { color: var(--fg-3); } .st { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; } .st div { background: var(--bg-soft); border-radius: var(--r-3); padding: 12px 14px; } .st b { display: block; font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; } .st small { color: var(--fg-3); } td b { display: block; font-weight: 500; } td small { color: var(--fg-3); } @media (max-width: 760px) { .st { grid-template-columns: 1fr 1fr; } }</style>

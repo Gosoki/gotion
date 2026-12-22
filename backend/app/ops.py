@@ -6,7 +6,7 @@ import re
 
 from sqlalchemy import and_, delete, func, insert, select, text, update
 
-from . import config, derive, events, fts, serialize, ydoc
+from . import audit, config, derive, events, fts, serialize, ydoc
 from .errors import ApiError, bad, forbidden, not_found
 from .models import Activity, DbProperty, DbView, Doc, File, Page, PageLink, Teamspace
 from .notify import activity, notify
@@ -62,6 +62,7 @@ class Tx:
         self.views: dict[str, DbView] = {}
         self.deleted_views: list[tuple[str, str]] = []
         self.purged: list[tuple[str, str | None]] = []
+        self.erased: list[str | None] = []  # 彻底删除的页面标题，提交时合成一条操作记录
         self.restored: list[str] = []
         self.reload: set[str] = set()
         self.to_index: set[str] = set()
@@ -193,6 +194,8 @@ class Tx:
             out["deleted_views"] = [v for v, _ in self.deleted_views]
             for v, d in self.deleted_views:
                 bucket(f"db:{d}").setdefault("deleted_views", []).append(v)
+        if self.erased:
+            audit.log(self.db, self.ws, self.user, "page.purge", count=len(self.erased), title=self.erased[0] if len(self.erased) == 1 else None)
         if self.purged:
             out["purged"] = [p for p, _ in self.purged]
             for p, d in self.purged:
@@ -600,6 +603,7 @@ class Tx:
         self.access.require(p.id, CONTENT if p.db_id else FULL)
         if not p.trashed_at:
             raise bad("not_in_trash")
+        self.erased.append(audit.shared_title(self.db, self.access, p.id))
         purge(self.db, [p.id])
         self.purged.append((p.id, p.db_id))
         self.touched.pop(p.id, None)

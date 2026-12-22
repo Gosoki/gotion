@@ -796,3 +796,22 @@ test('录音：录完放进正文并转成文字；中途离开页面也不丢',
   await page.goto(url)
   await expect(doc(page).locator('audio')).toHaveCount(2)
 })
+
+test('操作记录：分享和发布都查得到，按类型筛选', async ({ page }) => {
+  await signUp(page, 'auditor')
+  await newPage(page, '季度计划')
+  await synced(page)
+  const pid = page.url().match(/p\/(\w+)/)![1]!
+  await page.evaluate(async (pid) => {
+    const put = (path: string, body: unknown, method = 'PUT') => fetch('/api' + path, { method, headers: { 'Content-Type': 'application/json', 'X-Gotion': '1' }, body: JSON.stringify(body) }).then(async (r) => { if (!r.ok) throw Error(await r.text()) })
+    await put(`/pages/${pid}/share`, { principal: 'workspace', role: 'view' })
+    await put(`/pages/${pid}/publish`, { enabled: true })
+    await put(`/workspaces/${localStorage.getItem('gotion:last-ws')}/tokens`, { name: '备份' }, 'POST')
+  }, pid)
+  await page.locator('nav.side').getByRole('button', { name: '设置' }).click()
+  await page.getByRole('button', { name: '操作记录' }).click()
+  const pane = page.locator('.pane')
+  await expect(pane.locator('li')).toHaveText([/创建了 API 令牌「备份」/, /把「季度计划」发布成网页/, /让 工作区全体成员 对「季度计划」有「可查看」权限/])
+  await pane.getByLabel('类型').selectOption({ label: '页面' })
+  await expect(pane.locator('li')).toHaveCount(2)
+})
