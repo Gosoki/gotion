@@ -18,8 +18,9 @@ export const activeThread = ref('')
 
 const count = (id: string) => patchDetail(id, { openComments: discussionsOf(id).filter((d) => !d.resolved_at).length })
 function apply(pageId: string, id: string, d: Discussion | null) {
-  const list = discussionsOf(pageId).filter((x) => x.id !== id)
-  if (d) { list.push(d); list.sort((a, b) => a.created_at - b.created_at) }
+  const old = discussionsOf(pageId), list = old.filter((x) => x.id !== id)
+  // 是否静音只有自己知道，推送里不带，沿用原来的
+  if (d) { list.push({ ...d, muted: d.muted ?? old.find((x) => x.id === id)?.muted }); list.sort((a, b) => a.created_at - b.created_at) }
   map.set(pageId, list)
   count(pageId)
 }
@@ -43,6 +44,7 @@ export async function createDiscussion(pageId: string, body: CommentSeg[], ancho
 const push = (pageId: string, id: string, p: Promise<Discussion | null>) => wrap(p).then((d) => { if (d?.id) apply(pageId, id, d); return !!d })
 export const reply = (pageId: string, id: string, body: CommentSeg[]) => push(pageId, id, post(`/discussions/${id}/comments`, { body }))
 export const resolve = (pageId: string, id: string, resolved: boolean) => push(pageId, id, put(`/discussions/${id}/resolve`, { resolved }))
+export const mute = async (pageId: string, d: Discussion) => { const r = await wrap(put<{ muted: boolean }>(`/discussions/${d.id}/mute`, { muted: !d.muted })); if (r) apply(pageId, d.id, { ...discussionsOf(pageId).find((x) => x.id === d.id)!, muted: r.muted }) }
 export const editComment = (pageId: string, id: string, cid: string, body: CommentSeg[]) => push(pageId, id, put(`/comments/${cid}`, { body }))
 /** 删掉最后一条评论时整个讨论串一起消失，服务端返回 null */
 export async function removeComment(pageId: string, id: string, cid: string) { try { apply(pageId, id, (await del<Discussion | null>(`/comments/${cid}`)) ?? null) } catch (e) { toastError(e) } }

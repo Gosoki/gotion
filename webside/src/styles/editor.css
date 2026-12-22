@@ -98,6 +98,8 @@ mark { color: inherit; border-radius: 3px; padding: .08em 0; }
 .mbox img, .mbox video { width: 100%; max-width: 100%; border-radius: 6px; display: block; }
 .mbox img { cursor: zoom-in; }
 .mbox audio { width: 100%; }
+/* 转写进度 */
+.mstt { display: flex; align-items: center; gap: 8px; padding: 8px 4px 2px; font-size: 13px; color: var(--fg-3); }
 .mtools { position: absolute; top: 8px; right: 8px; display: flex; gap: 1px; padding: 3px; border-radius: 7px; background: rgba(28, 27, 23, .78); opacity: 0; transition: opacity .12s; line-height: 1; }
 .media.audio .mtools { top: -30px; }
 .mbox:hover .mtools, .mtools:focus-within { opacity: 1; }
@@ -132,6 +134,7 @@ mark { color: inherit; border-radius: 3px; padding: .08em 0; }
 .mention { white-space: normal; }
 .mention a { text-decoration: none; font-weight: 500; display: inline; border-radius: 3px; padding: 1px 2px; } .mention a:hover { background: var(--bg-hover); }
 .mention a .pi { vertical-align: -.18em; margin-right: 4px; } .mention a > span:last-child { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.mention.emoji img { height: 1.4em; max-width: 4em; object-fit: contain; vertical-align: -.32em; display: inline; }
 .mention.user, .mention.date button { color: var(--fg-3); } .mention.date button { display: inline-flex; align-items: center; gap: 4px; } .mention.date.due button { color: var(--accent-text); }
 .plink a { display: flex; align-items: center; gap: 8px; padding: 4px 4px; border-radius: 5px; text-decoration: none; font-weight: 500; } .plink a:hover { background: var(--bg-hover); }
 .plink .ellipsis { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 4px; }

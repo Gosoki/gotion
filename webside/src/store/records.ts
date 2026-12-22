@@ -1,6 +1,7 @@
 /** 本地记录仓库：页面、数据库结构与行。组件只读这里，所有修改都走 tx.commit()。 */
 import { computed, reactive, shallowReactive } from 'vue'
 import { byPosition } from '@/lib/ids'
+import type { CustomEmoji } from './emojis'
 import type { Group, Member, Page, Prop, Role, Teamspace, View, WsInfo } from '@/types'
 
 export const rec = shallowReactive(new Map<string, Page>())
@@ -26,6 +27,7 @@ export function dbState(id: string): DbState {
 export const ws = reactive({
   info: null as WsInfo | null,
   members: [] as Member[],
+  emojis: [] as CustomEmoji[],
   groups: [] as Group[],
   teamspaces: [] as Teamspace[],
   favorites: [] as { page_id: string; position: string }[],
@@ -129,5 +131,5 @@ export const isInside = (id: string, root: string) => id === root || ancestors(i
 export const isFavorite = (id: string) => ws.favorites.some((f) => f.page_id === id)
 export function resetRecords() {
   rec.clear(); treeIds.clear(); dbs.clear(); changed.clear()
-  Object.assign(ws, { info: null, members: [], groups: [], teamspaces: [], favorites: [], recents: [], sharedRows: [], roles: {}, unread: 0, loaded: false })
+  Object.assign(ws, { info: null, members: [], emojis: [], groups: [], teamspaces: [], favorites: [], recents: [], sharedRows: [], roles: {}, unread: 0, loaded: false })
 }

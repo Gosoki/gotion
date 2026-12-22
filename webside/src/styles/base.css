@@ -42,6 +42,19 @@
 [data-theme=dark][data-accent=amber] { --accent: #bd7a22; --accent-soft: rgba(224, 160, 75, .16); --accent-text: #e6b571; --select: rgba(224, 160, 75, .25); }
 [data-theme=dark][data-accent=ink] { --accent: #6d6a60; --accent-soft: rgba(255, 248, 228, .12); --accent-text: #dad6c9; --select: rgba(255, 248, 228, .18); }
 
+/* 高对比度：文字和线条加深，控件都有边框，键盘焦点更粗 */
+[data-contrast] {
+  --fg: #000; --fg-2: #35332c; --fg-3: #4d4a41; --fg-4: #6d6a60; --line: rgba(20, 18, 10, .42); --line-2: rgba(20, 18, 10, .72); --bg-hover: rgba(20, 18, 10, .1); --bg-active: rgba(20, 18, 10, .17);
+  --danger: #a32414; --ok: #1f6b3c; --warn: #855000; --c-gray: #5a564b; --c-brown: #764622; --c-orange: #934600; --c-yellow: #725500; --c-green: #1f6438; --c-blue: #1a5290; --c-purple: #643599; --c-pink: #97225b; --c-red: #a32414; --c-teal: #1d5a4d;
+}
+[data-theme=dark][data-contrast] {
+  --bg: #0c0c0b; --bg-side: #000; --bg-soft: #1b1b19; --bg-raise: #191917; --fg: #fff; --fg-2: #dddad0; --fg-3: #c2beb2; --fg-4: #98958a; --line: rgba(255, 252, 240, .4); --line-2: rgba(255, 252, 240, .7); --bg-hover: rgba(255, 252, 240, .13); --bg-active: rgba(255, 252, 240, .22);
+  --danger: #ff9c8c; --ok: #8fe0ad; --warn: #f5c56f; --c-gray: #cbc7bb; --c-brown: #e8bd9f; --c-orange: #ffb878; --c-yellow: #f2d06c; --c-green: #97e0b2; --c-blue: #a3cffa; --c-purple: #d3b8f8; --c-pink: #fbaed0; --c-red: #ffa899; --c-teal: #9fe3d2;
+}
+[data-contrast] :focus-visible { outline-width: 3px; }
+[data-contrast] :is(input, textarea):focus-visible { outline: 2px solid var(--accent); }
+[data-contrast] .doc a[href] { text-decoration-color: currentColor; }
+
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #app { height: 100%; margin: 0; }
 body { font: 14px/1.5 var(--font); color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow: hidden; overscroll-behavior: none; }

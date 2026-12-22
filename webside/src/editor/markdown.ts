@@ -76,7 +76,7 @@ function inline(nodes: J[] = []): string {
     }
     if (n.type === 'hardBreak') return '  \n'
     if (n.type === 'mathInline') return `$${a.latex}$`
-    if (n.type === 'mention') return a.kind === 'page' ? `[${pageTitle(rec.get(a.id))}](${pageUrl(a.id)})` : a.kind === 'user' ? `@${member(a.id)?.name ?? a.label ?? ''}` : `@${formatDate({ start: a.start, end: a.end })}`
+    if (n.type === 'mention') return a.kind === 'page' ? `[${pageTitle(rec.get(a.id))}](${pageUrl(a.id)})` : a.kind === 'user' ? `@${member(a.id)?.name ?? a.label ?? ''}` : a.kind === 'emoji' ? `:${a.label ?? ''}:` : `@${formatDate({ start: a.start, end: a.end })}`
     return ''
   }).join('')
 }

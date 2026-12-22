@@ -1,4 +1,6 @@
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac, createSign, generateKeyPairSync } from 'node:crypto'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { expect, test, type Browser, type Page } from '@playwright/test'
 
 const stamp = Date.now().toString(36)
@@ -643,4 +645,143 @@ test('AI：没配置时不出现；配置后可以改写、提问、按列填写
   await page.getByRole('button', { name: /^写入/ }).click()
   await expect(page.locator('.tbl .tr', { hasText: '修服务器' })).toContainText('要紧')
   expect(sent.arg).toContain('判断轻重：')
+})
+
+const openSettings = async (page: Page, tab: string) => { await page.keyboard.press('ControlOrMeta+,'); await page.locator('.sd nav').getByRole('button', { name: tab }).click() }
+
+test('通行密钥：添加后退出，不输密码就能登录', async ({ page }) => {
+  await signUp(page, 'keyman')
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('WebAuthn.enable')
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })
+  await openSettings(page, '我的账号')
+  await page.locator('.set', { hasText: '通行密钥' }).getByRole('button', { name: '添加' }).click()
+  await page.locator('.ask input').fill('e2e-password-1')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.set.sub')).toContainText('还没用过')
+  await page.context().clearCookies()
+  await page.goto('/login')
+  await page.getByRole('button', { name: '用通行密钥登录' }).click()
+  await page.locator('nav.side').waitFor()
+  await openSettings(page, '我的账号')
+  await expect(page.locator('.set.sub')).toContainText('上次使用')
+})
+
+test('单点登录：第一次来自动建账号，已有邮箱要先绑定', async ({ page, browser }) => {
+  // 一个最小的身份服务：直接同意，发回签过名的身份
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 }), b64 = (x: object) => Buffer.from(JSON.stringify(x)).toString('base64url')
+  let who = { sub: 'u1', email: `sso-${stamp}@corp.example`, name: '小同' }, asked = new URLSearchParams()
+  const idp = createServer((req, res) => {
+    const u = new URL(req.url!, base), json = (x: object) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(x)) }
+    if (u.pathname === '/auth') { asked = u.searchParams; res.writeHead(302, { location: `${asked.get('redirect_uri')}?code=ok&state=${asked.get('state')}` }).end(); return }
+    if (u.pathname === '/keys') return json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k', use: 'sig', alg: 'RS256' }] })
+    if (u.pathname !== '/token') return json({ issuer: base, authorization_endpoint: `${base}/auth`, token_endpoint: `${base}/token`, jwks_uri: `${base}/keys` })
+    let body = ''
+    req.on('data', (d) => { body += d }).on('end', () => {
+      expect(createHash('sha256').update(new URLSearchParams(body).get('code_verifier')!).digest('base64url')).toBe(asked.get('code_challenge'))
+      const t = Math.floor(Date.now() / 1000), head = `${b64({ alg: 'RS256', kid: 'k' })}.${b64({ iss: base, aud: 'gotion', iat: t, exp: t + 60, nonce: asked.get('nonce'), email_verified: true, ...who })}`
+      json({ access_token: 'x', id_token: `${head}.${createSign('RSA-SHA256').update(head).sign(privateKey, 'base64url')}` })
+    })
+  })
+  await new Promise<void>((r) => idp.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`
+  await page.goto('/login')
+  await page.getByLabel('邮箱').fill(`writer-${stamp}@example.com`)  // 第一个注册的人是管理员
+  await page.getByLabel('密码').fill('e2e-password-1')
+  await page.keyboard.press('Enter')
+  await page.locator('nav.side').waitFor()
+  const set = (x: object) => page.evaluate((b) => fetch('/api/admin/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Gotion': '1' }, body: b }).then((r) => r.status), JSON.stringify(x))
+  expect(await set({ oidc_issuer: base, oidc_client_id: 'gotion', oidc_name: '公司账号' })).toBe(200)
+  const other = await (await browser.newContext()).newPage()
+  try {
+    await other.goto('/login')
+    await other.getByRole('link', { name: '用 公司账号 登录' }).click()
+    await other.locator('nav.side').waitFor()
+    await openSettings(other, '我的账号')
+    await expect(other.getByText(who.email).first()).toBeVisible()
+    await expect(other.getByRole('button', { name: '设置密码' })).toBeVisible()
+    // 邮箱和已有账号相同时不自动合并
+    who = { sub: 'u2', email: `writer-${stamp}@example.com`, name: '冒名' }
+    await other.context().clearCookies()
+    await other.goto('/login')
+    await other.getByRole('link', { name: '用 公司账号 登录' }).click()
+    await expect(other.locator('.toast')).toContainText('这个邮箱已经有账号了')
+    // 本人登录后可以绑定
+    await page.reload()
+    await page.locator('nav.side').waitFor()
+    await openSettings(page, '我的账号')
+    await page.locator('.set', { hasText: '公司账号' }).getByRole('button', { name: '绑定' }).click()
+    await page.locator('.ask input').fill('e2e-password-1')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.set', { hasText: '公司账号' })).toContainText('已绑定')
+    expect(new URL(page.url()).search).toBe('')
+  } finally {
+    await set({ oidc_issuer: '', oidc_client_id: '', oidc_name: '' })
+    await other.context().close()
+    idp.close()
+  }
+})
+
+test('自定义表情：上传后能用在正文、评论和回应里；讨论可以静音', async ({ page }) => {
+  await signUp(page, 'emojier')
+  await openSettings(page, '自定义表情')
+  const pick = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '添加表情' }).click()
+  await (await pick).setFiles({ name: 'Party.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') })
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.e')).toContainText(':party:')
+  await page.keyboard.press('Escape')
+  await newPage(page, '有表情')
+  await page.keyboard.type('好 :party')
+  await page.locator('.sm .em').first().waitFor()
+  await page.keyboard.press('Enter')
+  await expect(doc(page).locator('.mention.emoji img')).toHaveAttribute('alt', ':party:')
+  await synced(page)
+  await page.reload()
+  await expect(doc(page).locator('.mention.emoji img')).toBeVisible()
+  await doc(page).locator('p').first().click({ clickCount: 3 })
+  await page.keyboard.press('ControlOrMeta+Shift+m')
+  await page.keyboard.type('不错 :party: 10:30:00')
+  await page.keyboard.press('Enter')
+  const th = page.locator('.th').first()
+  await expect(th.locator('.cb img.ce')).toHaveCount(1)
+  await expect(th.locator('.cb')).toContainText('10:30:00')
+  await th.hover()
+  await th.getByRole('button', { name: '添加表情回应' }).click()
+  await page.locator('.em .cu').first().click()
+  await expect(th.locator('.rs img')).toHaveCount(1)
+  await th.hover()
+  await th.getByRole('button', { name: '更多' }).click()
+  await page.getByText('不再通知这个讨论').click()
+  await th.hover()
+  await th.getByRole('button', { name: '更多' }).click()
+  await expect(page.getByText('恢复这个讨论的通知')).toBeVisible()
+})
+
+test('录音：录完放进正文并转成文字；中途离开页面也不丢', async ({ page }) => {
+  await signUp(page, 'recorder')
+  await page.route('**/api/boot', async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, json: { ...(await res.json()), stt: true } }) })
+  await page.route('**/api/ai/transcribe', (r) => r.fulfill({ contentType: 'text/event-stream', body: `: wait\n\ndata: ${JSON.stringify({ parts: [{ at: 0, text: '大家好' }, { at: 65, text: '散会' }] })}\n\n` }))
+  await page.reload()
+  await newPage(page, '例会')
+  await expect(page.locator('.ProseMirror-focused')).toHaveCount(1)
+  await page.keyboard.type('/录音')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.rb b')).toHaveText('00:02', { timeout: 6000 })
+  await page.getByRole('button', { name: '完成' }).click()
+  await expect(doc(page).locator('audio')).toHaveAttribute('src', /^\/api\/files\//)
+  await expect(doc(page).locator('.toggle-content')).toContainText('01:05 散会')
+  const url = page.url()
+  await doc(page).getByText('散会').click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('/录音')
+  await page.keyboard.press('Enter')
+  await page.locator('.rb').waitFor()
+  await page.locator('nav.side').getByRole('button', { name: '首页' }).click()
+  await page.waitForTimeout(1500)
+  await page.getByRole('button', { name: '完成' }).click()
+  await expect(page.locator('.toast')).toContainText('录音已放到那一页的末尾')
+  await page.goto(url)
+  await expect(doc(page).locator('audio')).toHaveCount(2)
 })

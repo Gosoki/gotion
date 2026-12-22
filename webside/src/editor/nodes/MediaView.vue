@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 图片 / 视频 / 音频 / 文件：上传进度、拖拽调宽、对齐、说明、灯箱。 */
 import { nodeViewProps, NodeViewWrapper } from '@tiptap/vue-3'
-import { AlignCenter, AlignLeft, AlignRight, Captions, Download, FileText, Maximize2, Replace, Trash2 } from '@lucide/vue'
+import { AlignCenter, AlignLeft, AlignRight, AudioLines, Captions, Download, FileText, Maximize2, Replace, Trash2 } from '@lucide/vue'
 import { computed, nextTick, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { download, fileSize, pickFiles } from '@/lib/util'
@@ -9,6 +9,8 @@ import { thumb } from '@/store/files'
 import { useCtx } from '../context'
 import { lightbox } from '../lightbox'
 import { run, uploads } from '../uploads'
+import { session } from '@/store/session'
+import { transcribe, transcribing } from '@/ai/recorder'
 
 const p = defineProps(nodeViewProps), ctx = useCtx()
 const a = computed(() => p.node.attrs), type = computed(() => p.node.type.name), up = computed(() => uploads.get(a.value.id))
@@ -41,9 +43,11 @@ const align = (v: string | null) => p.updateAttributes({ align: v })
       <div v-else-if="type === 'image'" class="fbox off">{{ t('图片无法显示') }}</div>
       <video v-else-if="type === 'video'" :src="src" controls preload="metadata" />
       <audio v-else-if="type === 'audio'" :src="src" controls preload="metadata" />
+      <div v-if="transcribing.has(a.src)" class="mstt"><span class="spinner" />{{ t('正在转成文字，长录音要等一会儿…') }}</div>
       <div v-if="up" class="mup"><i :style="{ width: up.progress * 100 + '%' }" /></div>
       <template v-if="edit && type !== 'audio' && !up"><span class="rz l" @pointerdown.prevent.stop="resize($event, -1)" /><span class="rz r" @pointerdown.prevent.stop="resize($event, 1)" /></template>
       <div class="mtools">
+        <button v-if="edit && session.stt && (type === 'audio' || type === 'video') && a.src?.startsWith('/api/files/')" v-tip:top="t('转成文字')" :disabled="transcribing.has(a.src)" @click="transcribe(editor, a.name ?? '', a.src)"><AudioLines :size="15" /></button>
         <template v-if="edit"><button v-for="x in ([[AlignLeft, 'left', t('左对齐')], [AlignCenter, null, t('居中')], [AlignRight, 'right', t('右对齐')]] as const)" :key="x[2]" v-tip:top="x[2]" :class="{ on: (a.align ?? null) === x[1] }" @click="align(x[1])"><component :is="x[0]" :size="15" /></button><button v-tip:top="t('说明文字')" @click="caption"><Captions :size="15" /></button><button v-tip:top="t('替换')" @click="replace"><Replace :size="15" /></button></template>
         <button v-if="a.src" v-tip:top="t('下载')" @click="download(a.src + (a.src.startsWith('/') ? '?download=1' : ''))"><Download :size="15" /></button><button v-if="type === 'image'" v-tip:top="t('全屏查看')" @click="open"><Maximize2 :size="15" /></button><button v-if="edit" v-tip:top="t('删除')" @click="deleteNode"><Trash2 :size="15" /></button>
       </div>

@@ -6,6 +6,7 @@ import { newId } from '@/lib/ids'
 export interface Prefs {
   theme: 'system' | 'light' | 'dark'
   accent: string
+  contrast: boolean
   locale?: Locale
   sidebarWidth: number
   sidebarOpen: boolean
@@ -15,21 +16,23 @@ export interface Prefs {
   expanded: string[]
   collapsedSections: string[]
 }
-const DEFAULTS: Prefs = { theme: 'system', accent: 'teal', sidebarWidth: 256, sidebarOpen: true, weekStart: 1, peekWidth: 760, spellcheck: false, expanded: [], collapsedSections: [] }
+const DEFAULTS: Prefs = { theme: 'system', accent: 'teal', contrast: false, sidebarWidth: 256, sidebarOpen: true, weekStart: 1, peekWidth: 760, spellcheck: false, expanded: [], collapsedSections: [] }
 function load(): Prefs {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('gotion:prefs') ?? '{}') } } catch { return { ...DEFAULTS } }
 }
 export const prefs = reactive<Prefs>(load())
 export const dark = ref(false)
-const media = typeof matchMedia === 'undefined' ? null : matchMedia('(prefers-color-scheme: dark)')
+const media = typeof matchMedia === 'undefined' ? null : matchMedia('(prefers-color-scheme: dark)'), sharp = typeof matchMedia === 'undefined' ? null : matchMedia('(prefers-contrast: more)')
 function applyTheme() {
   dark.value = prefs.theme === 'dark' || (prefs.theme === 'system' && !!media?.matches)
   document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'
   document.documentElement.dataset.accent = prefs.accent
+  document.documentElement.toggleAttribute('data-contrast', prefs.contrast || !!sharp?.matches)
 }
 if (typeof document !== 'undefined') {
   applyTheme()
   media?.addEventListener('change', applyTheme)
+  sharp?.addEventListener('change', applyTheme)
   watch(prefs, () => { localStorage.setItem('gotion:prefs', JSON.stringify(prefs)); applyTheme() }, { deep: true })
 }
 export function changeLocale(l: Locale) { prefs.locale = l; void setLocale(l) }
@@ -78,7 +81,7 @@ export function closeMenu() { const m = menu.value; menu.value = null; m?.onClos
 // ── 全局面板 ─────────────────────────────────────────────
 export const panels = shallowReactive({
   palette: false as boolean | 'commands', settings: '' as string, templates: null as null | { parent_id?: string; teamspace_id?: string; replace?: string }, importer: null as null | { parent_id?: string; teamspace_id?: string },
-  ask: null as string | null, inbox: false, trash: false as boolean | 'archive', comments: false, history: null as string | null, viewers: null as string | null, presenting: null as string | null, shortcuts: false, sidebarMobile: false, move: null as string[] | null,
+  ask: null as string | null, recording: false, inbox: false, trash: false as boolean | 'archive', comments: false, history: null as string | null, viewers: null as string | null, presenting: null as string | null, shortcuts: false, sidebarMobile: false, move: null as string[] | null,
 })
 /** 正在打开的预览（侧边 / 居中），由路由的 query 驱动。 */
 export const isMobile = ref(false)

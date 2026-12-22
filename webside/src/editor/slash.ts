@@ -2,7 +2,7 @@
 import type { Editor } from '@tiptap/core'
 import { Selection } from '@tiptap/pm/state'
 import {
-  AppWindow, AudioLines, Bookmark, CalendarClock, ChevronRight, Code, Columns2, Columns3, Database, FileText, FileUp, Heading1, Heading2, Heading3, Heading4, Image, Link2, List, ListOrdered, ListTodo, ListTree, Minus, MousePointerClick, PanelTop, Quote, RefreshCw, Sparkles,
+  AppWindow, AudioLines, Bookmark, CalendarClock, ChevronRight, Code, Columns2, Columns3, Database, FileText, FileUp, Heading1, Heading2, Heading3, Heading4, Image, Link2, List, ListOrdered, ListTodo, ListTree, Mic, Minus, MousePointerClick, PanelTop, Quote, RefreshCw, Sparkles,
   Shapes, Sigma, Smile, StickyNote, Table, Text, Trash2, UserRound, Video, Copy, Radical, Route, Columns4,
 } from '@lucide/vue'
 import { colorName } from '@/lib/colors'
@@ -111,6 +111,7 @@ export function slashItems(ctx: EditorCtx): SlashItem[] {
     I('image', media, t('图片'), Image, 'image picture photo tupian 画像', file('image/*')),
     I('video', media, t('视频'), Video, 'video shipin 動画', file('video/*')),
     I('audio', media, t('音频'), AudioLines, 'audio yinpin 音声', file('audio/*')),
+    I('record', media, t('录音'), Mic, 'record audio meeting luyin huiyi zhuanxie transcribe 録音 会議', (e) => void import('@/ai/recorder').then((m) => m.startRecording(e, ctx.pageId)), { desc: session.stt ? t('录完自动转成文字') : undefined }),
     I('file', media, t('文件'), FileUp, 'file attachment wenjian fujian ファイル', file('')),
     I('bookmark', media, t('网页书签'), Bookmark, 'bookmark web shuqian ブックマーク', (e) => ask(e, { type: 'bookmark' })),
     I('embed', media, t('嵌入网页'), AppWindow, 'embed iframe youtube bilibili figma map qianru 埋め込み', (e) => ask(e, { type: 'embed' })),

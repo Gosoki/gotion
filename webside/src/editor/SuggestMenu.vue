@@ -7,6 +7,7 @@ import { formatDate, parseNatural, type DateValue } from '@/lib/dates'
 import { locale, t } from '@/lib/i18n'
 import { shortId } from '@/lib/ids'
 import { debounce, fuzzy } from '@/lib/util'
+import { emojiContent, findEmojis } from '@/store/emojis'
 import { ancestors, listed, rec, ws } from '@/store/records'
 import { createPage, pageTitle } from '@/store/workspace'
 import Avatar from '@/ui/Avatar.vue'
@@ -59,7 +60,7 @@ const items = computed<Item[]>(() => {
     if (!q) return all.filter((x) => !/^(color|bg)-/.test(x.id)).map(wrap)
     return all.map((x) => ({ x, s: Math.max(fuzzy(q, x.label), ...x.keys.split(' ').map((k) => { const s = fuzzy(q, k); return s > 40 ? s - 4 : -1 })) })).filter((o) => o.s > 24).sort((a, b) => b.s - a.s).slice(0, 14).map((o) => wrap(o.x))
   }
-  if (mine.value === 'emoji') return emojis.value.filter((e) => e.k.includes(q.toLowerCase())).slice(0, 24).map((e) => ({ id: e.u, group: t('表情'), label: e.l, emoji: e.u, run: (ed: Editor) => ed.commands.insertContent(e.u) }))
+  if (mine.value === 'emoji') return [...findEmojis(q).map((e): Item => ({ id: e.url, group: t('表情'), label: e.name, emoji: e.url, run: (ed: Editor) => ed.commands.insertContent(emojiContent(e.url)) })), ...emojis.value.filter((e) => e.k.includes(q.toLowerCase())).slice(0, 24).map((e) => ({ id: e.u, group: t('表情'), label: e.l, emoji: e.u, run: (ed: Editor) => ed.commands.insertContent(e.u) }))]
   if (!mine.value) return []
   const out: Item[] = []
   if (mine.value === 'mention') {
@@ -110,7 +111,7 @@ onBeforeUnmount(() => removeEventListener('pointerdown', out, true))
 <template>
   <Teleport to="body">
     <div v-if="mine && (items.length || mine === 'slash')" ref="box" class="sm scroll" :class="{ grid: mine === 'emoji' }" :style="{ left: pos.left + 'px', [pos.up ? 'bottom' : 'top']: pos.top + 'px' }" @pointerdown.prevent>
-      <template v-if="mine === 'emoji'"><button v-for="(x, i) in items" :key="x.id" class="em" :class="{ at: at === i }" :title="x.label" @click="pick(i)">{{ x.emoji }}</button></template>
+      <template v-if="mine === 'emoji'"><button v-for="(x, i) in items" :key="x.id" class="em" :class="{ at: at === i }" :title="x.label" @click="pick(i)"><PageIcon :icon="x.emoji" :size="24" /></button></template>
       <template v-else>
         <section v-for="g in grouped" :key="g.name + g.items[0]!.i">
           <h5>{{ g.name }}</h5>

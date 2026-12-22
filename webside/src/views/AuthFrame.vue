@@ -18,7 +18,7 @@ defineProps<{ title: string; sub?: string }>()
       <div class="sheet">
         <div class="em">🌿</div><h2>{{ t('把想法放在一个地方') }}</h2>
         <p>{{ t('文档、数据库、任务和团队讨论，写下来就能连在一起。') }}</p>
-        <ul><li class="on">{{ t('多人同时编辑，断网也能继续写') }}</li><li class="on">{{ t('九种视图看同一份数据') }}</li><li class="on">{{ t('任何操作都能撤销') }}</li></ul>
+        <ul><li class="on">{{ t('多人同时编辑，断网也能继续写') }}</li><li class="on">{{ t('十一种视图看同一份数据') }}</li><li class="on">{{ t('任何操作都能撤销') }}</li></ul>
         <div class="cards"><i style="--c: var(--t-blue)" /><i style="--c: var(--t-yellow)" /><i style="--c: var(--t-green)" /></div>
       </div>
     </aside>

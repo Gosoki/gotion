@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Building2, KeyRound, ServerCog, SlidersHorizontal, UserRound, Users, UsersRound } from '@lucide/vue'
+import { Building2, KeyRound, SmilePlus, ServerCog, SlidersHorizontal, UserRound, Users, UsersRound } from '@lucide/vue'
 import { computed, defineAsyncComponent, watchEffect } from 'vue'
 import { t } from '@/lib/i18n'
 import { ws } from '@/store/records'
@@ -10,12 +10,12 @@ import Dialog from '@/ui/Dialog.vue'
 const emit = defineEmits<{ close: [] }>()
 const VIEWS: Record<string, any> = {
   account: defineAsyncComponent(() => import('./settings/Account.vue')), preferences: defineAsyncComponent(() => import('./settings/Preferences.vue')), tokens: defineAsyncComponent(() => import('./settings/Tokens.vue')), general: defineAsyncComponent(() => import('./settings/General.vue')),
-  members: defineAsyncComponent(() => import('./settings/Members.vue')), teamspaces: defineAsyncComponent(() => import('./settings/Teamspaces.vue')), admin: defineAsyncComponent(() => import('./settings/Admin.vue')),
+  members: defineAsyncComponent(() => import('./settings/Members.vue')), teamspaces: defineAsyncComponent(() => import('./settings/Teamspaces.vue')), emojis: defineAsyncComponent(() => import('./settings/Emojis.vue')), admin: defineAsyncComponent(() => import('./settings/Admin.vue')),
 }
 const admin = computed(() => ['owner', 'admin'].includes(ws.info?.role ?? '')), guest = computed(() => ws.info?.role === 'guest')
 const nav = computed(() => [
   { title: t('账号'), items: [{ id: 'account', icon: UserRound, label: t('我的账号') }, { id: 'preferences', icon: SlidersHorizontal, label: t('偏好') }, { id: 'tokens', icon: KeyRound, label: t('API 令牌') }] },
-  ...(guest.value ? [] : [{ title: t('工作区'), items: [...(admin.value ? [{ id: 'general', icon: Building2, label: t('常规') }] : []), { id: 'members', icon: Users, label: t('成员') }, { id: 'teamspaces', icon: UsersRound, label: t('团队空间') }] }]),
+  ...(guest.value ? [] : [{ title: t('工作区'), items: [...(admin.value ? [{ id: 'general', icon: Building2, label: t('常规') }] : []), { id: 'members', icon: Users, label: t('成员') }, { id: 'teamspaces', icon: UsersRound, label: t('团队空间') }, { id: 'emojis', icon: SmilePlus, label: t('自定义表情') }] }]),
   ...(session.user?.is_admin ? [{ title: t('服务器'), items: [{ id: 'admin', icon: ServerCog, label: t('管理') }] }] : []),
 ])
 const parts = computed(() => (panels.settings || 'account').split(':')), tab = computed(() => ({ teamspace: 'teamspaces' })[parts.value[0]!] ?? parts.value[0]!)

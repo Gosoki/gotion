@@ -29,7 +29,7 @@ function textOf(n: Node): string {
   n.descendants((b) => {
     if (!b.isTextblock) return true
     let s = ''
-    b.forEach((c) => { s += c.type.name === 'mention' ? (c.attrs.kind === 'page' ? `[[${c.attrs.id}]]` : c.attrs.kind === 'date' ? c.attrs.start ?? '' : `@${c.attrs.label ?? ''}`) : c.type.name === 'hardBreak' ? '\n' : c.text ?? '' })
+    b.forEach((c) => { s += c.type.name === 'mention' ? (c.attrs.kind === 'page' ? `[[${c.attrs.id}]]` : c.attrs.kind === 'date' ? c.attrs.start ?? '' : c.attrs.kind === 'emoji' ? `:${c.attrs.label ?? ''}:` : `@${c.attrs.label ?? ''}`) : c.type.name === 'hardBreak' ? '\n' : c.text ?? '' })
     lines.push(s)
     return false
   })

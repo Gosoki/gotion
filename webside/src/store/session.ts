@@ -17,6 +17,10 @@ export const session = reactive({
   map: { tiles: '', attribution: '', link: '', search: false },
   /** 管理员配置了模型服务才有 */
   ai: false,
+  /** 同上，语音转文字 */
+  stt: false,
+  /** 单点登录按钮上的名字，空 = 没开 */
+  sso: '',
   offline: false,
 })
 
@@ -47,6 +51,8 @@ function applyBoot(b: any) {
   session.allowWorkspaceCreate = b.allow_workspace_create ?? true
   session.maxUploadMb = b.max_upload_mb ?? 200
   session.ai = !!b.ai
+  session.stt = !!b.stt
+  session.sso = b.sso ?? ''
   if (b.map) session.map = b.map
   const s = b.user?.settings ?? {}
   const tz = -new Date().getTimezoneOffset()

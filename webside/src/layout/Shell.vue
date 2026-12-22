@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { ApiError } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { isInput, mod } from '@/lib/util'
 import { activePageId, currentPageId, openPage, peek, peekStep, stepPeek } from '@/store/nav'
 import { ancestors, rec, ws } from '@/store/records'
 import { session } from '@/store/session'
 import { redo, undo } from '@/store/tx'
-import { asking, dark, isMobile, menu, panels, prefs } from '@/store/ui'
+import { asking, dark, isMobile, menu, panels, prefs, toastError } from '@/store/ui'
 import { can, createPage, openWorkspace } from '@/store/workspace'
 import { toggleSuggesting } from '@/store/suggesting'
 import '@/store/notices'
@@ -25,6 +26,7 @@ const TemplatesDialog = defineAsyncComponent(() => import('./TemplatesDialog.vue
 const ImportDialog = defineAsyncComponent(() => import('./ImportDialog.vue'))
 const HistoryDialog = defineAsyncComponent(() => import('./HistoryDialog.vue'))
 const Presenter = defineAsyncComponent(() => import('./Presenter.vue')), ViewersDialog = defineAsyncComponent(() => import('./ViewersDialog.vue'))
+const RecorderBar = defineAsyncComponent(() => import('@/ai/RecorderBar.vue'))
 const ShortcutsDialog = defineAsyncComponent(() => import('./ShortcutsDialog.vue'))
 
 const router = useRouter(), failed = ref(false), hoverSide = ref(false)
@@ -38,6 +40,11 @@ async function boot() {
 // 搜索面板提前取好：第一次按 ⌘K 就立刻打字，不能丢字
 onMounted(() => (window.requestIdleCallback ?? setTimeout)(() => void import('./CommandPalette.vue')))
 onMounted(async () => {
+  // 绑定单点登录后跳回来：打开账号设置，失败时说明原因
+  const { settings, sso_error, detail, ...rest } = router.currentRoute.value.query
+  if (settings) panels.settings = String(settings)
+  if (sso_error) toastError(new ApiError(0, String(sso_error), String(detail ?? '')))
+  if (settings || sso_error) void router.replace({ query: rest })
   await boot()
   // 空闲时先把编辑器和数据库的代码取回来，第一次打开页面就不用等
   const idle = window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 400))
@@ -102,6 +109,7 @@ watch(unread, (n) => { if ('setAppBadge' in navigator) void (n ? navigator.setAp
     <HistoryDialog v-if="panels.history" :id="panels.history" @close="panels.history = null" />
     <ViewersDialog v-if="panels.viewers" :id="panels.viewers" @close="panels.viewers = null" />
     <Presenter v-if="panels.presenting" :id="panels.presenting" @close="panels.presenting = null" />
+    <RecorderBar v-if="panels.recording" />
     <ShortcutsDialog v-if="panels.shortcuts" @close="panels.shortcuts = false" />
   </div>
 </template>

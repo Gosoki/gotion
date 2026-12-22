@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 动作列表：按钮属性与自动化共用。 */
-import { Archive, Bell, CopyPlus, Ellipsis, ListChecks, PencilLine, Plus, Trash2, Webhook, X } from '@lucide/vue'
+import { MessageSquareShare, Archive, Bell, CopyPlus, Ellipsis, ListChecks, PencilLine, Plus, Trash2, Webhook, X } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { dbs, liveProps, rec } from '@/store/records'
@@ -27,14 +27,14 @@ const propsOf = (a: any) => { const d = targetOf(a); return d ? liveProps(d).fil
 const keyOf = (a: any) => (a.type === 'create_row' ? 'props' : 'set')
 const filled = (a: any) => { const d = targetOf(a); return Object.keys(a[keyOf(a)] ?? {}).map((id) => d?.props.get(id)).filter((x): x is Prop => !!x) }
 const people = computed(() => (here.value ? liveProps(here.value).filter((x) => x.type === 'person') : []))
-const LABEL: Record<string, string> = { set_props: t('修改这一条'), create_row: t('新建条目'), edit_rows: t('批量修改条目'), archive: t('归档这一条'), trash: t('把这一条移到回收站'), notify: t('发送通知'), webhook: t('调用 Webhook') }
-const ICON: Record<string, any> = { set_props: PencilLine, create_row: CopyPlus, edit_rows: ListChecks, archive: Archive, trash: Trash2, notify: Bell, webhook: Webhook }
+const LABEL: Record<string, string> = { set_props: t('修改这一条'), create_row: t('新建条目'), edit_rows: t('批量修改条目'), archive: t('归档这一条'), trash: t('把这一条移到回收站'), notify: t('发送通知'), message: t('发到 Slack、Discord 等'), webhook: t('调用 Webhook') }
+const ICON: Record<string, any> = { set_props: PencilLine, create_row: CopyPlus, edit_rows: ListChecks, archive: Archive, trash: Trash2, notify: Bell, message: MessageSquareShare, webhook: Webhook }
 const upd = (i: number, x: Record<string, any>) => emit('update:modelValue', p.modelValue.map((a, j) => (j === i ? { ...a, ...x } : a)))
 const setVal = (i: number, a: any, id: string, v: any) => upd(i, { [keyOf(a)]: { ...a[keyOf(a)], [id]: v } })
 const unset = (i: number, a: any, id: string) => { const { [id]: _, ...r } = a[keyOf(a)]; upd(i, { [keyOf(a)]: r }) }
 const addProp = (e: MouseEvent, i: number, a: any) => openMenu(e, propsOf(a).filter((x) => !(x.id in (a[keyOf(a)] ?? {}))).map((x) => ({ icon: PROP_ICONS[x.type], label: x.name, run: () => setVal(i, a, x.id, x.type === 'checkbox' ? true : null) })), { search: true })
 const kinds = computed(() => Object.keys(LABEL).filter((k) => p.source === 'row' || !['set_props', 'archive', 'trash'].includes(k)))
-const add = (e: MouseEvent) => openMenu(e, kinds.value.map((k) => ({ icon: ICON[k], label: LABEL[k], run: () => emit('update:modelValue', [...p.modelValue, { type: k, ...(k === 'set_props' || k === 'archive' || k === 'trash' ? (k === 'set_props' ? { set: {} } : {}) : k === 'edit_rows' ? { where: [], set: {} } : k === 'create_row' ? { props: {}, title: '' } : k === 'notify' ? { user_ids: [], message: '' } : { url: '' }) }]) })))
+const add = (e: MouseEvent) => openMenu(e, kinds.value.map((k) => ({ icon: ICON[k], label: LABEL[k], run: () => emit('update:modelValue', [...p.modelValue, { type: k, ...(k === 'set_props' || k === 'archive' || k === 'trash' ? (k === 'set_props' ? { set: {} } : {}) : k === 'edit_rows' ? { where: [], set: {} } : k === 'create_row' ? { props: {}, title: '' } : k === 'notify' ? { user_ids: [], message: '' } : k === 'message' ? { url: '', message: '' } : { url: '' }) }]) })))
 /** 变量：触发条目的标题和各属性；Webhook 则是收到的 JSON */
 const vars = computed(() => (p.source === 'webhook' ? ['body', 'body.title', 'body.text'] : p.source === 'schedule' ? [] : ['title', ...(here.value ? liveProps(here.value).filter((x) => !['title', 'formula', 'rollup', 'button', 'backlinks', 'files'].includes(x.type)).map((x) => x.name) : [])]))
 const TEXTY = ['title', 'text', 'url', 'email', 'phone']
@@ -70,6 +70,7 @@ const num = (e: Event) => parseNumber((e.target as HTMLInputElement).value) ?? 0
         <select v-if="people.length && source === 'row'" class="input sm" :value="a.prop_id ?? ''" @change="upd(i, { prop_id: ($event.target as HTMLSelectElement).value || undefined })"><option value="">{{ t('（可选）再通知某个人员属性里的人') }}</option><option v-for="x in people" :key="x.id" :value="x.id">{{ x.name }}</option></select>
         <VarInput :model-value="a.message" :vars="vars" :placeholder="t('消息')" @update:model-value="upd(i, { message: $event })" />
       </template>
+      <template v-else-if="a.type === 'message'"><input class="input sm" :value="a.url" placeholder="https://hooks.slack.com/services/…" :aria-label="t('收信网址')" @change="upd(i, { url: ($event.target as HTMLInputElement).value.trim() })"><VarInput :model-value="a.message" :vars="vars" :placeholder="t('消息')" @update:model-value="upd(i, { message: $event })" /><span class="hint">{{ t('在聊天软件里建一个「传入 Webhook」，把网址贴在这里。支持 Slack、Discord、飞书、钉钉、企业微信、Google Chat、Mattermost。') }}</span></template>
       <template v-else-if="a.type === 'webhook'"><input class="input sm" :value="a.url" placeholder="https://" @change="upd(i, { url: ($event.target as HTMLInputElement).value.trim() })"><span class="hint">{{ t('以 POST JSON 发送条目内容。需要管理员在系统设置中开启。') }}</span></template>
     </div>
     <button class="btn sm" style="align-self: start" @click="add"><Plus :size="14" />{{ t('添加动作') }}</button>

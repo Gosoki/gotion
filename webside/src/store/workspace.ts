@@ -35,7 +35,7 @@ function putBoot(b: any) {
   const fresh = new Set<string>(b.pages.map((p: Page) => p.id))
   for (const id of [...treeIds]) if (!fresh.has(id) && !rec.get(id)?.trashed_at) dropPage(id)
   for (const p of [...b.pages, ...b.rows]) putPage(p)
-  Object.assign(ws, { info: b.workspace, members: b.members, groups: b.groups, teamspaces: b.teamspaces, favorites: b.favorites, recents: b.recents, sharedRows: b.shared_rows, roles: b.roles, unread: b.unread, loaded: true })
+  Object.assign(ws, { info: b.workspace, members: b.members, emojis: b.emojis ?? [], groups: b.groups, teamspaces: b.teamspaces, favorites: b.favorites, recents: b.recents, sharedRows: b.shared_rows, roles: b.roles, unread: b.unread, loaded: true })
 }
 let current = ''
 export async function openWorkspace(id: string) {
@@ -180,6 +180,7 @@ onMessage((m) => {
   else if (m.type === 'reload') loadDatabase(m.database_id, true).catch(() => {})
   else if (m.type === 'perms' || m.type === 'members' || m.type === 'session') refreshBoot()
   else if (m.type === 'workspace') Object.assign(ws.info ?? {}, m.workspace)
+  else if (m.type === 'emojis') ws.emojis = m.emojis
   else if (m.type === 'discussion') for (const f of discussionBus) f(m)
   else if (m.type === 'removed' && m.workspace_id === ws.info?.id || m.type === 'workspace_deleted') location.href = '/'
   else if (m.type === 'notification' && m.workspace_id === ws.info?.id) { ws.unread++; for (const f of noticeBus) f(m.notification) }

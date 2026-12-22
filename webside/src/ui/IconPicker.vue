@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { Shuffle, Trash2, Upload } from '@lucide/vue'
+import { Plus, Shuffle, Trash2, Upload } from '@lucide/vue'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { locale, t } from '@/lib/i18n'
 import { pickFiles } from '@/lib/util'
+import { findEmojis, isCustom } from '@/store/emojis'
 import { uploadFile } from '@/store/files'
-import { toastError, type Anchor } from '@/store/ui'
+import { ws } from '@/store/records'
+import { panels, toastError, type Anchor } from '@/store/ui'
+import PageIcon from './PageIcon.vue'
 import Popover from './Popover.vue'
 import { vTip } from './floating'
 import { loadLucide, lucide } from './lucide'
@@ -42,17 +45,21 @@ onMounted(async () => {
   const alt = new Map(en?.map((e) => [e.hexcode, `${e.label} ${(e.tags ?? []).join(' ')}`]))
   all.value = drawable(raw.filter((e) => e.group !== undefined && e.group !== 2).map((e) => ({ u: e.unicode, l: e.label, k: `${e.label} ${(e.tags ?? []).join(' ')} ${alt.get(e.hexcode) ?? ''}`.toLowerCase(), g: e.group })))
 })
+/** 别的工作区的表情、已经删掉的表情不再列出 */
+const usable = computed(() => recent.value.filter((u) => !isCustom(u) || ws.emojis.some((e) => e.url === u)))
+const custom = computed(() => findEmojis(q.value).map((e) => ({ u: e.url, l: e.name, k: '', g: -2 })))
 const groups = computed(() => {
   const s = q.value.trim().toLowerCase()
-  if (s) return [{ name: t('搜索结果'), items: all.value.filter((e) => s.split(/\s+/).every((w) => e.k.includes(w))).slice(0, 180) }]
+  if (s) return [{ name: t('搜索结果'), items: [...custom.value, ...all.value.filter((e) => s.split(/\s+/).every((w) => e.k.includes(w))).slice(0, 180)] }]
   const out = GROUPS.value.map((name, g) => ({ name, items: all.value.filter((e) => e.g === g) })).filter((g) => g.items.length)
-  return recent.value.length ? [{ name: t('最近使用'), items: recent.value.map((u) => ({ u, l: '', k: '', g: -1 })) }, ...out] : out
+  if (custom.value.length) out.unshift({ name: t('自定义'), items: custom.value })
+  return usable.value.length ? [{ name: t('最近使用'), items: usable.value.map((u) => ({ u, l: '', k: '', g: -1 })) }, ...out] : out
 })
 watch(tab, (v) => { if (v === 'icon') void loadLucide() }, { immediate: true })
 const iconNames = computed(() => lucide.value?.words ?? [])
 const iconList = computed(() => { const s = q.value.trim().toLowerCase().replace(/[\s-]+/g, ''); return iconNames.value.filter(([, w]) => !s || w.includes(s)).slice(0, s ? 240 : 320).map(([n]) => n) })
 function choose(u: string) {
-  if (!u.startsWith('lucide:')) { recent.value = [u, ...recent.value.filter((x) => x !== u)].slice(0, 18); localStorage.setItem('gotion:emoji', JSON.stringify(recent.value)) }
+  if (!u.startsWith('lucide:') && (!isCustom(u) || ws.emojis.some((e) => e.url === u))) { recent.value = [u, ...recent.value.filter((x) => x !== u)].slice(0, 18); localStorage.setItem('gotion:emoji', JSON.stringify(recent.value)) }
   emit('pick', u)
   emit('close')
 }
@@ -74,7 +81,8 @@ async function upload() {
     <div v-if="tab === 'icon'" class="colors"><button v-for="c in COLORS" :key="c" :class="{ on: color === c }" :style="{ '--c': c ? `var(--c-${c})` : 'var(--fg)' }" :aria-label="c || 'default'" @click="color = c" /></div>
     <div class="body scroll">
       <template v-if="tab === 'emoji'">
-        <section v-for="g in groups" :key="g.name" class="group"><h4>{{ g.name }}</h4><div class="grid"><button v-for="e in g.items" :key="e.u" class="em" :title="e.l" @click="choose(e.u)">{{ e.u }}</button></div></section>
+        <section v-for="g in groups" :key="g.name" class="group"><h4>{{ g.name }}</h4><div class="grid"><button v-for="e in g.items" :key="e.u" class="em" :title="e.l" @click="choose(e.u)"><PageIcon v-if="isCustom(e.u)" :icon="e.u" :size="24" class="cu" /><template v-else>{{ e.u }}</template></button></div></section>
+        <button v-if="ws.info && ws.info.role !== 'guest'" class="add" @click="panels.settings = 'emojis'; emit('close')"><Plus :size="14" />{{ t('添加自定义表情') }}</button>
         <div v-if="!all.length" class="empty"><span class="spinner" /></div>
       </template>
       <div v-else class="grid ic"><button v-for="n in iconList" :key="n" :title="n" @click="choose(`lucide:${n}${color ? ':' + color : ''}`)" @pointerenter="hoverName = n"><component :is="lucide!.comps[n]" :size="19" :stroke-width="1.8" :style="{ color: color ? `var(--c-${color})` : undefined }" /></button></div>
@@ -99,5 +107,8 @@ h4 { font-size: 12px; font-weight: 600; color: var(--fg-3); padding: 6px 2px 4px
 .grid button { height: 33px; display: grid; place-items: center; border-radius: var(--r-2); }
 .grid button:hover { background: var(--bg-hover); }
 .em { font: 21px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
+.cu :deep(img) { object-fit: contain; }
+.add { display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; padding: 0 6px; margin-top: 6px; border-radius: var(--r-2); color: var(--fg-2); }
+.add:hover { background: var(--bg-hover); }
 .ic { padding-top: 4px; }
 </style>

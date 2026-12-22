@@ -121,14 +121,14 @@ export interface Teamspace {
   id: string; name: string; icon?: string | null; description?: string | null; access: 'open' | 'closed' | 'private'; default_role: Role; auto_join: boolean
   position: string; joined: boolean; my_role?: Role; members: { id: string; role: 'owner' | 'member' }[]
 }
-export interface Me { id: string; email: string; name: string; avatar?: string | null; settings: Record<string, any>; is_admin: boolean; totp: boolean; created_at: number }
+export interface Me { id: string; email: string; name: string; avatar?: string | null; settings: Record<string, any>; is_admin: boolean; totp: boolean; has_password: boolean; created_at: number }
 export interface WsInfo { id: string; name: string; icon?: string | null; role: WsRole; settings?: Record<string, any> }
 
 export interface CommentSeg { t: 'text' | 'user' | 'page' | 'file'; v?: string; id?: string; url?: string; name?: string; mime?: string }
 export interface CommentItem { id: string; author_id: string; body: CommentSeg[]; created_at: number; edited_at?: number | null; reactions: Record<string, string[]> }
 export interface Discussion {
   id: string; page_id: string; anchor: { from: any; to: any; doc?: string } | null; quote?: string | null; created_by: string; created_at: number
-  resolved_at?: number | null; resolved_by?: string | null; comments: CommentItem[]
+  resolved_at?: number | null; resolved_by?: string | null; comments: CommentItem[]; muted?: boolean
 }
 export interface Notice {
   id: string; workspace_id: string; type: string; page_id?: string | null; actor_id?: string | null; data: Record<string, any>; created_at: number

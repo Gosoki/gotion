@@ -28,6 +28,7 @@ import { can } from '@/store/workspace'
 import { offline } from '@/store/socket'
 import { announce, openDoc, type DocHandle } from '@/store/ydocs'
 import IconPicker from '@/ui/IconPicker.vue'
+import { emojiContent } from '@/store/emojis'
 import BlockHandle from './BlockHandle.vue'
 import BubbleBar from './BubbleBar.vue'
 import { blockMenu } from './blockMenu'
@@ -359,7 +360,7 @@ onBeforeUnmount(() => {
           <TableTools :editor="editor" />
           <PasteMenu v-if="pasted" :editor="editor" v-bind="pasted" @close="pasted = null" />
           <MobileBar v-if="isMobile" :editor="editor" @menu="showBlockMenu()" />
-          <IconPicker v-if="emojiAt" :anchor="emojiAt" emoji-only @close="emojiAt = null" @pick="editor.chain().focus().insertContent($event ?? '').run()" />
+          <IconPicker v-if="emojiAt" :anchor="emojiAt" emoji-only @close="emojiAt = null" @pick="editor.chain().focus().insertContent(emojiContent($event ?? '')).run()" />
         </template>
       </template>
     </template>

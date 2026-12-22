@@ -30,6 +30,8 @@ TASKS = {
     "summarize": "Summarize the key points as a short bullet list.",
     "explain": "Explain what this means in plain words.",
     "todos": "List the action items as a Markdown task list (- [ ] …). Include who and when only if stated.",
+    "minutes": "This is a transcript of a recording and may contain recognition errors. Write: a short summary paragraph, then the key points as a bullet list, then action items as a Markdown task list (- [ ] …) if there are any. "
+               "Give each part a small heading (###) in the language of the text. Do not invent names, dates or decisions.",
     "continue": "Continue writing from where the text ends, in the same style. Output only the new part.",
     "translate": "Translate into {arg}.",
     "custom": "{arg}",
