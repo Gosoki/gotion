@@ -20,7 +20,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True)
     name: Mapped[str] = mapped_column(String(100))
     avatar: Mapped[str | None] = mapped_column(String(500))
-    password_hash: Mapped[str] = mapped_column(String(300))
+    password_hash: Mapped[str] = mapped_column(String(300))  # 空 = 没有密码，只能用通行密钥或单点登录
     totp_secret: Mapped[str | None] = mapped_column(String(64))
     totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
     settings: Mapped[dict] = mapped_column(JSONType, default=dict)
@@ -44,6 +44,37 @@ class PasswordReset(Base):
     __tablename__ = "password_resets"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = _fk("users.id")
+    expires_at: Mapped[int] = mapped_column(Ms)
+
+
+class Passkey(Base):
+    """通行密钥（WebAuthn）。只存公钥，库泄露也登录不了。"""
+    __tablename__ = "passkeys"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # 凭据 id 的 sha256，原文长度不定
+    user_id: Mapped[str] = _fk("users.id", index=True)
+    credential: Mapped[bytes] = mapped_column(LargeBinary)
+    public_key: Mapped[bytes] = mapped_column(LargeBinary)
+    sign_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    name: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[int] = mapped_column(Ms)
+    last_used_at: Mapped[int | None] = mapped_column(Ms)
+
+
+class Identity(Base):
+    """单点登录的外部身份：以身份服务的地址加对方账号的固定编号为准，不看邮箱（邮箱会换人）。"""
+    __tablename__ = "identities"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256(issuer + subject)
+    user_id: Mapped[str] = _fk("users.id", index=True)
+    issuer: Mapped[str] = mapped_column(String(300))
+    email: Mapped[str | None] = mapped_column(String(320))
+    created_at: Mapped[int] = mapped_column(Ms)
+
+
+class AuthFlow(Base):
+    """登录过程中跨两次请求的临时数据（挑战值、OIDC 的 state 等），只能用一次。"""
+    __tablename__ = "auth_flows"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSONType)
     expires_at: Mapped[int] = mapped_column(Ms)
 
 
@@ -87,6 +118,18 @@ class Invite(Base):
     expires_at: Mapped[int] = mapped_column(Ms)
     max_uses: Mapped[int] = mapped_column(Integer, default=1)
     uses: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class CustomEmoji(Base):
+    """工作区自定义表情。正文里存的是图片地址和名字；删除只是不再列出，已经用过的地方照常显示。"""
+    __tablename__ = "custom_emojis"
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    workspace_id: Mapped[str] = _fk("workspaces.id", index=True)
+    name: Mapped[str] = mapped_column(String(50))
+    url: Mapped[str] = mapped_column(String(500))
+    created_by: Mapped[str] = mapped_column(Id)
+    created_at: Mapped[int] = mapped_column(Ms)
+    removed_at: Mapped[int | None] = mapped_column(Ms)
 
 
 class Group(Base):
@@ -306,7 +349,14 @@ class Reaction(Base):
     __tablename__ = "reactions"
     comment_id: Mapped[str] = _fk("comments.id", primary_key=True)
     user_id: Mapped[str] = mapped_column(Id, primary_key=True)
-    emoji: Mapped[str] = mapped_column(String(32), primary_key=True)
+    emoji: Mapped[str] = mapped_column(String(500), primary_key=True)  # 表情字符，或自定义表情的图片地址
+
+
+class DiscussionMute(Base):
+    """不再接收某个讨论串的回复通知；被点名时仍会通知。"""
+    __tablename__ = "discussion_mutes"
+    user_id: Mapped[str] = _fk("users.id", primary_key=True)
+    discussion_id: Mapped[str] = _fk("discussions.id", primary_key=True)
 
 
 class Notification(Base):

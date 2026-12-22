@@ -7,7 +7,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import config, derive, events, files, fts, settings
 from .db import engine, read_session, write_session
-from .models import (Automation, DbProperty, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageText, PageVersion, PasswordReset, Publish, Reminder, Setting, Throttle, User,
+from .models import (AuthFlow, Automation, CustomEmoji, DbProperty, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageText, PageVersion, PasswordReset, Publish, Reminder, Setting, Throttle, User,
                      UserSession)
 from .notify import notify
 from .util import now
@@ -154,6 +154,7 @@ def expire() -> None:
             db.execute(delete(PageVersion).where(PageVersion.created_at < t - hist * DAY))
         db.execute(delete(UserSession).where(UserSession.expires_at < t))
         db.execute(delete(Throttle).where(Throttle.reset_at < t))
+        db.execute(delete(AuthFlow).where(AuthFlow.expires_at < t))
         db.execute(delete(PasswordReset).where(PasswordReset.expires_at < t))
         db.execute(delete(Outbox).where(Outbox.created_at < t - 600_000))
 
@@ -165,6 +166,7 @@ def sweep_files() -> None:
         for f in list(db.scalars(select(File).where(File.page_id == "purged").limit(100))):
             key = f"/api/files/{f.id}/"
             used = db.scalar(select(Page.id).where(Page.workspace_id == f.workspace_id, or_(Page.cover.contains(key), Page.icon.contains(key), cast(Page.props, String).contains(key))).limit(1))
+            used = used or db.scalar(select(CustomEmoji.id).where(CustomEmoji.workspace_id == f.workspace_id, CustomEmoji.url.contains(key)).limit(1))
             if not used:
                 raw = f.id.encode()
                 for st in db.execute(select(Doc.state).join(Page, Page.id == Doc.page_id).where(Page.workspace_id == f.workspace_id, Doc.state.is_not(None))).yield_per(50):

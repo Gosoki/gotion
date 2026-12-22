@@ -18,6 +18,13 @@ SPEC: dict[str, tuple] = {
     "webhook_allow_private": (bool, False, None, None),    # Webhook/预览是否允许访问内网地址
     "hook_hourly_max": (int, 600, 0, 100_000),             # 每个入站 Webhook 每小时最多触发几次，0 = 全部关闭
     "login_max_attempts": (int, 10, 3, 1000),              # 15 分钟内允许的登录失败次数
+    # 单点登录（OpenID Connect）。地址和客户端 ID 都填了才启用
+    "oidc_issuer": (str, "", True, 300),                   # 身份服务地址，如 https://auth.example.com/application/o/gotion/
+    "oidc_client_id": (str, "", True, 300),
+    "oidc_client_secret": (str, "", True, 500),
+    "oidc_name": (str, "", True, 60),                      # 登录按钮上显示的名字
+    "oidc_signup": (bool, True, None, None),               # 第一次来的人自动建账号，不受「允许注册」限制
+    "oidc_trust_email": (bool, False, None, None),         # 身份服务没有声明邮箱已验证时也相信它
     # 地图：默认用 OpenStreetMap 的公共服务，流量大时应换成自己的或付费的
     "map_tiles": (str, "https://tile.openstreetmap.org/{z}/{x}/{y}.png", None, 500),
     "map_attribution": (str, "© OpenStreetMap contributors", None, 200),
@@ -31,9 +38,13 @@ SPEC: dict[str, tuple] = {
     "ai_context_chars": (int, 12_000, 1000, 400_000),      # 一次最多给模型看多少字，小模型要调低
     "ai_max_tokens": (int, 2000, 100, 32_000),             # 一次最多写多长
     "ai_hourly_max": (int, 200, 0, 100_000),               # 每人每小时次数，0 = 不限
+    # 语音转文字：OpenAI 兼容的 /audio/transcriptions 接口（如本机的 speaches、whisper.cpp），留空 = 关闭
+    "stt_url": (str, "", True, 300),
+    "stt_model": (str, "", True, 200),
+    "stt_key": (str, "", True, 500),
 }
-PLAIN = {"map_attribution", "ai_model", "ai_key", "ai_prompt"}  # 不是网址的文字项
-SECRET, MASK = {"ai_key"}, "••••••••"  # 只能改、不能读回来
+PLAIN = {"oidc_client_id", "oidc_client_secret", "oidc_name", "map_attribution", "ai_model", "ai_key", "ai_prompt", "stt_model", "stt_key"}  # 不是网址的文字项
+SECRET, MASK = {"ai_key", "stt_key", "oidc_client_secret"}, "••••••••"  # 只能改、不能读回来
 
 
 def get(db, key: str):

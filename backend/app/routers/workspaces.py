@@ -1,4 +1,5 @@
 """工作区、成员、邀请、用户组、团队空间。"""
+import re
 import secrets
 
 from fastapi import APIRouter
@@ -8,8 +9,9 @@ from sqlalchemy import delete, func, select, update
 from .. import events, serialize, settings
 from ..db import write_session
 from ..deps import CurUser, Db
-from ..errors import bad, forbidden, not_found
-from ..models import (Favorite, Group, GroupMember, Invite, Member, Page, PagePermission, Teamspace, TeamspaceMember, User, Visit, Workspace)
+from ..errors import ApiError, bad, forbidden, not_found
+from ..files import url_of
+from ..models import (CustomEmoji, Favorite, File, Group, GroupMember, Invite, Member, Page, PagePermission, Teamspace, TeamspaceMember, User, Visit, Workspace)
 from ..notify import unread_count
 from ..perms import NONE, ROLE_NAMES, ROLES, Access, chunks
 from ..util import fast, new_id, now, pos_between
@@ -64,6 +66,10 @@ def teamspace_list(db, ws_id: str, access: Access) -> list[dict]:
     return out
 
 
+def emoji_list(db, ws_id: str) -> list[dict]:
+    return [{"id": e.id, "name": e.name, "url": e.url, "created_by": e.created_by} for e in db.scalars(select(CustomEmoji).where(CustomEmoji.workspace_id == ws_id, CustomEmoji.removed_at.is_(None)).order_by(CustomEmoji.name))]
+
+
 @router.get("/workspaces/{ws_id}/boot")
 def workspace_boot(ws_id: str, db: Db, user: CurUser):
     a = Access(db, user.id)
@@ -87,7 +93,7 @@ def workspace_boot(ws_id: str, db: Db, user: CurUser):
     visible = known | set(extra)
     return fast({
         "workspace": {"id": w.id, "name": w.name, "icon": w.icon, "settings": w.settings or {}, "role": role, "created_at": w.created_at},
-        "members": member_list(db, ws_id, emails=role != "guest"),
+        "members": member_list(db, ws_id, emails=role != "guest"), "emojis": emoji_list(db, ws_id),
         "groups": group_list(db, ws_id), "teamspaces": teamspace_list(db, ws_id, a),
         "pages": pages, "rows": shared_rows + rows, "shared_rows": [p["id"] for p in shared_rows],
         "favorites": [{"page_id": p, "position": pos} for p, pos in favs if p in visible],
@@ -129,6 +135,50 @@ def ws_update(ws_id: str, body: WsPatch, user: CurUser):
             w.settings = {k: v for k, v in {**(w.settings or {}), **body.settings}.items() if v is not None}
         events.emit(db, f"ws:{ws_id}", {"type": "workspace", "workspace": {"id": w.id, "name": w.name, "icon": w.icon, "settings": w.settings}})
     return {"ok": True}
+
+
+class EmojiBody(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+    file_id: str
+
+
+@router.post("/workspaces/{ws_id}/emojis")
+def emoji_add(ws_id: str, body: EmojiBody, user: CurUser):
+    name = re.sub(r"[\s:：]+", "_", body.name.strip()).strip("_").lower()
+    if not name:
+        raise bad("name_required")
+    with write_session() as db:
+        Access(db, user.id).require_member(ws_id, "owner", "admin", "member")
+        f = db.get(File, body.file_id)
+        # 表情图片谁都能看（公开页面要用），所以只认本人刚上传的图片，不能借此把别人的文件公开出去
+        if f is None or f.workspace_id != ws_id or f.created_by != user.id or not f.mime.startswith("image/"):
+            raise bad("invalid_value", "file")
+        if db.scalar(select(CustomEmoji.id).where(CustomEmoji.workspace_id == ws_id, CustomEmoji.name == name, CustomEmoji.removed_at.is_(None))):
+            raise ApiError(409, "emoji_taken")
+        e = CustomEmoji(id=new_id(), workspace_id=ws_id, name=name, url=url_of(f), created_by=user.id, created_at=now())
+        db.add(e)
+        db.flush()
+        _emojis_changed(db, ws_id)
+        return {"id": e.id, "name": e.name, "url": e.url, "created_by": e.created_by}
+
+
+@router.delete("/workspaces/{ws_id}/emojis/{eid}")
+def emoji_remove(ws_id: str, eid: str, user: CurUser):
+    with write_session() as db:
+        role = Access(db, user.id).require_member(ws_id)
+        e = db.get(CustomEmoji, eid)
+        if e is None or e.workspace_id != ws_id or e.removed_at:
+            raise not_found("emoji")
+        if e.created_by != user.id and role not in ("owner", "admin"):
+            raise forbidden()
+        e.removed_at = now()
+        db.flush()
+        _emojis_changed(db, ws_id)
+    return {"ok": True}
+
+
+def _emojis_changed(db, ws_id: str) -> None:
+    events.emit(db, f"ws:{ws_id}", {"type": "emojis", "emojis": emoji_list(db, ws_id)})
 
 
 class WsDelete(BaseModel):

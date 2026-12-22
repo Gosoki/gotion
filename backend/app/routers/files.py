@@ -3,12 +3,14 @@ import hashlib
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 
 from .. import files, settings
 from ..config import THUMBS_DIR
 from ..db import read_session, write_session
 from ..deps import CurUser, Db, OptUser
 from ..errors import not_found
+from ..models import CustomEmoji
 from ..models import File as FileRow
 from ..models import Workspace
 from ..perms import COMMENT, VIEW, Access
@@ -32,7 +34,6 @@ def upload(user: CurUser, file: UploadFile = File(...), workspace_id: str = Form
 
 def _is_public_asset(db, f: FileRow) -> bool:
     """用户头像、工作区图标对登录用户可见。只认本人上传的头像、本工作区的图标，填别人文件的地址不算数。"""
-    from sqlalchemy import select
     from ..models import User
     u = files.url_of(f)
     return bool(db.scalar(select(User.id).where(User.avatar == u, User.id == f.created_by).limit(1)) or db.scalar(select(Workspace.id).where(Workspace.icon == u, Workspace.id == f.workspace_id).limit(1)))
@@ -44,7 +45,8 @@ def read(fid: str, name: str, db: Db, user: OptUser, w: int = 0, download: bool 
     if f is None:
         raise not_found("file")
     a = Access(db, user.id if user else None)
-    ok = a.member_role(f.workspace_id) is not None or (f.page_id and f.page_id != "purged" and a.role(f.page_id) >= VIEW) or (user and _is_public_asset(db, f))
+    ok = a.member_role(f.workspace_id) is not None or (f.page_id and f.page_id != "purged" and a.role(f.page_id) >= VIEW) or (user and _is_public_asset(db, f)) \
+        or db.scalar(select(CustomEmoji.id).where(CustomEmoji.workspace_id == f.workspace_id, CustomEmoji.url == files.url_of(f)).limit(1)) is not None
     if not ok:
         raise not_found("file")
     path = files.blob_path(f.sha256)

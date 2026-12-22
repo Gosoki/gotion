@@ -7,7 +7,7 @@ from .. import events
 from ..db import write_session
 from ..deps import CurUser, Db
 from ..errors import bad, forbidden, not_found
-from ..models import Comment, Discussion, Member, Page, Reaction
+from ..models import Comment, CustomEmoji, Discussion, DiscussionMute, Member, Page, Reaction
 from ..notify import notify
 from ..perms import COMMENT, EDIT, VIEW, Access
 from ..util import new_id, now, valid_id
@@ -62,7 +62,8 @@ def _push(db, page_id: str, did: str) -> dict | None:
 def discussions(pid: str, db: Db, user: CurUser):
     a = Access(db, user.id)
     a.require_live(pid, COMMENT if a.outsider(pid) else VIEW)  # 公开页面的内部讨论不给外部访客看
-    return load(db, pid)
+    muted = set(db.scalars(select(DiscussionMute.discussion_id).join(Discussion, Discussion.id == DiscussionMute.discussion_id).where(DiscussionMute.user_id == user.id, Discussion.page_id == pid)))
+    return [{**d, "muted": d["id"] in muted} for d in load(db, pid)]
 
 
 @router.get("/databases/{did}/comment-counts")
@@ -87,7 +88,8 @@ def _notify(db, page: Page, d: Discussion, c: Comment, reply: bool) -> None:
     for u in mentioned & members:
         notify(db, user_id=u, workspace_id=page.workspace_id, type="mention", page_id=page.id, actor_id=c.author_id, data=data)
     others = set(db.scalars(select(Comment.author_id).where(Comment.discussion_id == d.id))) | {page.created_by}
-    for u in (others & members) - mentioned:
+    muted = set(db.scalars(select(DiscussionMute.user_id).where(DiscussionMute.discussion_id == d.id)))
+    for u in (others & members) - mentioned - muted:
         notify(db, user_id=u, workspace_id=page.workspace_id, type="reply" if reply else "comment", page_id=page.id, actor_id=c.author_id, data=data)
 
 
@@ -148,6 +150,23 @@ def resolve(did: str, body: ResolveBody, user: CurUser):
         return _push(db, page.id, did)
 
 
+class MuteBody(BaseModel):
+    muted: bool
+
+
+@router.put("/discussions/{did}/mute")
+def mute(did: str, body: MuteBody, user: CurUser):
+    """只影响自己：不再收到这个讨论串的回复通知，被点名除外。"""
+    with write_session() as db:
+        _disc(db, did, user, VIEW)
+        have = db.get(DiscussionMute, (user.id, did))
+        if body.muted and have is None:
+            db.add(DiscussionMute(user_id=user.id, discussion_id=did))
+        elif not body.muted and have:
+            db.delete(have)
+    return {"muted": body.muted}
+
+
 def _comment(db, cid: str, user) -> tuple[Comment, Discussion, Page, Access]:
     c = db.get(Comment, cid)
     if c is None:
@@ -180,13 +199,15 @@ def comment_delete(cid: str, user: CurUser):
 
 
 class ReactBody(BaseModel):
-    emoji: str = Field(min_length=1, max_length=16)
+    emoji: str = Field(min_length=1, max_length=500)
 
 
 @router.post("/comments/{cid}/react")
 def react(cid: str, body: ReactBody, user: CurUser):
     with write_session() as db:
         c, d, page, _ = _comment(db, cid, user)
+        if len(body.emoji) > 16 and not db.scalar(select(CustomEmoji.id).where(CustomEmoji.workspace_id == page.workspace_id, CustomEmoji.url == body.emoji).limit(1)):
+            raise bad("invalid_value", "emoji")
         r = db.get(Reaction, (cid, user.id, body.emoji))
         if r:
             db.delete(r)

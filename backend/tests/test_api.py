@@ -783,6 +783,50 @@ def test_comments(owner, member):
     assert member.req("PUT", f"/discussions/{did}/resolve", json={"resolved": True})["resolved_at"]
 
 
+def test_mute_discussion(owner, member):
+    p = owner.page("吵闹的页面")
+    owner.req("PUT", f"/pages/{p}/share", json={"principal": f"user:{member.id}", "role": "comment"})
+    did, text = new_id(), {"body": [{"t": "text", "v": "话"}]}
+    member.req("POST", f"/pages/{p}/discussions", json={"id": did, **text})
+    count = lambda kind: sum(n["type"] == kind and n["page_id"] == p for n in owner.get(f"/workspaces/{owner.ws}/inbox")["items"])  # noqa: E731
+    owner.req("PUT", f"/discussions/{did}/mute", json={"muted": True})
+    owner.req("PUT", f"/discussions/{did}/mute", json={"muted": True})
+    assert [d["muted"] for d in owner.get(f"/pages/{p}/discussions")] == [True] and [d["muted"] for d in member.get(f"/pages/{p}/discussions")] == [False]
+    member.req("POST", f"/discussions/{did}/comments", json=text)
+    assert count("reply") == 0
+    member.req("POST", f"/discussions/{did}/comments", json={"body": [{"t": "user", "id": owner.id, "v": "owner"}]})
+    assert count("mention") == 1  # 点名仍然通知
+    owner.req("PUT", f"/discussions/{did}/mute", json={"muted": False})
+    member.req("POST", f"/discussions/{did}/comments", json=text)
+    assert count("reply") == 1
+
+
+def test_custom_emoji(owner, member, outsider):
+    def up(u, name="Party Blob.png", mime="image/png"):
+        return u.req("POST", "/files", files={"file": (name, b"\x89PNG fake", mime)}, data={"workspace_id": owner.ws})
+    f, path = up(member), f"/workspaces/{owner.ws}/emojis"
+    owner.req("POST", path, 400, json={"name": "偷", "file_id": f["id"]})  # 不能拿别人的文件当表情，否则等于替他公开
+    member.req("POST", path, 400, json={"name": "字", "file_id": up(member, "a.txt", "text/plain")["id"]})
+    outsider.req("GET", f["url"][4:], 404)
+    e = member.req("POST", path, json={"name": " Party Blob: ", "file_id": f["id"]})
+    assert e["name"] == "party_blob" and [x["id"] for x in owner.boot()["emojis"]] == [e["id"]]
+    member.req("POST", path, 409, json={"name": "party blob", "file_id": f["id"]})
+    outsider.req("GET", f["url"][4:])  # 公开页面里要能显示
+    p = owner.page("表情页")
+    d = owner.req("POST", f"/pages/{p}/discussions", json={"id": new_id(), "body": [{"t": "text", "v": "好"}]})
+    c = d["comments"][0]["id"]
+    assert owner.req("POST", f"/comments/{c}/react", json={"emoji": e["url"]})["comments"][0]["reactions"] == {e["url"]: [owner.id]}
+    owner.req("POST", f"/comments/{c}/react", 400, json={"emoji": "/api/files/other/file.png"})
+    outsider.req("DELETE", f"{path}/{e['id']}", 404)
+    owner.req("DELETE", f"{path}/{e['id']}")
+    assert owner.boot()["emojis"] == []
+    outsider.req("GET", f["url"][4:])  # 已经用过的地方照常显示
+    from app import render
+    doc = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "mention", "attrs": {"kind": "emoji", "id": e["url"], "label": e["name"]}}]}]}
+    assert render.to_markdown(doc).strip() == ":party_blob:" and render.to_text(doc).strip() == ":party_blob:"
+    assert f'src="{e["url"]}"' in render.to_html(doc)
+
+
 def test_reminders(owner):
     d = owner.database("提醒库", [{"id": "d", "name": "日期", "type": "date"}])
     r = row(owner, d, "开会", d={"start": "2099-01-01T09:00:00.000Z", "remind": "1h"})

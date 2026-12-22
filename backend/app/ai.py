@@ -120,3 +120,37 @@ CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 def useful(terms: list[str]) -> list[str]:
     """去掉单个字母这类没有区分度的词。"""
     return list(dict.fromkeys(t for t in (x.strip() for x in terms) if len(t) > 1 or CJK.match(t)))[:16]
+
+
+# ── 语音转文字 ───────────────────────────────────────────
+STT_TOTAL = 3600  # 长录音在普通电脑上要跑很久
+
+
+async def transcribe(c: dict, path, name: str, mime: str, language: str) -> list[dict]:
+    """返回 [{at: 秒, text}]。先要带时间的格式，对方不支持就退回纯文字。"""
+    async with asyncio.timeout(STT_TOTAL), httpx.AsyncClient(timeout=httpx.Timeout(STT_TOTAL, connect=8), trust_env=False, headers={"Authorization": f"Bearer {c['key']}"} if c["key"] else {}) as http:
+        for form in ("verbose_json", "json"):
+            data = {"response_format": form, **({"model": c["model"]} if c["model"] else {}), **({"language": language} if language else {})}
+            with open(path, "rb") as f:
+                r = await http.post(c["url"].rstrip("/") + "/audio/transcriptions", data=data, files={"file": (name, f, mime)})
+            if r.status_code == 200:
+                x = r.json()
+                return paragraphs(x["segments"]) if x.get("segments") else [{"at": 0, "text": str(x["text"]).strip()}]
+            if r.status_code not in (400, 422):
+                break
+        raise ValueError(_reason(r.status_code, r.content[:4000]))
+
+
+def paragraphs(segs: list[dict], pause=1.6, size=280) -> list[dict]:
+    """把一句句的结果并成段：停顿明显，或已经够长且句子说完了，就另起一段。"""
+    out, end = [], None
+    for s in segs:
+        text, at = str(s.get("text") or ""), float(s.get("start") or 0)
+        if not text.strip():
+            continue
+        last = out[-1]["text"].rstrip() if out else ""
+        if not out or at - end > pause or (len(last) > size and last.endswith(("。", ".", "？", "?", "！", "!"))):
+            out.append({"at": int(at), "text": ""})
+        out[-1]["text"] += text
+        end = float(s.get("end") or at)
+    return [{"at": p["at"], "text": p["text"].strip()} for p in out]

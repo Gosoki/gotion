@@ -5,11 +5,11 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
-from .. import ai, legacy, security, settings
+from .. import ai, legacy, oidc, security, settings
 from ..db import read_session, write_session
 from ..deps import CurUser, Db, OptUser
 from ..errors import ApiError, bad
-from ..models import Invite, Member, Page, PasswordReset, User, UserSession, Workspace
+from ..models import Invite, Member, Page, Passkey, PasswordReset, User, UserSession, Workspace
 from ..perms import FULL, Access
 from ..util import new_id, now
 
@@ -19,7 +19,7 @@ Q15 = 15 * 60_000
 
 
 def me(u: User) -> dict:
-    return {"id": u.id, "email": u.email, "name": u.name, "avatar": u.avatar, "settings": u.settings or {}, "is_admin": u.is_admin, "totp": bool(u.totp_secret), "created_at": u.created_at}
+    return {"id": u.id, "email": u.email, "name": u.name, "avatar": u.avatar, "settings": u.settings or {}, "is_admin": u.is_admin, "totp": bool(u.totp_secret), "has_password": bool(u.password_hash), "created_at": u.created_at}
 
 
 def _password(pw: str) -> str:
@@ -30,19 +30,41 @@ def _password(pw: str) -> str:
     return pw
 
 
+def confirm(user: User, request: Request, password: str) -> None:
+    with read_session() as db:
+        ok = security.confirm(db, user, request, password)
+    if not ok:
+        raise bad("wrong_password" if user.password_hash else "relogin_required")
+
+
 @router.get("/boot")
 def boot(db: Db, user: OptUser):
     first = db.scalar(select(User.id).limit(1)) is None
     out = {"user": None, "workspaces": [], "first_run": first, "allow_signup": first or settings.get(db, "allow_signup"), "has_legacy": first and legacy.available(),
+           "sso": (settings.get(db, "oidc_name") or "SSO") if oidc.enabled(db) else "",
            "map": {k: settings.get(db, f"map_{k}") for k in ("tiles", "attribution", "link")} | {"search": bool(settings.get(db, "map_geocoder"))}}
     if user:
         rows = db.execute(select(Workspace, Member.role).join(Member, Member.workspace_id == Workspace.id).where(Member.user_id == user.id).order_by(Member.created_at)).all()
         out["user"] = me(user)
         out["workspaces"] = [{"id": w.id, "name": w.name, "icon": w.icon, "role": r} for w, r in rows]
         out["allow_workspace_create"] = user.is_admin or settings.get(db, "allow_workspace_create")
-        out["ai"] = ai.enabled(db)
+        out["ai"], out["stt"] = ai.enabled(db), bool(settings.get(db, "stt_url"))
         out["max_upload_mb"] = settings.get(db, "max_upload_mb")
     return out
+
+
+def create_user(db, email: str, name: str, pw: str, *, invite: Invite | None, workspace="", locale="zh", tz_offset=0, first=False) -> tuple[User, str]:
+    """建账号，并让他有一个能待的工作区：有邀请就加入，没有就新建。返回 (账号, 工作区 id)。"""
+    u = User(id=new_id(), email=email, name=name, password_hash=pw, settings={"locale": locale, "tz_offset": max(-840, min(840, tz_offset))}, is_admin=first, created_at=now())
+    db.add(u)
+    db.flush()
+    if invite:
+        return u, accept_invite(db, invite, u)
+    from .workspaces import create_workspace
+    ws_id = create_workspace(db, u, workspace.strip() or name, locale).id
+    if first and legacy.available():
+        legacy.import_into(db, ws_id, u.id, locale)
+    return u, ws_id
 
 
 class Register(BaseModel):
@@ -70,24 +92,14 @@ def register(body: Register, request: Request, response: Response):
     pw = security.hash_password(body.password)
     with write_session() as db:
         first = db.scalar(select(User.id).limit(1)) is None
-        invite = _valid_invite(db, body.invite, lock=True) if body.invite else None
+        invite = valid_invite(db, body.invite, lock=True) if body.invite else None
         if not first and not invite and not settings.get(db, "allow_signup"):
             raise ApiError(403, "signup_closed")
         security.throttle_check(db, ip_key, limit)
         security.throttle_hit(db, ip_key, 3600_000)
         if db.scalar(select(User.id).where(User.email == email)):
             raise ApiError(409, "email_taken")
-        u = User(id=new_id(), email=email, name=name, password_hash=pw, settings={"locale": body.locale, "tz_offset": max(-840, min(840, body.tz_offset))}, is_admin=first, created_at=now())
-        db.add(u)
-        db.flush()
-        ws_id = None
-        if invite:
-            ws_id = accept_invite(db, invite, u)
-        else:
-            from .workspaces import create_workspace
-            ws_id = create_workspace(db, u, body.workspace_name.strip() or name, body.locale).id
-            if first and legacy.available():
-                legacy.import_into(db, ws_id, u.id, body.locale)
+        u, ws_id = create_user(db, email, name, pw, invite=invite, workspace=body.workspace_name, locale=body.locale, tz_offset=body.tz_offset, first=first)
         security.create_session(db, u, request, response)
         return {"user": me(u), "workspace_id": ws_id}
 
@@ -168,14 +180,13 @@ def update_me(body: MePatch, user: CurUser):
 
 
 class PasswordChange(BaseModel):
-    current: str
+    current: str = ""
     new: str
 
 
 @router.post("/me/password")
 def change_password(body: PasswordChange, user: CurUser, request: Request):
-    if not security.verify_password(user.password_hash, body.current):
-        raise bad("wrong_password")
+    confirm(user, request, body.current)
     hashed = security.hash_password(_password(body.new))
     with write_session() as db:
         db.get(User, user.id).password_hash = hashed
@@ -227,13 +238,12 @@ def totp_enable(body: TotpEnable, user: CurUser):
 
 
 class PasswordOnly(BaseModel):
-    password: str
+    password: str = ""
 
 
 @router.post("/me/totp/disable")
-def totp_disable(body: PasswordOnly, user: CurUser):
-    if not security.verify_password(user.password_hash, body.password):
-        raise bad("wrong_password")
+def totp_disable(body: PasswordOnly, user: CurUser, request: Request):
+    confirm(user, request, body.password)
     with write_session() as db:
         u = db.get(User, user.id)
         u.totp_secret = u.totp_last_step = None
@@ -247,7 +257,8 @@ class ResetBody(BaseModel):
 
 @router.post("/auth/reset")
 def reset_password(body: ResetBody):
-    """凭管理员生成的一次性链接重设密码（自托管环境不依赖邮件服务）。丢了验证器的人也走这里，所以一并关掉两步验证。"""
+    """凭管理员生成的一次性链接重设密码（自托管环境不依赖邮件服务）。
+    丢了验证器或账号被盗的人都走这里，所以一并关掉两步验证、删掉通行密钥。"""
     def find(db):
         r = db.get(PasswordReset, security.sha(body.token))
         if r is None or r.expires_at < now():
@@ -260,13 +271,14 @@ def reset_password(body: ResetBody):
         r = find(db)
         u = db.get(User, r.user_id)
         u.password_hash, u.totp_secret, u.totp_last_step = hashed, None, None
+        db.execute(delete(Passkey).where(Passkey.user_id == r.user_id))
         security.revoke_sessions(db, r.user_id)
         db.delete(r)
     return {"ok": True}
 
 
 # ── 邀请 ─────────────────────────────────────────────────
-def _valid_invite(db, token: str, lock: bool = False) -> Invite:
+def valid_invite(db, token: str, lock: bool = False) -> Invite:
     q = select(Invite).where(Invite.token == token)
     inv = db.scalars(q.with_for_update() if lock else q).first()  # 加锁：限定次数的邀请不会被同时用超
     if inv is None or inv.expires_at < now() or (inv.max_uses and inv.uses >= inv.max_uses):
@@ -297,7 +309,7 @@ def accept_invite(db, inv: Invite, user: User) -> str:
 
 @router.get("/invites/{token}")
 def invite_info(token: str, db: Db, user: OptUser):
-    inv = _valid_invite(db, token)
+    inv = valid_invite(db, token)
     w = db.get(Workspace, inv.workspace_id)
     by = db.get(User, inv.created_by)
     return {"workspace": {"id": w.id, "name": w.name, "icon": w.icon}, "invited_by": by.name if by else "", "role": inv.role, "email": inv.email,
@@ -307,4 +319,4 @@ def invite_info(token: str, db: Db, user: OptUser):
 @router.post("/invites/{token}/accept")
 def invite_accept(token: str, user: CurUser):
     with write_session() as db:
-        return {"workspace_id": accept_invite(db, _valid_invite(db, token, lock=True), db.get(User, user.id))}
+        return {"workspace_id": accept_invite(db, valid_invite(db, token, lock=True), db.get(User, user.id))}

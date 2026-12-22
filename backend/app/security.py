@@ -15,7 +15,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 
 from . import config, events, settings
 from .errors import ApiError
-from .models import PasswordReset, Throttle, User, UserSession
+from .models import AuthFlow, PasswordReset, Throttle, User, UserSession
 from .util import now
 
 COOKIE = "gotion_session"
@@ -23,6 +23,7 @@ _ph = PasswordHasher()
 _DUMMY = _ph.hash("gotion-dummy-password")
 _gate = threading.BoundedSemaphore(4)  # 每次哈希要占 64MB 内存，限制同时进行的个数
 DAY = 86_400_000
+FRESH, FLOW = 15 * 60_000, 10 * 60_000  # 「刚登录」的时限；登录流程要在多久内走完
 
 
 def hash_password(pw: str) -> str:
@@ -34,7 +35,7 @@ def verify_password(hashed: str | None, pw: str) -> bool:
     """账号不存在时也跑一次哈希，避免用响应时间枚举邮箱。"""
     try:
         with _gate:
-            return _ph.verify(hashed or _DUMMY, pw) and hashed is not None
+            return _ph.verify(hashed or _DUMMY, pw) and bool(hashed)
     except (VerificationError, InvalidHashError):
         return False
 
@@ -82,6 +83,27 @@ def new_reset(db, user_id: str) -> str:
     token = secrets.token_urlsafe(32)
     db.add(PasswordReset(id=sha(token), user_id=user_id, expires_at=now() + DAY))
     return token
+
+
+def confirm(db, user: User, request: Request, password: str) -> bool:
+    """改登录方式之前确认是本人：核对密码；没有密码的账号要求是刚登录的。"""
+    if user.password_hash:
+        return verify_password(user.password_hash, password)
+    s = db.get(UserSession, request.state.session_id)
+    return s is not None and now() - s.created_at < FRESH
+
+
+# ── 登录流程的临时数据 ─────────────────────────────────────
+def flow_begin(db, kind: str, **data) -> str:
+    token = secrets.token_urlsafe(32)
+    db.add(AuthFlow(id=sha(token), data={"kind": kind, **data}, expires_at=now() + FLOW))
+    return token
+
+
+def flow_take(db, kind: str, token: str) -> dict | None:
+    """取出即作废，同一份数据不能用第二次。"""
+    row = db.execute(delete(AuthFlow).where(AuthFlow.id == sha(token)).returning(AuthFlow.data, AuthFlow.expires_at)).first()
+    return row[0] if row and row[1] > now() and row[0]["kind"] == kind else None
 
 
 # ── 限流（存库，多进程共享）────────────────────────────────

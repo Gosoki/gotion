@@ -99,7 +99,7 @@ def _check(body: AutomationBody, old: dict | None = None):
     t, more = body.trigger, body.trigger.get("or") or []
     if t.get("type") not in ("row_added", "prop_changed", "schedule", "webhook") or len(more) > 10 or any(x.get("type") not in ("row_added", "prop_changed") for x in more):
         raise bad("invalid_value", "trigger")
-    if any(x.get("type") not in ("set_props", "edit_rows", "create_row", "archive", "trash", "notify", "webhook") for x in body.actions):
+    if any(x.get("type") not in ("set_props", "edit_rows", "create_row", "archive", "trash", "notify", "webhook", "message") for x in body.actions):
         raise bad("invalid_value", "action")
     if t["type"] == "webhook":  # 网址里的密钥由服务端生成，改别的设置时保持不变
         t["secret"] = (old or {}).get("secret") or secrets.token_urlsafe(24)

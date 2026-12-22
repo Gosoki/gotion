@@ -26,7 +26,7 @@ def to_text(doc: dict, names: dict[str, str] | None = None) -> str:
         if t == "text":
             out.append(n.get("text", ""))
         elif t == "mention":
-            out.append(_date_label(a) if a.get("kind") == "date" else ("@" if a.get("kind") == "user" else "") + (names.get(a.get("id")) or a.get("label") or ""))
+            out.append(_date_label(a) if a.get("kind") == "date" else f":{a.get('label') or ''}:" if a.get("kind") == "emoji" else ("@" if a.get("kind") == "user" else "") + (names.get(a.get("id")) or a.get("label") or ""))
         elif t in ("mathInline", "mathBlock"):
             out.append(a.get("latex") or "")
         elif t == "hardBreak":
@@ -108,6 +108,8 @@ def _mention_label(a: dict, ctx: Ctx) -> str:
         return "@" + (ctx.users.get(a.get("id")) or a.get("label") or "")
     if a.get("kind") == "page":
         return ctx.title(a.get("id"))
+    if a.get("kind") == "emoji":
+        return f":{a.get('label') or ''}:"
     return "@" + _date_label(a)
 
 
@@ -273,7 +275,10 @@ def _html_inline(nodes, ctx: Ctx) -> str:
         elif t == "mathInline":
             out.append(f'<code class="math">{escape(a.get("latex") or "")}</code>')
         elif t == "mention":
-            label = escape(_mention_label(a, ctx))
+            label = escape(_mention_label(a, ctx), quote=True)
+            if a.get("kind") == "emoji":
+                out.append(f'<img class="emoji" src="{safe_url(ctx.file_href(a.get("id") or ""))}" alt="{label}" title="{label}">')
+                continue
             out.append(f'<a href="{safe_url(ctx.page_href(a.get("id")))}">{label}</a>' if a.get("kind") == "page" else f'<span class="mention">{label}</span>')
     return "".join(out)
 
@@ -351,7 +356,7 @@ h1.title{font-size:2.4em;margin:.2em 0 .6em}h1,h2,h3,h4{line-height:1.3;margin:1
 pre{background:#f6f5f1;padding:16px;border-radius:8px;overflow:auto;font-size:.88em}code{font-family:ui-monospace,Menlo,monospace;background:#f1efe9;padding:.1em .35em;border-radius:4px;font-size:.88em}pre code{background:none;padding:0}
 blockquote{border-left:3px solid #26251f;margin:.6em 0;padding-left:14px}.callout{display:flex;gap:10px;background:#f6f5f1;border-radius:10px;padding:14px 16px;margin:.6em 0}
 table{border-collapse:collapse;margin:.8em 0}td,th{border:1px solid #ddd9cf;padding:6px 10px;text-align:left;vertical-align:top}img,video{max-width:100%;border-radius:6px}figure{margin:1em 0}figcaption{color:#8a867a;font-size:.85em}
-.columns{display:flex;gap:28px}.columns>div{flex:1;min-width:0}ul.todo{list-style:none;padding-left:4px}hr{border:0;border-top:1px solid #ddd9cf;margin:1.4em 0}.mention{color:#8a867a}dl.props{display:grid;grid-template-columns:140px 1fr;gap:4px 12px;font-size:.9em;color:#5d5a50}dl.props dd{margin:0}
+.columns{display:flex;gap:28px}.columns>div{flex:1;min-width:0}ul.todo{list-style:none;padding-left:4px}hr{border:0;border-top:1px solid #ddd9cf;margin:1.4em 0}.mention{color:#8a867a}img.emoji{height:1.25em;width:auto;vertical-align:-.25em}dl.props{display:grid;grid-template-columns:140px 1fr;gap:4px 12px;font-size:.9em;color:#5d5a50}dl.props dd{margin:0}
 @media print{body{margin:0 auto}}"""
 
 

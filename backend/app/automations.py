@@ -5,8 +5,9 @@ import re
 import threading
 from calendar import monthrange
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from . import net, settings
 from .errors import ApiError
@@ -209,11 +210,11 @@ def execute(tx, a: Automation, page: Page | None, payload=None) -> None:
                 for u in users:
                     notify(tx.db, user_id=u, workspace_id=tx.ws, type="automation", page_id=page.id if page else a.database_id, actor_id=None,
                            data={"title": page.title if page else "", "message": var.text(act.get("message")), "name": a.name})
-            elif t == "webhook" and act.get("url"):
+            elif t in ("webhook", "message") and act.get("url"):
                 if settings.get(tx.db, "webhook_enabled"):
-                    tx.db.info.setdefault("webhooks", []).append((act["url"], {
-                        "automation": a.name, "database_id": a.database_id, "page": {"id": page.id, "title": page.title, "props": page.props} if page else None, "at": now()},
-                        settings.get(tx.db, "webhook_allow_private")))
+                    payload = chat_message(act["url"], var.text(act.get("message")) or (page.title if page else a.name)) if t == "message" else {
+                        "automation": a.name, "database_id": a.database_id, "page": {"id": page.id, "title": page.title, "props": page.props} if page else None, "at": now()}
+                    tx.db.info.setdefault("webhooks", []).append((a.id, act["url"], payload, settings.get(tx.db, "webhook_allow_private")))
     except (ApiError, KeyError, TypeError, ValueError) as e:
         a.last_error = f"{type(e).__name__}: {getattr(e, 'code', e)} {getattr(e, 'detail', '')}"[:500]
         log.warning("自动化 %s 执行失败: %s", a.id, a.last_error)
@@ -249,12 +250,34 @@ def flush_webhooks(db) -> None:
         threading.Thread(target=_send_webhooks, args=(hooks,), daemon=True).start()
 
 
+def chat_message(url: str, text: str) -> dict:
+    """各家聊天软件的收信格式不同，按网址认出是哪一家；认不出的按 Slack 格式发，Mattermost、Google Chat 等都收。"""
+    host = (urlsplit(url).hostname or "").lower()
+    if host.endswith(("discord.com", "discordapp.com")):
+        return {"content": text[:2000], "allowed_mentions": {"parse": []}}  # 条目里写了 @everyone 也不会真的群呼
+    if host.endswith(("feishu.cn", "larksuite.com")):
+        return {"msg_type": "text", "content": {"text": text}}
+    if host.endswith(("dingtalk.com", "qyapi.weixin.qq.com")):
+        return {"msgtype": "text", "text": {"content": text}}
+    if host.endswith("slack.com"):  # Slack 里尖括号有特殊含义：<!channel> 会群呼
+        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return {"text": text}
+
+
 def _send_webhooks(hooks) -> None:
-    for url, payload, allow_private in hooks:
+    from .db import write_session
+    for aid, url, payload, allow_private in hooks:
+        why = None
         try:
-            net.fetch("POST", url, json=payload, allow_private=allow_private, max_bytes=1000)
+            _, _, body, status = net.fetch("POST", url, json=payload, allow_private=allow_private, max_bytes=1000)
+            if status >= 400:
+                why = f"HTTP {status} {body[:200].decode('utf-8', 'replace')}"
         except ApiError as e:
-            log.warning("Webhook 发送失败 %s: %s %s", url, e.code, e.detail)
+            why = f"{e.code} {e.detail}"
+        if why:  # 记到自动化上，界面里看得到。网址里常带密钥，日志只写域名
+            log.warning("Webhook 发送失败 %s: %s", urlsplit(url).hostname, why)
+            with write_session() as db:
+                db.execute(update(Automation).where(Automation.id == aid).values(last_error=f"Webhook: {why}"[:500]))
 
 
 def due(trigger: dict, last_run: int | None, tz_offset_min: int) -> bool:
