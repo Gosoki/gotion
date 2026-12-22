@@ -12,11 +12,12 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
 from app import config, events, jobs, migrate, security, settings
-from app.db import read_session, write_session
+from app.db import read_session, unavailable, write_session
 from app.errors import ApiError
 from app.models import Page, PageText, Publish, User
 from app.perms import VIEW, Access
@@ -25,6 +26,7 @@ from app.routers import admin, ai, auth, comments, databases, exchange, feeds, f
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
+log = logging.getLogger("gotion")
 
 
 @asynccontextmanager
@@ -90,6 +92,15 @@ async def deny(request: Request) -> JSONResponse | None:
 @app.exception_handler(ApiError)
 async def on_api_error(_: Request, e: ApiError):
     return JSONResponse({"code": e.code, "detail": e.detail, **e.extra}, e.status)
+
+
+@app.exception_handler(DBAPIError)
+@app.exception_handler(PoolTimeout)
+async def on_db_error(_: Request, e: DBAPIError | PoolTimeout):
+    if not unavailable(e):
+        raise e
+    log.warning("数据库暂时不可用：%s", str(getattr(e, "orig", e)).strip().split("\n")[0])
+    return JSONResponse({"code": "network"}, 503, {"Retry-After": "2"})  # 前端收到 503 会留着改动等恢复
 
 
 @app.exception_handler(RequestValidationError)

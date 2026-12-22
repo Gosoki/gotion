@@ -24,14 +24,17 @@ INLINE = 7900  # NOTIFY 的载荷必须小于 8000 字节
 BATCH = 500
 _sink: Callable[[str, dict], None] | None = None
 _wanted: Callable[[str], bool] = lambda topic: True
+_gap: Callable[[], None] = lambda: None
 _pg_ready = threading.Event()
 _out: queue.SimpleQueue = queue.SimpleQueue()
 
 
-def set_sink(fn: Callable[[str, dict], None] | None, wanted: Callable[[str], bool] = lambda topic: True) -> None:
-    """由实时网关注册。fn：线程安全地把事件交给事件循环；wanted：本进程有没有人关心这个主题。"""
-    global _sink, _wanted
-    _sink, _wanted = fn, wanted
+def set_sink(fn: Callable[[str, dict], None] | None, wanted: Callable[[str], bool] = lambda topic: True,
+             gap: Callable[[], None] = lambda: None) -> None:
+    """由实时网关注册。fn：线程安全地把事件交给事件循环；wanted：本进程有没有人关心这个主题；
+    gap：和数据库断开过一阵，期间别的进程发的事件收不到了，要让在线的人重新同步。"""
+    global _sink, _wanted, _gap
+    _sink, _wanted, _gap = fn, wanted, gap
 
 
 def emit(db, topic: str, payload: dict) -> None:
@@ -115,8 +118,12 @@ def _listen() -> None:
     while True:
         try:
             # notifies() 迭代期间会一直占用该连接，正文必须用另一条连接读取
-            with psycopg.connect(_url(), autocommit=True) as conn, psycopg.connect(_url(), autocommit=True) as reader:
+            # 只收不发的连接，对端悄悄消失时自己察觉不到，靠 keepalive 在一分钟内发现
+            with psycopg.connect(_url(), autocommit=True, keepalives_idle=30, keepalives_interval=10, keepalives_count=3) as conn, \
+                    psycopg.connect(_url(), autocommit=True) as reader:
                 conn.execute("LISTEN gotion")
+                if _pg_ready.is_set():  # 不是第一次连上
+                    _gap()
                 _pg_ready.set()
                 for n in conn.notifies():
                     topic, _, body = n.payload.partition(" ")

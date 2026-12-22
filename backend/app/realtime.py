@@ -5,6 +5,7 @@
 import asyncio
 import json
 import logging
+import random
 import time
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -64,7 +65,8 @@ class Hub:
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
         events.set_sink(lambda topic, payload: self.loop.call_soon_threadsafe(self.dispatch, topic, payload),
-                        lambda topic: topic in self.topics or topic.startswith("ws:") and f"perm:{topic[3:]}" in self.topics)
+                        lambda topic: topic in self.topics or topic.startswith("ws:") and f"perm:{topic[3:]}" in self.topics,
+                        lambda: self.loop.call_soon_threadsafe(self.resync))
         self._tasks = [asyncio.create_task(self._derive_loop()), asyncio.create_task(self._session_loop())]
 
     async def stop(self) -> None:
@@ -73,6 +75,12 @@ class Hub:
         events.set_sink(None)
         for doc_id in list(self.dirty):
             await self._derive(doc_id, self.dirty.pop(doc_id)[2])
+
+    def resync(self) -> None:
+        """漏收过事件：断开所有人，前端重连时会重新拉取，权限也重新核对。人多时错开，免得一起涌回来。"""
+        spread = len(self.conns) / 1000
+        for c in list(self.conns):
+            self.loop.call_later(random.random() * spread, c.kick, 1012)
 
     # ── 投递 ──
     def join(self, c: Conn, topic: str) -> None:

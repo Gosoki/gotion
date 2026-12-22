@@ -1,15 +1,18 @@
 import io
 import json
+import sqlite3
 import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 import pycrdt
 import pytest
-from sqlalchemy import update
+from sqlalchemy import text, update
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
-from app import automations, jobs, ydoc
-from app.db import read_session, write_session
+from app import automations, config, events, jobs, ydoc
+from app.db import read_session, unavailable, write_session
 from app.routers import feeds
 from app.models import AuditEntry, Automation, Page, PageText, Reminder
 from app.util import new_id, now, pos_between, pos_sequence, query_terms, search_tokens
@@ -1056,3 +1059,34 @@ def test_copy_public_to_workspace(owner, outsider):
     assert outsider.get(f"/pages/{nid}")["page"]["workspace_id"] == outsider.ws
     with read_session() as db:
         assert db.get(Page, nid).created_by == outsider.id
+
+
+def test_resync_after_listener_gap(owner):
+    """和数据库断开过一阵，期间别的进程发的事件收不到：要断开在线的人，让他们重连后重新拉取。"""
+    with owner.http.websocket_connect(f"/api/ws?workspace={owner.ws}&client=gap") as w:
+        w.send_text('{"t":"ping"}')
+        assert _recv(w, typ="pong")
+        if config.IS_SQLITE:
+            events._gap()
+        else:
+            with write_session() as db:
+                assert db.scalar(text("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE query ILIKE 'LISTEN%'"))
+        while (m := w.receive())["type"] != "websocket.close":
+            pass
+        assert m["code"] == 1012
+
+
+def test_database_outage_is_503(owner, monkeypatch):
+    """数据库暂时用不了要回 503，前端据此把改动留在队列里；语句本身的错误不能算，否则会永远重试。"""
+    def fail(msg):
+        def boom(*_):
+            raise OperationalError("SELECT 1", {}, sqlite3.OperationalError(msg) if config.IS_SQLITE else psycopg.OperationalError(msg))
+        return boom
+    monkeypatch.setattr("app.deps.security.user_from_token", fail("database is locked"))
+    assert owner.http.get("/api/boot").status_code == 503
+    assert not unavailable(ProgrammingError("SELECT", {}, Exception("syntax error")))
+    if config.IS_SQLITE:
+        assert not unavailable(OperationalError("SELECT", {}, sqlite3.OperationalError("too many SQL variables")))
+    else:
+        assert not unavailable(OperationalError("SELECT", {}, psycopg.errors.QueryCanceled()))
+        assert unavailable(OperationalError("SELECT", {}, psycopg.errors.DeadlockDetected()))

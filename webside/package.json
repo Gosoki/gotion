@@ -8,7 +8,8 @@
     "build": "vue-tsc --noEmit && vite build",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run --dir tests",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "e2e:pg": "../backend/.venv/bin/python ../backend/tests/e2e_pg.py"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.1",

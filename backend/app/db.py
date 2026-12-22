@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 import orjson
 from sqlalchemy import BigInteger, JSON, String, create_engine, event
-from sqlalchemy.exc import DisconnectionError
+from sqlalchemy.exc import DBAPIError, DisconnectionError, OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Session
 
@@ -43,7 +43,7 @@ if config.IS_SQLITE:
     _read_engine = engine
 else:
     # 请求在 40 个工作线程里执行，每个线程同时最多占一条连接；多出来的留给后台任务
-    engine = create_engine(config.DATABASE_URL, json_deserializer=orjson.loads, pool_size=20, max_overflow=30)
+    engine = create_engine(config.DATABASE_URL, json_deserializer=orjson.loads, pool_size=20, max_overflow=30, connect_args={"connect_timeout": 5})
     # 只读会话不开事务：每条语句本来就各取最新快照，省掉 BEGIN / ROLLBACK 两次往返
     _read_engine = engine.execution_options(isolation_level="AUTOCOMMIT")
 
@@ -62,6 +62,18 @@ else:
                 raise DisconnectionError() from e
 
 _write_engine = engine.execution_options(write=True)
+
+
+def unavailable(e: DBAPIError | PoolTimeout) -> bool:
+    """数据库暂时用不了（重启、断线、锁超时、连接占满、磁盘满），而不是这次请求本身有问题：过一会儿原样重试就行。"""
+    if isinstance(e, PoolTimeout) or e.connection_invalidated:
+        return True
+    if config.IS_SQLITE:
+        return any(x in str(e.orig) for x in ("locked", "busy", "full", "unable to open", "disk I/O"))
+    if not isinstance(e, OperationalError):
+        return False
+    state = getattr(e.orig, "sqlstate", None)  # 没有状态码：根本没连上
+    return state is None or state[:2] in ("08", "40", "53", "55", "57", "58") and state != "57014"  # 57014 是查询本身超时
 
 
 @contextmanager

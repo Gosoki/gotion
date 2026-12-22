@@ -163,6 +163,7 @@ AI 只在管理面板填了「模型服务地址」和「模型名称」之后�
 设置 `GOTION_DATABASE_URL` 后，用 `GOTION_WORKERS` 开多个工作进程，或在多台机器上各起一份，前面放负载均衡，不需要会话保持。实时消息通过 PostgreSQL 的 `LISTEN/NOTIFY` 在进程间传递，定时任务由数据库保证只执行一次。
 
 - 每个进程最多用 50 条数据库连接，另有 3 条常驻，PostgreSQL 的 `max_connections` 要留够。
+- 数据库重启或断线时不用管应用：改动留在各人的浏览器里，恢复后自动补交并重新同步。实测停机 75 秒，两个人写的内容都没有丢。
 - 多台机器需要共享 `GOTION_DATA_DIR`（NFS 等），因为上传的文件存在那里。
 
 实测（一台 10 核 M 系列 Mac，应用、数据库、压测程序都在同一台上，日常软件也开着；库里有 100 万用户、1340 万个页面）：
@@ -216,6 +217,7 @@ npm test              # 单元测试
 npm run build         # 类型检查 + 构建
 npm run e2e           # 端到端测试，需要先 build，并执行 npx playwright install chromium
 E2E_BROWSER=webkit npm run e2e   # 换成 Safari 内核；firefox 同理，先 npx playwright install webkit firefox
+npm run e2e:pg        # 同一套用例，换成 PostgreSQL 加 4 个工作进程
 ```
 
 压测要准备一个空的 PostgreSQL 库，用法写在 `backend/tests/load/` 各文件开头：先跑 `seed.py` 造数，再用 `http.mjs` 压接口、`ws.mjs` 压长连接。
