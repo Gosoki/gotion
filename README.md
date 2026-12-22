@@ -213,6 +213,7 @@ cd webside
 npm test              # 单元测试
 npm run build         # 类型检查 + 构建
 npm run e2e           # 端到端测试，需要先 build，并执行 npx playwright install chromium
+E2E_BROWSER=webkit npm run e2e   # 换成 Safari 内核；firefox 同理，先 npx playwright install webkit firefox
 ```
 
 压测要准备一个空的 PostgreSQL 库，用法写在 `backend/tests/load/` 各文件开头：先跑 `seed.py` 造数，再用 `http.mjs` 压接口、`ws.mjs` 压长连接。

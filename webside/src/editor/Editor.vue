@@ -36,6 +36,7 @@ import { BlockSelection, currentRange, selectRange } from './blocks'
 import { CTX } from './context'
 import { diffDocs } from './diff'
 import { Keys } from './keys'
+import { SafariCaret } from './safariCaret'
 import { looksMarkdown, mdToHtml, toMarkdown } from './markdown'
 import MobileBar from './MobileBar.vue'
 import PasteMenu from './PasteMenu.vue'
@@ -183,6 +184,7 @@ function create() {
         Suggest, UndoSteps, Suggesting.configure({ on: () => suggesting.has(pid) && editable.value }),
         Keys.configure({ onTitle: () => emit('title'), onLink: () => bubble.value?.openLink(), onComment: comment, onMenu: () => showBlockMenu(), onAi: openAi, lastColor: () => bubble.value?.last ?? null }),
         Extension.create({ name: 'cursors', addProseMirrorPlugins: () => [yCursorPlugin(handle!.awareness, { cursorBuilder: cursorEl, selectionBuilder: (u: any) => ({ style: `background-color:color-mix(in srgb, ${u.color} 22%, transparent)` }) })] }),
+        SafariCaret,  // 要排在 cursors 后面：等别人的光标画完再摆正自己的
       ] : []),
     ],
     editorProps: {

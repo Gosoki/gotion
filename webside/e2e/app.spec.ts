@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type Browser, type Page } from '@playwright/test'
 
-const stamp = Date.now().toString(36)
+const stamp = process.env.E2E_STAMP!
 /** 注册一个新用户并停在首页。每个用例用自己的账号，互不影响。 */
 async function signUp(page: Page, name: string, invite = '') {
   await page.goto('/signup' + (invite ? `?invite=${invite}` : ''))
@@ -22,6 +22,17 @@ async function newPage(page: Page, title: string) {
 }
 const doc = (page: Page) => page.locator('.ProseMirror').first()
 const text = async (page: Page) => (await doc(page).innerText()).replace(/\n+/g, '|').replace(/\|$/, '')
+/** 走真实剪贴板粘贴：合成的粘贴事件在 Firefox 里读不到内容，也测不出浏览器之间的差别 */
+async function paste(page: Page, s: string) {
+  const q = await page.context().newPage()
+  await q.setContent('<textarea></textarea>')
+  await q.locator('textarea').fill(s)
+  await q.locator('textarea').selectText()
+  await q.keyboard.press('ControlOrMeta+c')
+  await q.close()
+  await page.bringToFront()
+  await page.keyboard.press('ControlOrMeta+v')
+}
 const synced = (page: Page) => page.waitForTimeout(700)
 
 test('写一页：Markdown 快捷输入、斜杠菜单、刷新后还在', async ({ page }) => {
@@ -263,7 +274,7 @@ test('API 令牌：脚本写入的内容实时出现，撤销后失效', async (
   await expect.poll(async () => (await api.get('/api/v1/search?q=x')).status()).toBe(401)
 })
 
-test('建议编辑：改动先作为建议，输入法正常，公开页只见原文', async ({ page, context }) => {
+test('建议编辑：改动先作为建议，输入法正常，公开页只见原文', async ({ page, context, browserName }) => {
   await signUp(page, 'editor')
   await newPage(page, '校对稿')
   for (const x of ['第一段原文。', '第二段原文。']) { await page.keyboard.type(x); await page.keyboard.press('Enter') }
@@ -274,9 +285,11 @@ test('建议编辑：改动先作为建议，输入法正常，公开页只见�
   // 末尾删一个字，再用输入法补两个字
   await doc(page).getByText('第一段原文。').click()
   await page.keyboard.press('Backspace')
-  const ime = await context.newCDPSession(page)
-  for (const s of ['n', 'ni', '你']) await ime.send('Input.imeSetComposition', { text: s, selectionStart: s.length, selectionEnd: s.length })
-  await ime.send('Input.insertText', { text: '你好' })
+  if (browserName === 'chromium') {  // 只有 Chromium 能模拟输入法的组字过程
+    const ime = await context.newCDPSession(page)
+    for (const s of ['n', 'ni', '你']) await ime.send('Input.imeSetComposition', { text: s, selectionStart: s.length, selectionEnd: s.length })
+    await ime.send('Input.insertText', { text: '你好' })
+  } else await page.keyboard.type('你好')
   await expect(doc(page).locator('.sug-ins')).toHaveText('你好')
   await expect(doc(page).locator('.sug-del')).toHaveText('。')
   // 整块转成标题：旧块标删除，新块标新增
@@ -327,7 +340,7 @@ test('地图：粘贴坐标自动成列，拖动图钉、搜索添加', async ({
   await page.keyboard.press('Escape')
   await page.locator('.tbl .tr .td').first().click()
   await page.keyboard.press('Escape')
-  await page.evaluate(() => { const x = new DataTransfer(); x.setData('text/plain', '名称\t在哪\n大佛\t高德院 (35.316774, 139.535727)\n江之岛\t35.2997, 139.4801\n车站\t横滨站'); document.querySelector('textarea.catch')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: x, bubbles: true, cancelable: true })) })
+  await paste(page, '名称\t在哪\n大佛\t高德院 (35.316774, 139.535727)\n江之岛\t35.2997, 139.4801\n车站\t横滨站')
   await expect(page.locator('.th .hb')).toHaveText(['名称', '在哪'])
   await page.locator('.addv').click()
   await page.getByRole('menuitem', { name: '地图' }).click()
@@ -364,7 +377,7 @@ test('正文表格转成数据库，再拼一个仪表盘', async ({ page }) => 
   await signUp(page, 'planner')
   await newPage(page, '采购')
   await doc(page).waitFor()
-  await page.evaluate(() => { const x = new DataTransfer(); x.setData('text/plain', '| 物品 | 价格 | 分类 |\n| --- | --- | --- |\n| 苹果 | ¥12.5 | 水果 |\n| 梨 | ¥8 | 水果 |\n| 白菜 | ¥3 | 蔬菜 |\n| 萝卜 | ¥2 | 蔬菜 |'); document.querySelector('.ProseMirror')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: x, bubbles: true, cancelable: true })) })
+  await paste(page, '| 物品 | 价格 | 分类 |\n| --- | --- | --- |\n| 苹果 | ¥12.5 | 水果 |\n| 梨 | ¥8 | 水果 |\n| 白菜 | ¥3 | 蔬菜 |\n| 萝卜 | ¥2 | 蔬菜 |')
   await doc(page).locator('td').first().hover()
   await page.getByRole('button', { name: '行操作' }).click()
   await page.getByRole('menuitem', { name: '转成数据库' }).click()
@@ -660,7 +673,8 @@ test('AI：没配置时不出现；配置后可以改写、提问、按列填写
 
 const openSettings = async (page: Page, tab: string) => { await page.keyboard.press('ControlOrMeta+,'); await page.locator('.sd nav').getByRole('button', { name: tab }).click() }
 
-test('通行密钥：添加后退出，不输密码就能登录', async ({ page }) => {
+test('通行密钥：添加后退出，不输密码就能登录', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', '只有 Chromium 有虚拟认证器')
   await signUp(page, 'keyman')
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('WebAuthn.enable')
@@ -769,7 +783,9 @@ test('自定义表情：上传后能用在正文、评论和回应里；讨论�
   await expect(page.getByText('恢复这个讨论的通知')).toBeVisible()
 })
 
-test('录音：录完放进正文并转成文字；中途离开页面也不丢', async ({ page }) => {
+test('录音：录完放进正文并转成文字；中途离开页面也不丢', async ({ page, browserName }) => {
+  // WebKit 没有假麦克风，用合成的声音代替；录音和封装格式仍是它自己的
+  if (browserName === 'webkit') await page.addInitScript(() => { Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => { const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream } } }) })
   await signUp(page, 'recorder')
   await page.route('**/api/boot', async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, json: { ...(await res.json()), stt: true } }) })
   await page.route('**/api/ai/transcribe', (r) => r.fulfill({ contentType: 'text/event-stream', body: `: wait\n\ndata: ${JSON.stringify({ parts: [{ at: 0, text: '大家好' }, { at: 65, text: '散会' }] })}\n\n` }))
