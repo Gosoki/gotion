@@ -61,7 +61,8 @@ const host = ref<HTMLElement | null>(null), W = ref(800)
 let ro: ResizeObserver
 onMounted(() => { ro = new ResizeObserver(() => { W.value = Math.max(240, host.value!.clientWidth) }); ro.observe(host.value!) })
 onBeforeUnmount(() => ro.disconnect())
-const H = computed(() => ({ small: 220, medium: 320, large: 460 })[cfg.value.height ?? 'medium'] ?? 320)
+const tile = db.tile
+const H = computed(() => tile ? Math.max(110, tile.height.value - (series.value.length > 1 ? 46 : 16)) : ({ small: 220, medium: 320, large: 460 })[cfg.value.height ?? 'medium'] ?? 320)
 const ticks = computed(() => {
   const all = stacked.value ? totals.value : series.value.flatMap((s) => s.vals), hi = Math.max(0, ...all), lo = Math.min(0, ...all), span = hi - lo || 1, raw = span / 4, k = 10 ** Math.floor(Math.log10(raw)), step0 = [1, 2, 2.5, 5, 10].map((m) => m * k).find((x) => x >= raw)!, step = !yp.value || /^count/.test(fn.value) ? Math.max(1, Math.ceil(step0)) : step0
   const a = Math.floor(lo / step) * step, out: number[] = []
@@ -108,7 +109,7 @@ defineExpose({ insertRow: () => db.create({ open: true }) })
 </script>
 
 <template>
-  <div class="ch" :class="{ inline: !db.full }">
+  <div class="ch" :class="{ inline: !db.full, intile: tile }">
     <div class="bar"><b>{{ cfg.type === 'number' ? '' : t('{y}，按{x}', { y: yp ? `${yp.name} · ${calcLabel(fn)}` : t('条目数'), x: xp?.name ?? '' }) }}</b><span class="grow" /><button v-tip="asTable ? t('显示图表') : t('显示数据表')" class="icon-btn" :class="{ active: asTable }" @click="asTable = !asTable"><Table2 :size="16" /></button><button class="btn sm ghost" @click="settings = $event.currentTarget as Element"><Settings2 :size="15" />{{ t('图表设置') }}</button></div>
     <div ref="host" class="host">
       <div v-if="!db.rows.value.length" class="empty"><span>{{ t('还没有数据') }}</span></div>
@@ -166,5 +167,7 @@ text { fill: var(--fg-3); font-size: 12px; } .cat { fill: var(--fg-2); font-size
 .dh { display: flex; justify-content: space-between; padding: 10px 13px 6px; } .dl { padding: 0 5px 6px; max-height: 320px; } .dl button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border-radius: var(--r-2); } .dl button:hover { background: var(--bg-hover); }
 .kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; } .kinds button { display: grid; justify-items: center; gap: 4px; padding: 9px 2px 7px; border: 1px solid var(--line); border-radius: var(--r-2); font-size: 12px; color: var(--fg-2); } .kinds .on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 label, .sw { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 33px; width: 100%; } label .input { width: 160px; }
+.ch.intile { padding-block: 4px 0; position: relative; } .ch.intile > .bar { position: absolute; z-index: 2; right: 8px; top: 0; opacity: 0; background: var(--bg); border-radius: var(--r-2); } .ch.intile > .bar b { display: none; } .ch.intile:hover > .bar, .ch.intile > .bar:focus-within { opacity: 1; }
+@media (hover: none) { .ch.intile > .bar { display: none; } }
 @media (max-width: 760px) { .ch { padding-inline: 16px; } }
 </style>

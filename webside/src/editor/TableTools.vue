@@ -2,12 +2,14 @@
 /** 简单表格的行列控制：悬停时出现行 / 列把手和右、下方的「＋」。 */
 import type { Editor } from '@tiptap/core'
 import { CellSelection, TableMap } from '@tiptap/pm/tables'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, GripHorizontal, GripVertical, Heading, Merge, Palette, Plus, Split, Trash2 } from '@lucide/vue'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Database, GripHorizontal, GripVertical, Heading, Merge, Palette, Plus, Split, Trash2 } from '@lucide/vue'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '@/lib/i18n'
 import { menu, openMenu, type MenuItem } from '@/store/ui'
+import { useCtx } from './context'
 import { COLORS } from './schema'
 import { colorName } from './slash'
+import { toDatabase } from './toDatabase'
 
 const p = defineProps<{ editor: Editor }>()
 const root = ref<HTMLElement | null>(null)
@@ -38,7 +40,8 @@ function select(kind: 'row' | 'col') {
   const a = start + map.map[kind === 'row' ? row * map.width : col]!, b = start + map.map[kind === 'row' ? row * map.width + map.width - 1 : (map.height - 1) * map.width + col]!
   p.editor.view.dispatch(p.editor.state.tr.setSelection(CellSelection.create(p.editor.state.doc, a, b) as any))
 }
-const c = () => p.editor.chain().focus()
+const c = () => p.editor.chain().focus(), ctx = useCtx()
+const convert = () => { const pos = g.value!.pos, node = p.editor.state.doc.nodeAt(pos); if (node) toDatabase(p.editor, ctx, { pos, node }) }
 const colors = (): MenuItem[] => [null, ...COLORS].map((x) => ({ label: x ? colorName(x) : t('默认背景'), color: x ? `var(--b-${x})` : 'var(--bg)', run: () => c().setCellAttribute('bg', x).run() }))
 function open(kind: 'row' | 'col', e: MouseEvent) {
   select(kind)
@@ -50,6 +53,7 @@ function open(kind: 'row' | 'col', e: MouseEvent) {
     { icon: Palette, label: t('背景颜色'), children: colors() },
     { icon: Merge, label: t('合并单元格'), run: () => c().mergeCells().run() }, { icon: Split, label: t('拆分单元格'), run: () => c().splitCell().run() },
     { divider: true },
+    { icon: Database, label: t('转成数据库'), run: convert },
     { icon: Trash2, label: row ? t('删除行') : t('删除列'), danger: true, run: () => (row ? c().deleteRow() : c().deleteColumn()).run() },
     { icon: Trash2, label: t('删除表格'), danger: true, run: () => c().deleteTable().run() },
   ])

@@ -164,7 +164,7 @@ defineExpose({ insertRow: () => db.create({ open: true }) })
 <template>
   <div class="mv" :class="{ inline: !db.full }">
     <div v-if="!prop" class="empty"><span>{{ t('在视图设置里选择地点属性，即可显示地图。') }}</span></div>
-    <div v-show="prop" class="frame" @keydown.esc="picked = ''; found = null; hits = null">
+    <div v-show="prop" class="frame" :style="db.tile ? { height: Math.max(180, db.tile.height.value - 14) + 'px' } : undefined" @keydown.esc="picked = ''; found = null; hits = null">
       <div ref="box" class="map" />
       <div class="find" @keydown.stop>
         <label><LoaderCircle v-if="busy" :size="15" class="spin" /><Search v-else :size="15" class="dimmer" /><input v-model="q" :placeholder="t('搜索地点')" :aria-label="t('搜索地点')" @keydown.enter="!$event.isComposing && search()" @keydown.esc="q = ''; hits = null" @input="hits = null"><button v-if="q || found" class="icon-btn sm" :aria-label="t('清除')" @click="q = ''; hits = null; found = null"><X :size="14" /></button></label>

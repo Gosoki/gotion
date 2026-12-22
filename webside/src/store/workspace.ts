@@ -218,7 +218,7 @@ export function databaseOp(o: Partial<Page> & Place & { view?: ViewType; propert
   }
 }
 const posSeq = (i: number) => String.fromCharCode(65 + i) + 'V'
-export const viewLabel = (v: ViewType) => ({ table: t('表格'), board: t('看板'), list: t('列表'), gallery: t('画廊'), calendar: t('日历'), timeline: t('时间线'), chart: t('图表'), form: t('表单'), feed: t('动态¦视图'), map: t('地图') })[v]
+export const viewLabel = (v: ViewType) => ({ table: t('表格'), board: t('看板'), list: t('列表'), gallery: t('画廊'), calendar: t('日历'), timeline: t('时间线'), chart: t('图表'), form: t('表单'), feed: t('动态¦视图'), map: t('地图'), dashboard: t('仪表盘') })[v]
 
 export function trashPages(ids: string[], onUndo?: () => void) {
   const first = rec.get(ids[0]!)

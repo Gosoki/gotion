@@ -1,5 +1,5 @@
 import type { Editor } from '@tiptap/core'
-import { AlignLeft, ArrowDown, ArrowUp, Columns2, Copy, FileOutput, Link2, MessageSquarePlus, Palette, Repeat2, Trash2, ClipboardCopy } from '@lucide/vue'
+import { AlignLeft, ArrowDown, ArrowUp, Columns2, Copy, Database, FileOutput, Link2, MessageSquarePlus, Palette, Repeat2, Trash2, ClipboardCopy } from '@lucide/vue'
 import { t } from '@/lib/i18n'
 import { newId, posBetween, shortId } from '@/lib/ids'
 import { copyText, keyLabel } from '@/lib/util'
@@ -11,6 +11,7 @@ import type { EditorCtx } from './context'
 import { toMarkdown } from './markdown'
 import { COLORS } from './schema'
 import { colorName, insertBlock, turnKinds } from './slash'
+import { source, toDatabase } from './toDatabase'
 import { kids } from '@/store/records'
 
 export function blockMenu(e: Editor, ctx: EditorCtx, onComment: () => void, extra: MenuItem[] = []): MenuItem[] {
@@ -18,6 +19,7 @@ export function blockMenu(e: Editor, ctx: EditorCtx, onComment: () => void, extr
   if (!r) return []
   const nodes = nodesIn(e.state.doc, r), first = nodes[0]!, n = nodes.length
   const go = (f: () => any) => () => { const tr = f(); if (tr) e.view.dispatch(tr); e.view.focus() }
+  const data = n === 1 || /Item$/.test(first.type.name) ? source(e, r) : null
   const styled = 'color' in first.attrs && first.type.name !== 'callout', alignable = nodes.some((x) => 'align' in x.attrs && x.type.name !== 'image')
   const ro = !e.isEditable
   const color = (k: 'color' | 'bg', c: string | null): MenuItem => ({ label: c ? colorName(c) : k === 'color' ? t('默认颜色') : t('默认背景'), color: c ? `var(--${k === 'color' ? 'c' : 'b'}-${c})` : k === 'color' ? 'var(--fg)' : 'var(--bg)', checked: (first.attrs[k] ?? null) === c, run: go(() => setBlockAttr(e.state, currentRange(e.state)!, k, c)) })
@@ -29,6 +31,7 @@ export function blockMenu(e: Editor, ctx: EditorCtx, onComment: () => void, extr
       ...turnKinds().map((k): MenuItem => ({ icon: k.icon, label: k.label, run: go(() => turnInto(e.state, currentRange(e.state)!, k.turn!)) })),
       { icon: FileOutput, label: t('子页面'), run: () => toPage(e, ctx) },
     ] },
+    ...(data ? [{ icon: Database, label: t('转成数据库'), run: () => toDatabase(e, ctx, data) }] : []),
     { icon: Palette, label: t('颜色'), disabled: !styled, children: [{ title: t('文字颜色') }, color('color', null), ...COLORS.map((c) => color('color', c)), { title: t('背景颜色') }, color('bg', null), ...COLORS.map((c) => color('bg', c))] },
     { icon: Columns2, label: t('分栏'), children: [2, 3, 4].map((c) => ({ label: t('{n} 栏', { n: c }), run: go(() => turnInto(e.state, currentRange(e.state)!, { type: 'columns', attrs: { count: c } })) })) },
     ...(alignable ? [{ icon: AlignLeft, label: t('对齐'), children: ([[null, t('左对齐')], ['center', t('居中')], ['right', t('右对齐')]] as const).map(([v, label]) => ({ label, checked: (first.attrs.align ?? null) === v, run: go(() => setBlockAttr(e.state, currentRange(e.state)!, 'align', v)) })) }] : []),

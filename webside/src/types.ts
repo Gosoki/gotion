@@ -60,12 +60,14 @@ export interface Prop {
   deleted_at?: number
 }
 
-export type ViewType = 'table' | 'board' | 'list' | 'gallery' | 'calendar' | 'timeline' | 'chart' | 'form' | 'feed' | 'map'
+export type ViewType = 'table' | 'board' | 'list' | 'gallery' | 'calendar' | 'timeline' | 'chart' | 'form' | 'feed' | 'map' | 'dashboard'
 
 export interface FilterRule { id?: string; prop: string; op: string; value?: any }
 export interface FilterGroup { id?: string; and?: FilterNode[]; or?: FilterNode[] }
 export type FilterNode = FilterRule | FilterGroup
 export interface SortRule { prop: string; dir: 'asc' | 'desc' }
+
+export interface Widget { id: string; db: string; w: number; h: number }
 
 export interface ViewConfig {
   filter?: FilterGroup
@@ -93,6 +95,10 @@ export interface ViewConfig {
   week_start?: 0 | 1
   depends_on?: string
   chart?: Record<string, any>
+  /** 仪表盘：每个组件是某个数据库的一组视图（host_id = 组件 id） */
+  widgets?: Widget[]
+  /** 仪表盘的共同筛选：对所有含有同名同类属性的组件生效 */
+  globals?: (FilterRule & { db: string })[]
   open_in?: 'side' | 'center' | 'full'
   public?: boolean
   [k: string]: any

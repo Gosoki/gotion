@@ -4,16 +4,15 @@ import { ArrowDownUp, ArrowUp, ArrowDown, ChevronDown, GripVertical, Plus, Trash
 import { computed, ref, watch } from 'vue'
 import { t } from '@/lib/i18n'
 import { shortId } from '@/lib/ids'
-import { member } from '@/store/records'
 import { openMenu, type MenuItem } from '@/store/ui'
-import { page, pageTitle } from '@/store/workspace'
 import type { FilterGroup, FilterNode, FilterRule, Prop, SortRule } from '@/types'
 import Popover from '@/ui/Popover.vue'
 import { useDb } from './ctx'
-import { countRules, dateRelLabel, isActive, isGroup, kindOf, NO_VALUE, opLabel, OPS, optionOf, statusGroup } from './engine'
+import { countRules, isActive, isGroup, kindOf, opLabel, OPS } from './engine'
 import FilterGroupEditor from './FilterGroupEditor.vue'
 import FilterValue from './FilterValue.vue'
 import { PROP_ICONS } from './icons'
+import { ruleText } from './ruleText'
 
 const db = useDb()
 const f = computed<FilterGroup>(() => db.config.value.filter ?? { and: [] }), sorts = computed(() => db.config.value.sorts ?? [])
@@ -27,23 +26,7 @@ const propOf = (r: FilterRule) => db.d.props.get(r.prop)
 /** 旧数据里的条件可能没有 id：补上，胶囊才能逐个编辑 */
 watch(list, (l) => { if (l.some((n) => !n.id) && db.structural.value) save(l.map((n) => (n.id ? n : { ...n, id: shortId() }))) }, { immediate: true })
 
-function text(r: FilterRule): string {
-  const p = propOf(r)
-  if (!p) return t('属性已删除')
-  const k = kindOf(p)
-  if (!isActive(r)) return p.name
-  if (NO_VALUE.has(r.op)) return `${p.name} ${opLabel(r.op, k)}`
-  const a = Array.isArray(r.value) ? r.value : [r.value]
-  let v: string
-  if (k === 'select' || p.type === 'multi_select') v = a.map((x: string) => (x.startsWith?.('group:') ? statusGroup(x.slice(6)) : (optionOf(p, x)?.name ?? '?'))).join(', ')
-  else if (['person', 'created_by', 'updated_by'].includes(p.type)) v = a.map((x: string) => (x === 'me' ? t('我') : (member(x)?.name ?? '?'))).join(', ')
-  else if (k === 'multi') v = a.map((x: string) => pageTitle(page(x))).join(', ')
-  else if (k === 'check') v = r.value ? t('已勾选') : t('未勾选')
-  else if (r.op === 'within') { const one = r.value.dir === 'this', u = ({ day: one ? t('天¦本') : t('天¦单位'), week: one ? t('周¦本') : t('周¦单位'), month: one ? t('月¦本') : t('月¦单位'), year: one ? t('年¦本') : t('年¦单位') } as Record<string, string>)[r.value.unit]; v = r.value.dir === 'this' ? t('本{u}', { u: u! }) : r.value.dir === 'past' ? t('过去 {n} {u}', { n: r.value.n ?? 1, u: u! }) : t('未来 {n} {u}', { n: r.value.n ?? 1, u: u! }) } else if (k === 'date') v = a.map((x: string) => dateRelLabel(x)).join(' – ')
-  else v = String(r.value)
-  const op = ['is', 'contains', 'eq', 'within', 'between'].includes(r.op) ? ':' : ' ' + opLabel(r.op, k)
-  return `${p.name}${op} ${v}`
-}
+const text = (r: FilterRule) => ruleText(r, propOf(r))
 function add(p: Prop, el: Element) {
   const r: FilterRule = { id: shortId(), prop: p.id, op: OPS[kindOf(p)][0]!, ...(kindOf(p) === 'check' ? { value: true } : {}) }
   save([...list.value, r])

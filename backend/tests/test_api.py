@@ -480,6 +480,21 @@ def test_markdown_embeds_database(owner):
         assert [n["type"] for n in ydoc.to_json(ydoc.load_state(db, p))["content"]] == ["paragraph", "database", "paragraph"]
 
 
+def test_duplicate_dashboard(owner):
+    d, other = owner.database("主表"), owner.database("别的表")
+    v, w1, w2 = new_id(), new_id(), new_id()
+    owner.tx({"op": "view.create", "id": v, "database_id": d, "name": "总览", "type": "dashboard", "config": {"widgets": [{"id": w1, "db": d, "w": 6, "h": 300}, {"id": w2, "db": other, "w": 6, "h": 300}], "globals": [{"id": "g", "db": d, "prop": "title", "op": "contains", "value": "x"}]}},
+             {"op": "view.create", "id": new_id(), "database_id": d, "host_id": w1, "name": "甲", "type": "table"}, {"op": "view.create", "id": new_id(), "database_id": other, "host_id": w2, "name": "乙", "type": "table"})
+    n = new_id()
+    owner.tx({"op": "page.duplicate", "id": d, "new_id": n})
+    views = owner.get(f"/databases/{n}")["views"]
+    c = next(x for x in views if x["type"] == "dashboard")["config"]
+    a, b = c["widgets"]
+    assert (a["db"], b["db"], c["globals"][0]["db"]) == (n, other, n) and not {a["id"], b["id"]} & {w1, w2}
+    assert [x["name"] for x in views if x["host_id"] == a["id"]] == ["甲"]
+    assert [x["name"] for x in owner.get(f"/databases/{other}")["views"] if x["host_id"] == b["id"]] == ["乙"]
+
+
 def test_place(owner):
     from app.values import clean, parse_place
     assert parse_place("江の島 (35.2997, 139.4801)") == {"name": "江の島", "lat": 35.2997, "lng": 139.4801}

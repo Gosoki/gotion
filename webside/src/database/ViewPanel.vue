@@ -7,10 +7,11 @@ import { t } from '@/lib/i18n'
 import { newId, posBetween, shortId } from '@/lib/ids'
 import { copyText, download } from '@/lib/util'
 import { pageUrl } from '@/store/nav'
+import { dbState, dbViews } from '@/store/records'
 import { commit } from '@/store/tx'
 import { panels, prefs, toast } from '@/store/ui'
 import { can, viewLabel } from '@/store/workspace'
-import type { ViewConfig, ViewType } from '@/types'
+import type { Op, ViewConfig, ViewType, Widget } from '@/types'
 import { defaultConfig, useDb } from './ctx'
 import { countRules, GROUPABLE, kindOf, OPS } from './engine'
 import FilterGroupEditor from './FilterGroupEditor.vue'
@@ -24,7 +25,7 @@ const props = defineProps<{ start?: string }>()
 const stack = ref<string[]>(props.start ? [props.start] : []), at = computed(() => stack.value.at(-1) ?? '')
 const go = (p: string) => stack.value.push(p)
 const c = db.config, v = db.view, T = db.type
-const TYPES: ViewType[] = ['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'map', 'chart', 'form', 'feed']
+const TYPES = (['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'map', 'chart', 'dashboard', 'form', 'feed'] as ViewType[]).filter((x) => !db.tile || !['dashboard', 'form'].includes(x))
 const TITLE = computed<Record<string, string>>(() => ({ layout: t('布局'), props: t('属性'), group: t('分组'), subgroup: t('二级分组'), colors: t('条件配色'), db: t('数据库') }))
 const val = (e: Event) => (e.target as HTMLInputElement).value
 const groupProps = computed(() => db.props.value.filter((p) => GROUPABLE.includes(p.type) && (T.value !== 'board' || !['title', 'text', 'url', 'email', 'phone'].includes(p.type))))
@@ -36,7 +37,13 @@ function setType(x: ViewType) {
   void commit({ op: 'view.update', id: v.value.id, set: { type: x, config: patch, ...(renamed ? { name: viewLabel(x) } : {}) } }, { label: t('更改布局') })
 }
 const rename = (s: string) => { if (v.value && s.trim() && s.trim() !== v.value.name) void commit({ op: 'view.update', id: v.value.id, set: { name: s.trim() } }, { label: t('重命名视图') }) }
-function duplicate() { const id = newId(), x = v.value!, i = db.views.value.indexOf(x); void commit({ op: 'view.create', id, database_id: db.id, host_id: x.host_id, name: `${x.name} (1)`, type: x.type, config: { ...x.config, ...c.value }, position: posBetween(x.position, db.views.value[i + 1]?.position) }, { label: t('复制视图') }); db.select(id); emit('close') }
+/** 复制仪表盘时，每个组件的视图也各复制一份，两边互不影响 */
+function cloneWidgets(l?: Widget[]) {
+  const ops: Op[] = []
+  return { ops, list: l?.map((w) => { const id = newId(); for (const x of dbViews(dbState(w.db), w.id)) ops.push({ op: 'view.create', id: newId(), database_id: w.db, host_id: id, name: x.name, type: x.type, config: x.config, position: x.position }); return { ...w, id } }) }
+}
+function duplicate() { const id = newId(), x = v.value!, i = db.views.value.indexOf(x); const w = cloneWidgets(c.value.widgets)
+  void commit([...w.ops, { op: 'view.create', id, database_id: db.id, host_id: x.host_id, name: `${x.name} (1)`, type: x.type, config: { ...x.config, ...c.value, ...(w.list ? { widgets: w.list } : {}) }, position: posBetween(x.position, db.views.value[i + 1]?.position) }], { label: t('复制视图') }); db.select(id); emit('close') }
 function remove() { if (db.views.value.length < 2) { toast(t('至少要保留一个视图')); return } const id = v.value!.id; db.select(db.views.value.find((x) => x.id !== id)!.id); void commit({ op: 'view.delete', id }, { label: t('删除视图') }); emit('close') }
 const setG = (x: Record<string, any>) => db.set({ group: { ...c.value.group!, ...x } }, t('调整分组'))
 type Rule = NonNullable<ViewConfig['colors']>[number]
@@ -66,11 +73,11 @@ const canLock = computed(() => can(db.id, 'edit'))
     <template v-if="!at && v">
       <div class="row nm"><component :is="VIEW_ICONS[T]" :size="17" class="dim" /><input class="input sm" :value="v.name" :readonly="!db.structural.value" :aria-label="t('视图名称')" @change="rename(val($event))" @keydown.enter="($event.target as HTMLInputElement).blur()"></div>
       <button v-if="db.structural.value" class="opt" @click="go('layout')"><component :is="VIEW_ICONS[T]" :size="16" /><span>{{ t('布局') }}</span><em>{{ viewLabel(T) }}</em><ChevronRight :size="14" /></button>
-      <button v-if="T !== 'chart' && T !== 'form'" class="opt" @click="go('props')"><Eye :size="16" /><span>{{ t('属性') }}</span><em>{{ t('显示 {n} 个', { n: db.shown.value.length }) }}</em><ChevronRight :size="14" /></button>
-      <button v-if="T !== 'form'" class="opt" @click="emit('filter'); emit('close')"><ListFilter :size="16" /><span>{{ t('筛选') }}</span><em>{{ countRules(c.filter) || '' }}</em><ChevronRight :size="14" /></button>
-      <button v-if="!['form', 'chart'].includes(T)" class="opt" @click="emit('sort'); emit('close')"><ArrowDownUp :size="16" /><span>{{ t('排序') }}</span><em>{{ c.sorts?.length || '' }}</em><ChevronRight :size="14" /></button>
+      <button v-if="!['chart', 'form', 'dashboard'].includes(T)" class="opt" @click="go('props')"><Eye :size="16" /><span>{{ t('属性') }}</span><em>{{ t('显示 {n} 个', { n: db.shown.value.length }) }}</em><ChevronRight :size="14" /></button>
+      <button v-if="!['form', 'dashboard'].includes(T)" class="opt" @click="emit('filter'); emit('close')"><ListFilter :size="16" /><span>{{ t('筛选') }}</span><em>{{ countRules(c.filter) || '' }}</em><ChevronRight :size="14" /></button>
+      <button v-if="!['form', 'chart', 'dashboard'].includes(T)" class="opt" @click="emit('sort'); emit('close')"><ArrowDownUp :size="16" /><span>{{ t('排序') }}</span><em>{{ c.sorts?.length || '' }}</em><ChevronRight :size="14" /></button>
       <button v-if="['table', 'board', 'list', 'gallery', 'timeline'].includes(T)" class="opt" @click="go('group')"><GroupIcon :size="16" /><span>{{ t('分组') }}</span><em class="ellipsis">{{ group?.name ?? t('无') }}</em><ChevronRight :size="14" /></button>
-      <button v-if="!['chart', 'form', 'feed'].includes(T)" class="opt" @click="go('colors')"><PaintBucket :size="16" /><span>{{ t('条件配色') }}</span><em>{{ c.colors?.length || '' }}</em><ChevronRight :size="14" /></button>
+      <button v-if="!['chart', 'form', 'feed', 'dashboard'].includes(T)" class="opt" @click="go('colors')"><PaintBucket :size="16" /><span>{{ t('条件配色') }}</span><em>{{ c.colors?.length || '' }}</em><ChevronRight :size="14" /></button>
       <template v-if="db.structural.value">
         <button class="opt" @click="emit('automations'); emit('close')"><Zap :size="16" /><span>{{ t('自动化') }}</span><ChevronRight :size="14" /></button>
         <button class="opt" @click="go('db')"><SlidersHorizontal :size="16" /><span>{{ t('数据库') }}</span><em>{{ t('子项、锁定、导入导出') }}</em><ChevronRight :size="14" /></button>
@@ -97,7 +104,7 @@ const canLock = computed(() => can(db.id, 'edit'))
         <label v-if="T === 'calendar'" class="opt"><span>{{ t('每周从') }}</span><select class="input sm" :value="prefs.weekStart" @change="prefs.weekStart = Number(val($event)) as 0 | 1"><option :value="1">{{ t('周一开始') }}</option><option :value="0">{{ t('周日开始') }}</option></select></label>
       </template>
       <label v-if="T === 'map'" class="opt"><span>{{ t('地点依据') }}</span><select class="input sm" :value="c.place ?? ''" @change="db.set({ place: val($event) })"><option value="" disabled>{{ t('选择…') }}</option><option v-for="p in db.props.value.filter((x) => x.type === 'place')" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
-      <label v-if="!['chart', 'form'].includes(T)" class="opt"><PanelRight :size="16" /><span>{{ t('条目打开方式') }}</span><select class="input sm" :value="c.open_in ?? ''" @change="db.set({ open_in: (val($event) || undefined) as any })"><option value="">{{ t('默认') }}</option><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
+      <label v-if="!['chart', 'form', 'dashboard'].includes(T)" class="opt"><PanelRight :size="16" /><span>{{ t('条目打开方式') }}</span><select class="input sm" :value="c.open_in ?? ''" @change="db.set({ open_in: (val($event) || undefined) as any })"><option value="">{{ t('默认') }}</option><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
     </template>
 
     <PropsList v-else-if="at === 'props'" @edit="go('p:' + $event)" />

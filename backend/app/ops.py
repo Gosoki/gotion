@@ -14,7 +14,7 @@ from .perms import CONTENT, EDIT, FULL, MAX_DEPTH, NONE, VIEW, Access, chunks, d
 from .util import POS_RE, new_id, now, pos_between, valid_id
 from .values import LINK, OptionPool, clean, convert, to_plain, TYPES
 
-VIEW_TYPES = {"table", "board", "list", "gallery", "calendar", "timeline", "chart", "form", "feed", "map"}
+VIEW_TYPES = {"table", "board", "list", "gallery", "calendar", "timeline", "chart", "form", "feed", "map", "dashboard"}
 OPTIONISH = {"select", "status", "multi_select"}
 MAX_OPS = 5000
 TITLE_MAX = 2000
@@ -595,15 +595,30 @@ class Tx:
         for n in ydoc.walk(js):
             h = (n.get("attrs") or {}).get("hostId") if n.get("type") == "database" else None
             if h:
-                out[h] = new_id()
-                for v in list(self.db.scalars(select(DbView).where(DbView.host_id == h))):
-                    if v.database_id not in mapping and self.access.role(v.database_id) < VIEW:
-                        continue  # 看不到来源数据库：不在上面留视图，也不把它的配置带出来
-                    target = mapping.get(v.database_id, v.database_id)
-                    nv = DbView(id=new_id(), database_id=target, host_id=out[h], name=v.name, type=v.type, config=dict(v.config or {}), position=v.position, created_by=self.user)
-                    self.db.add(nv)
-                    self.views[nv.id] = nv
+                out[h] = self._copy_hosted(h, mapping)
         return out
+
+    def _copy_hosted(self, host: str, mapping: dict, widget: bool = False) -> str:
+        """把某个宿主（链接视图块、仪表盘组件）名下的视图复制到新的宿主。组件里不会再有仪表盘，不往下找。"""
+        nid = new_id()
+        for v in list(self.db.scalars(select(DbView).where(DbView.host_id == host))):
+            if v.database_id not in mapping and self.access.role(v.database_id) < VIEW:
+                continue  # 看不到来源数据库：不在上面留视图，也不把它的配置带出来
+            nv = DbView(id=new_id(), database_id=mapping.get(v.database_id, v.database_id), host_id=nid, name=v.name, type=v.type, config=dict(v.config or {}) if widget else self._copy_config(v, mapping), position=v.position, created_by=self.user)
+            self.db.add(nv)
+            self.views[nv.id] = nv
+        return nid
+
+    def _copy_config(self, v: DbView, mapping: dict) -> dict:
+        """仪表盘的组件各有自己的视图：副本要用自己的一份，否则改一边会动到另一边。"""
+        cfg = dict(v.config or {})
+        if v.type != "dashboard":
+            return cfg
+        ws = [w for w in cfg.get("widgets") or () if isinstance(w, dict) and w.get("id")]
+        dbs = {w.get("db") for w in ws}
+        cfg["widgets"] = [{**w, "id": self._copy_hosted(w["id"], mapping, True), "db": mapping.get(w.get("db"), w.get("db"))} for w in ws]
+        cfg["globals"] = [{**g, "db": mapping.get(g.get("db"), g.get("db"))} for g in cfg.get("globals") or () if isinstance(g, dict) and g.get("db") in dbs]
+        return cfg
 
     def _clone_doc(self, src: str, dst: str, mapping: dict, hosts: dict, file_map: dict | None = None) -> None:
         state = ydoc.load_state(self.db, src)
@@ -679,7 +694,7 @@ class Tx:
                         cfg.pop("mirror_id", None)  # 指向副本之外的库：退化成单向，不去改动别人的数据
                 db.add(DbProperty(database_id=nd, id=s.id, name=s.name, type=s.type, config=cfg, description=s.description, position=s.position))
             for v in list(db.scalars(select(DbView).where(DbView.database_id == d, DbView.host_id.is_(None)))):
-                db.add(DbView(id=new_id(), database_id=nd, host_id=None, name=v.name, type=v.type, config=dict(v.config or {}), position=v.position, created_by=self.user))
+                db.add(DbView(id=new_id(), database_id=nd, host_id=None, name=v.name, type=v.type, config=self._copy_config(v, mapping), position=v.position, created_by=self.user))
         db.flush()
         for old_id, n in out.items():
             if db.get(Doc, old_id):

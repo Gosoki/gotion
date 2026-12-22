@@ -15,7 +15,7 @@ import { can, createPage, loadDatabase, pageTitle, useDatabase, viewLabel } from
 import type { Prop, ViewType } from '@/types'
 import PageIcon from '@/ui/PageIcon.vue'
 import Popover from '@/ui/Popover.vue'
-import { createDb, DB } from './ctx'
+import { createDb, DB, TILE } from './ctx'
 import { countRules, kindOf, OPS } from './engine'
 import FilterBar from './FilterBar.vue'
 import { VIEW_ICONS } from './icons'
@@ -24,25 +24,29 @@ import ViewPanel from './ViewPanel.vue'
 
 const LAYOUT: Record<ViewType, any> = {
   table: TableView, board: defineAsyncComponent(() => import('./BoardView.vue')), list: defineAsyncComponent(() => import('./ListView.vue')), gallery: defineAsyncComponent(() => import('./GalleryView.vue')), calendar: defineAsyncComponent(() => import('./CalendarView.vue')),
-  timeline: defineAsyncComponent(() => import('./TimelineView.vue')), chart: defineAsyncComponent(() => import('./ChartView.vue')), form: defineAsyncComponent(() => import('./FormView.vue')), feed: defineAsyncComponent(() => import('./FeedView.vue')), map: defineAsyncComponent(() => import('./MapView.vue')),
+  timeline: defineAsyncComponent(() => import('./TimelineView.vue')), chart: defineAsyncComponent(() => import('./ChartView.vue')), form: defineAsyncComponent(() => import('./FormView.vue')), feed: defineAsyncComponent(() => import('./FeedView.vue')), dashboard: defineAsyncComponent(() => import('./DashboardView.vue')), map: defineAsyncComponent(() => import('./MapView.vue')),
 }
 const Automations = defineAsyncComponent(() => import('./Automations.vue'))
 const p = defineProps<{ id: string; host?: string | null; full?: boolean; editable?: boolean }>()
 const openMode = inject<ComputedRef<OpenMode>>('openMode', computed(() => 'full' as const))
-const db = createDb({ id: p.id, host: p.host, full: p.full, editable: () => p.editable !== false, openMode: () => openMode.value })
+const tile = inject(TILE, null)
+provide(TILE, null as any)  // 只对这一层有效，不传给更里面的视图
+const db = createDb({ id: p.id, host: p.host, full: p.full, editable: () => p.editable !== false, openMode: () => openMode.value, tile })
 provide(DB, db)
 let off: (() => void) | undefined
 onMounted(() => { off = useDatabase(p.id) })
 onUnmounted(() => off?.())
 /** 引用别处的数据库：第一次可编辑地显示时，给这个块建一份自己的视图 */
-watch(() => db.d.state.status === 'ready' && p.host && p.editable && !db.views.value.some((v) => v.host_id === p.host), (need) => {
+const settled = ref(!tile)  // 仪表盘组件的视图是和组件一起建的，等一会儿还没有才补
+if (tile) { const wait = setTimeout(() => { settled.value = true }, 5000); onUnmounted(() => clearTimeout(wait)) }
+watch(() => settled.value && db.d.state.status === 'ready' && p.host && p.editable && !db.views.value.some((v) => v.host_id === p.host), (need) => {
   const v = need ? db.views.value[0] : undefined
   if (v) void commit({ op: 'view.create', id: newId(), database_id: p.id, host_id: p.host, name: v.name, type: v.type, config: { ...v.config }, position: 'V' }, { undo: false })
 }, { immediate: true })
 
 const comments = ref<Record<string, number>>({})
 const layout = ref<any>(null), bar = ref<InstanceType<typeof FilterBar> | null>(null), panel = ref<{ el: Element; start?: string } | null>(null), showBar = ref(false), autos = ref(false), searching = ref(false), root = ref<HTMLElement | null>(null)
-onMounted(() => { if (session.user) get(`/databases/${p.id}/comment-counts`).then((c) => { comments.value = c }).catch(() => {}) })
+onMounted(() => { if (session.user && (db.page.value?.created_at ?? 0) < Date.now() - 10_000) get(`/databases/${p.id}/comment-counts`).then((c) => { comments.value = c }).catch(() => {}) })
 const rules = computed(() => countRules(db.config.value.filter)), sorts = computed(() => db.config.value.sorts?.length ?? 0)
 watch(() => db.view.value?.id, () => { showBar.value = rules.value + sorts.value > 0 }, { immediate: true })
 function onFilter(e: MouseEvent) { if (rules.value) { showBar.value = !showBar.value; return } showBar.value = true; const el = e.currentTarget as Element; void nextTick(() => bar.value?.addFilter({ ...fake(el) } as any)) }
@@ -56,7 +60,7 @@ const rename = (e: Event) => void commit({ op: 'page.update', id: p.id, set: { t
 // ── 视图标签 ─────────────────────────────────────────────
 const tabs = computed(() => db.views.value), dragTab = ref(''), overTab = ref('')
 function dropTab() { const l = tabs.value.filter((v) => v.id !== dragTab.value), i = l.findIndex((v) => v.id === overTab.value); if (dragTab.value && i >= 0 && dragTab.value !== overTab.value) { const from = tabs.value.findIndex((v) => v.id === dragTab.value), to = tabs.value.findIndex((v) => v.id === overTab.value), at = to > from ? i + 1 : i; void commit({ op: 'view.update', id: dragTab.value, set: { position: posBetween(l[at - 1]?.position, l[at]?.position) } }, { label: t('调整视图顺序') }) } dragTab.value = overTab.value = '' }
-const VIEWS: ViewType[] = ['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'map', 'chart', 'form', 'feed']
+const VIEWS = (['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'map', 'chart', 'dashboard', 'form', 'feed'] as ViewType[]).filter((x) => !tile || !['dashboard', 'form'].includes(x))
 const addView = (e: MouseEvent) => openMenu(e, VIEWS.map((v): MenuItem => ({ icon: VIEW_ICONS[v], label: viewLabel(v), run: () => { db.addView(v) } })), { width: 190 })
 const allViews = (e: MouseEvent) => openMenu(e, tabs.value.map((v) => ({ icon: VIEW_ICONS[v.type], label: v.name || viewLabel(v.type), checked: v.id === db.view.value?.id, run: () => db.select(v.id) })).concat(db.structural.value ? [{ divider: true }, { icon: Plus, label: t('新建视图'), children: VIEWS.map((v) => ({ icon: VIEW_ICONS[v], label: viewLabel(v), run: () => { db.addView(v) } })) }] as any : []))
 function clickTab(e: MouseEvent, id: string) { if (id === db.view.value?.id) panel.value = { el: e.currentTarget as Element }; else db.select(id) }
@@ -80,25 +84,27 @@ const iconsOf = (v: ViewType) => VIEW_ICONS[v]
 </script>
 
 <template>
-  <div ref="root" class="dbv" :class="{ full }">
+  <div ref="root" class="dbv" :class="{ full, tile }">
     <div ref="barEl" class="bar">
-      <div v-if="!full" class="ttl"><PageIcon v-if="db.page.value?.icon" :icon="db.page.value.icon" :size="20" /><input v-if="db.structural.value" class="nm" :value="db.page.value?.title" :placeholder="t('未命名数据库')" :aria-label="t('数据库名称')" @change="rename" @keydown.enter="!$event.isComposing && ($event.target as HTMLInputElement).blur()"><b v-else class="ellipsis">{{ pageTitle(db.page.value) }}</b><button v-tip="t('打开为整页')" class="icon-btn sm go" @click="openPage(id, openMode)"><ArrowUpRight :size="15" /></button></div>
+      <div v-if="!full && !tile" class="ttl"><PageIcon v-if="db.page.value?.icon" :icon="db.page.value.icon" :size="20" /><input v-if="db.structural.value" class="nm" :value="db.page.value?.title" :placeholder="t('未命名数据库')" :aria-label="t('数据库名称')" @change="rename" @keydown.enter="!$event.isComposing && ($event.target as HTMLInputElement).blur()"><b v-else class="ellipsis">{{ pageTitle(db.page.value) }}</b><button v-tip="t('打开为整页')" class="icon-btn sm go" @click="openPage(id, openMode)"><ArrowUpRight :size="15" /></button></div>
       <div class="line">
-        <div class="tabs" role="tablist">
+        <button v-if="tile && tabs.length < 2" class="tname" :title="pageTitle(db.page.value)" @click="panel = { el: $event.currentTarget as Element }"><b class="ellipsis">{{ db.view.value?.name || viewLabel(db.type.value) }}</b><small class="ellipsis">{{ pageTitle(db.page.value) }}</small></button>
+        <div v-else class="tabs" role="tablist">
           <template v-if="!compact"><button v-for="v in tabs" :key="v.id" role="tab" class="tab" :aria-selected="v.id === db.view.value?.id" :class="{ on: v.id === db.view.value?.id, over: overTab === v.id && dragTab }" :draggable="db.structural.value" @click="clickTab($event, v.id)" @contextmenu.prevent="db.select(v.id); panel = { el: $event.currentTarget as Element }" @dragstart="dragTab = v.id" @dragover="dragTab && ($event.preventDefault(), overTab = v.id)" @drop.prevent="dropTab" @dragend="dragTab = overTab = ''"><component :is="iconsOf(v.type)" :size="15" /><span class="ellipsis">{{ v.name || viewLabel(v.type) }}</span></button><button v-if="db.structural.value" v-tip="t('新建视图')" class="icon-btn sm addv" @click="addView"><Plus :size="16" /></button></template>
           <button v-else-if="db.view.value" class="tab on" @click="allViews"><component :is="iconsOf(db.view.value.type)" :size="15" /><span class="ellipsis">{{ db.view.value.name || viewLabel(db.view.value.type) }}</span><ChevronDown :size="13" /></button>
         </div>
         <span class="grow" />
-        <div class="tools">
-          <label v-if="searching || db.quick.value" class="find"><Search :size="14" /><input v-model="db.quick.value" :placeholder="t('在视图中查找')" autofocus @vue:mounted="({ el }: any) => el.focus()" @keydown.esc.stop="db.quick.value = ''; searching = false" @blur="searching = false"><button v-if="db.quick.value" :aria-label="t('清除')" @mousedown.prevent="db.quick.value = ''"><X :size="13" /></button></label>
-          <button v-else v-tip="t('查找')" class="icon-btn" @click="searching = true"><Search :size="16" /></button>
-          <template v-if="db.type.value !== 'form'"><button v-tip="t('筛选')" class="icon-btn" :class="{ active: rules }" @click="onFilter"><ListFilter :size="16" /></button><button v-if="db.type.value !== 'chart'" v-tip="t('排序')" class="icon-btn" :class="{ active: sorts }" @click="onSort"><ArrowDownUp :size="16" /></button></template>
-          <button v-if="db.structural.value && !isMobile" v-tip="t('自动化')" class="icon-btn" @click="autos = true"><Zap :size="16" /></button>
-          <button v-tip="t('视图设置')" class="icon-btn" @click="panel = { el: $event.currentTarget as Element }"><component :is="isMobile ? Ellipsis : SlidersHorizontal" :size="16" /></button>
-          <div v-if="db.writable.value && can(id, 'content')" class="new"><button @click="add">{{ t('新建') }}</button><button :aria-label="t('模板')" @click="tplMenu"><ChevronDown :size="14" /></button></div>
+        <div class="tools" :class="{ slim: tile && isMobile }">
+          <label v-if="db.type.value !== 'dashboard' && (searching || db.quick.value)" class="find"><Search :size="14" /><input v-model="db.quick.value" :placeholder="t('在视图中查找')" autofocus @vue:mounted="({ el }: any) => el.focus()" @keydown.esc.stop="db.quick.value = ''; searching = false" @blur="searching = false"><button v-if="db.quick.value" :aria-label="t('清除')" @mousedown.prevent="db.quick.value = ''"><X :size="13" /></button></label>
+          <button v-else-if="db.type.value !== 'dashboard'" v-tip="t('查找')" class="icon-btn" @click="searching = true"><Search :size="16" /></button>
+          <template v-if="!['form', 'dashboard'].includes(db.type.value)"><button v-tip="t('筛选')" class="icon-btn" :class="{ active: rules }" @click="onFilter"><ListFilter :size="16" /></button><button v-if="db.type.value !== 'chart'" v-tip="t('排序')" class="icon-btn" :class="{ active: sorts }" @click="onSort"><ArrowDownUp :size="16" /></button></template>
+          <button v-if="db.structural.value && !isMobile && !tile" v-tip="t('自动化')" class="icon-btn" @click="autos = true"><Zap :size="16" /></button>
+          <button v-tip="t('视图设置')" class="icon-btn set" @click="panel = { el: $event.currentTarget as Element }"><component :is="isMobile ? Ellipsis : SlidersHorizontal" :size="16" /></button>
+          <button v-if="tile && db.writable.value" v-tip="t('新建')" class="icon-btn" @click="add"><Plus :size="17" /></button><button v-if="tile" v-tip="t('打开为整页')" class="icon-btn" @click="openPage(id, openMode)"><ArrowUpRight :size="16" /></button>
+          <div v-else-if="db.writable.value && can(id, 'content')" class="new"><button @click="add">{{ t('新建') }}</button><button :aria-label="t('模板')" @click="tplMenu"><ChevronDown :size="14" /></button></div>
         </div>
       </div>
-      <FilterBar v-show="showBar && db.type.value !== 'form'" ref="bar" />
+      <FilterBar v-show="showBar && !['form', 'dashboard'].includes(db.type.value)" ref="bar" />
     </div>
     <div v-if="db.d.state.status === 'error'" class="empty"><b>{{ t('数据库加载失败') }}</b><button class="btn" @click="loadDatabase(id, true)">{{ t('重试') }}</button></div>
     <div v-else-if="!db.view.value" class="sk"><div v-for="i in 6" :key="i" class="skeleton" /></div>
@@ -123,5 +129,9 @@ const iconsOf = (v: ViewType) => VIEW_ICONS[v]
 .sk { padding: 14px 56px; display: grid; gap: 10px; } .sk .skeleton { height: 26px; }
 @container (max-width: 820px) { .full > .bar { padding-inline: 32px; } }
 @media (max-width: 760px) { .full > .bar { padding-inline: 14px; } .find input { width: 90px; font-size: 16px; } }
+/* 仪表盘组件：标题和工具收成一行，工具在悬停时出现 */
+.tile > .bar { position: sticky; top: 0; left: 0; z-index: 8; padding: 6px 8px 0 14px; } .tile .line { min-height: 32px; } .tile > :not(.bar) { padding-inline: 14px !important; } .tile .tools { position: absolute; right: 8px; top: 6px; height: 32px; padding-left: 6px; background: var(--bg); opacity: 0; transition: opacity .12s; } .tile:hover .tools, .tile .tools:focus-within { opacity: 1; }
+.tname { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 14px; } .tname b { font-weight: 600; } .tname small { font-size: 12px; color: var(--fg-3); opacity: 0; transition: opacity .12s; } .tile:hover .tname small { opacity: 1; }
+@media (hover: none) { .tile .tools { opacity: 1; } .slim > :not(.set) { display: none; } }
 @media print { .tools, .addv { display: none; } }
 </style>

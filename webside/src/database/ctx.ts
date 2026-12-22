@@ -13,7 +13,7 @@ import { defaultsFrom, groupRows, hasActive, isGroup, matches, sortRows, viewRow
 export interface NewProp { name?: string; config?: any; after?: string; before?: string; show?: boolean }
 export interface NewRow { values?: Record<string, any>; title?: string; group?: Group; subgroup?: Group; after?: Page; before?: Page; top?: boolean; template?: string | null; open?: boolean | OpenMode; parent?: string }
 export interface DbCtx {
-  id: string; host: string | null; full: boolean; d: DbState
+  id: string; host: string | null; full: boolean; d: DbState; tile?: Tile | null
   page: ComputedRef<Page | undefined>
   views: ComputedRef<View[]>; view: ComputedRef<View | undefined>; config: ComputedRef<ViewConfig>; type: ComputedRef<ViewType>
   /** 能改结构（属性、视图） / 能改内容（行） */
@@ -35,6 +35,9 @@ export interface DbCtx {
 }
 export const DB: InjectionKey<DbCtx> = Symbol('db')
 export const useDb = () => inject(DB)!
+/** 放在仪表盘里时：内容区的高度，以及仪表盘的共同筛选折算到这张表上的规则 */
+export interface Tile { height: Ref<number>; rules: (d: DbState) => FilterRule[] }
+export const TILE: InjectionKey<Tile> = Symbol('tile')
 
 /** 表格默认显示全部属性，其余布局默认只显示标题，由用户挑 */
 const showsAll = (v: ViewType) => v === 'table'
@@ -52,7 +55,7 @@ export const defaultConfig = (type: ViewType, props: Prop[]): ViewConfig => {
   }
 }
 
-export function createDb(o: { id: string; host?: string | null; full?: boolean; editable: () => boolean; openMode: () => OpenMode }): DbCtx {
+export function createDb(o: { id: string; host?: string | null; full?: boolean; editable: () => boolean; openMode: () => OpenMode; tile?: Tile | null }): DbCtx {
   const d = dbState(o.id), router = useRouter(), host = o.host ?? null
   const page = computed(() => rec.get(o.id))
   // 引用块还没有自己的视图时，先借用原数据库的
@@ -82,7 +85,8 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
   const keep = shallowRef(new Set<string>())
   watch(() => [view.value?.id, config.value.filter, quick.value], () => { if (keep.value.size) keep.value = new Set() })
   const rows = computed(() => {
-    const base = viewRows(d, config.value, quick.value)
+    const c = config.value, more = o.tile?.rules(d) ?? []
+    const base = viewRows(d, more.length ? { ...c, filter: { and: [...(c.filter ? [c.filter] : []), ...more] } } : c, quick.value)
     if (!keep.value.size) return base
     const have = new Set(base.map((r) => r.id)), extra = [...keep.value].map((i) => rec.get(i)).filter((r): r is Page => !!r && !r.trashed_at && !have.has(r.id))
     return extra.length ? sortRows([...base, ...extra], config.value.sorts, d.props) : base
@@ -116,7 +120,8 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
     let position: string
     if (n.after) { const next = rows.value[rows.value.findIndex((r) => r.id === n.after!.id) + 1]; position = posBetween(n.after.position, next && next.position > n.after.position ? next.position : null) } else if (n.before) { const prev = rows.value[rows.value.findIndex((r) => r.id === n.before!.id) - 1]; position = posBetween(prev && prev.position < n.before.position ? prev.position : null, n.before.position) } else if (n.top) position = posBetween(null, all.reduce<string | null>((m, r) => (m === null || r.position < m ? r.position : m), null))
     else position = posBetween(all.reduce<string | null>((m, r) => (m === null || r.position > m ? r.position : m), null), null)
-    const vals: Record<string, any> = { ...defaultsFrom(config.value.filter, d.props), ...groupValues(n.group), ...groupValues(n.subgroup), ...n.values }
+    const more = o.tile?.rules(d)
+    const vals: Record<string, any> = { ...(more?.length ? defaultsFrom({ and: more }, d.props) : {}), ...defaultsFrom(config.value.filter, d.props), ...groupValues(n.group), ...groupValues(n.subgroup), ...n.values }
     const sub = page.value?.settings?.subitems
     if (n.parent && sub) vals[sub.parent] = [n.parent]
     for (const k of Object.keys(vals)) if (vals[k] === null || vals[k] === undefined || d.props.get(k)?.type === 'title') delete vals[k]
@@ -175,7 +180,7 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
     }
     return out
   }
-  return { id: o.id, host, full: !!o.full, d, page, views, view, config, type, structural, writable, props, shown, title, rows, groups, total, quick, editingRow, select, set, isLocal, resetLocal, create, open, toggleProp, isShown, addProp, addView, tint }
+  return { id: o.id, host, full: !!o.full, d, tile: o.tile, page, views, view, config, type, structural, writable, props, shown, title, rows, groups, total, quick, editingRow, select, set, isLocal, resetLocal, create, open, toggleProp, isShown, addProp, addView, tint }
 }
 
 export const propLabel = (x: PropType): string => ({
