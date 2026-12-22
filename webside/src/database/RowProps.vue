@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 数据库条目页面顶部的属性列表。 */
-import { ChevronDown, ChevronUp, Plus } from '@lucide/vue'
+import { ChevronDown, ChevronUp, EyeOff, Lock, Plus } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { posBetween, shortId } from '@/lib/ids'
@@ -20,7 +20,7 @@ import LinkMenu from './LinkMenu.vue'
 import { Draft } from './links'
 import PropPanel from './PropPanel.vue'
 import ValueEditor from './ValueEditor.vue'
-import { fromText, isEditable, Pool, rawOf, setValue } from './values'
+import { fromText, isEditable, limitText, Pool, rawOf, setValue } from './values'
 
 const p = defineProps<{ id: string; editable: boolean }>()
 const row = computed(() => rec.get(p.id)), dbId = rec.get(p.id)?.db_id ?? ''
@@ -54,7 +54,7 @@ function drop() { const l = all.value.filter((x) => x.id !== drag.value), i = l.
 <template>
   <div v-if="row" ref="root" class="rowprops">
     <div v-for="x in shown" :key="x.id" class="p" :data-p="x.id" :class="{ over: over === x.id && drag }" @dragover="drag && ($event.preventDefault(), over = x.id)" @drop.prevent="drop">
-      <button class="k" :title="x.description" :draggable="structural" @click="structural && (config = { x, el: $event.currentTarget as Element })" @dragstart="drag = x.id" @dragend="drag = over = ''"><component :is="PROP_ICONS[x.type]" :size="16" /><span class="ellipsis">{{ x.name }}</span></button>
+      <button class="k" :title="[x.description, limitText(x)].filter(Boolean).join('\n')" :draggable="structural" @click="structural && (config = { x, el: $event.currentTarget as Element })" @dragstart="drag = x.id" @dragend="drag = over = ''"><component :is="PROP_ICONS[x.type]" :size="16" /><span class="ellipsis">{{ x.name }}</span><component :is="x.config.restrict === 'hidden' ? EyeOff : Lock" v-if="x.config.restrict" :size="12" class="lk" :aria-label="limitText(x)" /></button>
       <textarea v-if="text === x.id" class="ti" rows="1" :inputmode="x.type === 'number' ? 'decimal' : undefined" @input="grow($event.target as HTMLTextAreaElement)" @blur="finish(x, $event.target as HTMLTextAreaElement)" @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), ($event.target as HTMLElement).blur())" @keydown.esc.stop="($event.target as HTMLElement).blur()" />
       <div v-else class="v" :class="{ off: !editable || (!isEditable(x) && x.type !== 'formula') }" tabindex="0" role="button" @click="edit(x, $event.currentTarget as HTMLElement)" @keydown.enter.self.prevent="edit(x, $event.currentTarget as HTMLElement)" @keydown.space.self.prevent="edit(x, $event.currentTarget as HTMLElement)" @keydown.down.self.prevent="nextField(x, 1)" @keydown.up.self.prevent="nextField(x, -1)"><Cell v-if="!isEmpty(safeValue(row, x)) || ['checkbox', 'button', 'formula', 'status'].includes(x.type)" :row="row" :prop="x" wrap links big :writable="editable" @toggle="setValue(id, x, !rawOf(row!, x))" /><span v-else class="em">{{ t('空') }}</span></div>
     </div>

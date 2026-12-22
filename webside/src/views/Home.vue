@@ -9,11 +9,11 @@ import { coverStyle } from '@/page/covers'
 import { thumb } from '@/store/files'
 import { clickMode, openPage } from '@/store/nav'
 import { pageMenu } from '@/store/pageMenu'
-import { listed, member, putPage, rec, ws } from '@/store/records'
+import { isLocked, listed, member, putPage, rec, ws } from '@/store/records'
 import { session } from '@/store/session'
 import { onConnected } from '@/store/socket'
 import { commit } from '@/store/tx'
-import { isMobile, openMenu, panels, prefs } from '@/store/ui'
+import { isMobile, openMenu, panels, prefs, toast } from '@/store/ui'
 import { createPage, databaseOp, pageTitle } from '@/store/workspace'
 import type { Page, Prop } from '@/types'
 import Avatar from '@/ui/Avatar.vue'
@@ -45,6 +45,7 @@ const NAMES = () => [t('已逾期'), t('今天'), t('7 天内'), t('以后'), t(
 const groups = computed(() => NAMES().map((name, i) => ({ name, i, list: tasks.value.filter((x) => x.bucket === i) })).filter((g) => g.list.length))
 function toggle(x: Task) {
   const to = (g: string) => x.st!.config.options.find((o: any) => (o.group ?? 'todo') === g)?.id ?? null, set = x.st ? { [x.st.id]: x.done ? to('todo') : to('done') } : { [x.cb!.id]: x.done ? null : true }
+  if (isLocked((x.st ?? x.cb)!)) { toast(t('「{name}」只有能改结构的人能改', { name: (x.st ?? x.cb)!.name })); return }
   kept.add(x.row.id)  // 勾完先留在原地，方便反悔；下次打开首页才消失
   void commit({ op: 'page.props', id: x.row.id, set }, { label: t('更改任务状态') })
 }

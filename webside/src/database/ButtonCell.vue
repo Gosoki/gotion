@@ -3,6 +3,7 @@ import { Zap } from '@lucide/vue'
 import { ref } from 'vue'
 import { post } from '@/lib/api'
 import { t } from '@/lib/i18n'
+import { isLocked } from '@/store/records'
 import { absorb } from '@/store/tx'
 import { toast, toastError } from '@/store/ui'
 import type { Page, Prop } from '@/types'
@@ -15,6 +16,6 @@ async function run() {
 }
 </script>
 
-<template><button class="btn sm" :disabled="busy" @click.stop="run"><Zap :size="13" /><span class="ellipsis">{{ prop.config.label || prop.name }}</span></button></template>
+<template><button class="btn sm" :disabled="busy || isLocked(prop)" @click.stop="run"><Zap :size="13" /><span class="ellipsis">{{ prop.config.label || prop.name }}</span></button></template>
 
 <style scoped>.btn { height: 24px; max-width: 100%; }</style>

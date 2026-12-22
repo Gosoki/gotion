@@ -96,6 +96,8 @@ class Exporter:
     def schema(self, db_id: str) -> list[DbProperty]:
         if db_id not in self._schemas:
             self._schemas[db_id] = list(self.db.scalars(select(DbProperty).where(DbProperty.database_id == db_id, DbProperty.deleted_at.is_(None)).order_by(DbProperty.position)))
+            hide = self.a.hidden(db_id)
+            self._schemas[db_id] = [s for s in self._schemas[db_id] if s.id not in hide]
         return self._schemas[db_id]
 
     def cell(self, p: Page, s: DbProperty) -> str:

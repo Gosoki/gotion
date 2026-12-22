@@ -13,6 +13,8 @@ _KEEP = {"id", "workspace_id", "parent_id", "kind", "title", "position", "create
 def page_row(row) -> dict:
     out = {}
     for k, v in zip(_NAMES, row):
+        if k == "props" and not out.get("db_id"):
+            continue  # 移出数据库的页面还留着原来的列值（移回去时用），但不对外给
         if k in _KEEP:
             out[k] = v
         elif k == "inherit":

@@ -13,7 +13,7 @@ import { thumb } from '@/store/files'
 import { openPage } from '@/store/nav'
 import { backlinksOf } from '@/store/backlinks'
 import { mapLink } from '@/store/places'
-import { dbs, member } from '@/store/records'
+import { dbs, isLocked, member } from '@/store/records'
 import { page, pageTitle } from '@/store/workspace'
 import type { Page, Prop } from '@/types'
 import Avatar from '@/ui/Avatar.vue'
@@ -62,7 +62,7 @@ function show(i: number) { const l = files.value.filter(isImg).map((f) => ({ src
   <span v-else-if="T === 'number'" class="c num right">{{ typeof raw === 'number' ? formatNumber(raw, prop.config) : '' }}</span>
   <span v-else-if="T === 'select' || T === 'status'" class="c"><OptionTag v-if="status" :name="status.name" :color="status.color" :dot="T === 'status'" /></span>
   <span v-else-if="T === 'multi_select'" class="c many" :class="{ wrap }"><OptionTag v-for="o in opts" :key="o.id" :name="o.name" :color="o.color" /></span>
-  <span v-else-if="T === 'checkbox'" class="c"><button class="check" :class="{ on: raw }" role="checkbox" :aria-checked="!!raw" :aria-label="prop.name" :disabled="!writable" @click.stop="emit('toggle')"><Check v-if="raw" :size="12" :stroke-width="3.2" /></button></span>
+  <span v-else-if="T === 'checkbox'" class="c"><button class="check" :class="{ on: raw }" role="checkbox" :aria-checked="!!raw" :aria-label="prop.name" :disabled="!writable || isLocked(prop)" @click.stop="emit('toggle')"><Check v-if="raw" :size="12" :stroke-width="3.2" /></button></span>
   <span v-else-if="people.length" class="c many" :class="{ wrap }"><span v-for="u in people" :key="u" class="who"><Avatar :user="member(u) ?? { id: u, name: '?' }" :size="19" /><span class="ellipsis">{{ member(u)?.name ?? t('已离开的成员') }}</span></span></span>
   <span v-else-if="T === 'relation' || T === 'page_ref' || T === 'backlinks'" class="c many" :class="{ wrap }"><button v-for="x in pages" :key="x.id" class="pg" tabindex="-1" @click="go(x.id, $event)" @pointerenter="hoverCard(x.id, $event)" @pointerleave="hoverCard('')"><PageIcon v-if="x.p?.icon" :icon="x.p.icon" :size="16" /><FileText v-else :size="15" class="dimmer" /><span class="ellipsis">{{ x.p ? pageTitle(x.p) : '…' }}</span></button></span>
   <span v-else-if="T === 'files'" class="c many" :class="{ wrap }"><template v-for="(f, i) in files" :key="i"><img v-if="isImg(f)" :src="thumb(f.url, big ? 240 : 60)" :alt="f.name" loading="lazy" :class="{ big }" @click.stop="show(i)"><a v-else :href="f.url" target="_blank" rel="noopener" class="file" @click.stop><FileText :size="14" /><span class="ellipsis">{{ f.name || f.url }}</span></a></template></span>

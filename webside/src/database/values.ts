@@ -4,7 +4,7 @@ import { AUTO_COLORS } from '@/lib/colors'
 import { parseCoord, parsePlace, placeText } from '@/lib/geo'
 import { locale, t } from '@/lib/i18n'
 import { posBetween, shortId } from '@/lib/ids'
-import { dbRows, dbs, dbState, liveProps, rec, ws } from '@/store/records'
+import { dbRows, dbs, dbState, isLocked, liveProps, rec, ws } from '@/store/records'
 import { commit, together } from '@/store/tx'
 import { can, pageTitle } from '@/store/workspace'
 import type { Op, Option, Page, Prop, PropType } from '@/types'
@@ -12,7 +12,10 @@ import { display, options, uniqueId } from './engine'
 import { Draft, TOKEN } from './links'
 
 export const READONLY = new Set(['formula', 'rollup', 'created_time', 'created_by', 'updated_time', 'updated_by', 'unique_id', 'button', 'backlinks'])
-export const isEditable = (p: Prop) => !READONLY.has(p.type)
+export const isEditable = (p: Prop) => !READONLY.has(p.type) && !isLocked(p)
+/** 能设「列权限」的列类型，和服务端 LIMITABLE 一致 */
+export const canLimit = (t: PropType) => t !== 'title' && (!READONLY.has(t) || ['button', 'formula', 'rollup'].includes(t))
+export const limitText = (p: Prop) => (p.config.restrict === 'hidden' ? t('其他人看不到') : p.config.restrict ? t('只有能改结构的人能改') : '')
 export const rawOf = (r: Page, p: Prop): any => (p.type === 'title' ? r.title : r.props?.[p.id])
 
 export const setOp = (id: string, p: Prop, v: any): Op => (p.type === 'title' ? { op: 'page.update', id, set: { title: String(v ?? '') } } : { op: 'page.props', id, set: { [p.id]: blank(v) ? null : v } })
@@ -23,7 +26,7 @@ export function setValue(ids: string | string[], p: Prop, v: any) {
 }
 /** 这一行的链接放哪：已有的「自由链接」列，没有就新建一列。返回 null 表示没权限加列。 */
 export function linkColumn(dbId: string): Prop | 'new' | null {
-  const hit = liveProps(dbState(dbId)).find((x) => x.type === 'page_ref' && x.config.limit !== 1)
+  const hit = liveProps(dbState(dbId)).find((x) => x.type === 'page_ref' && x.config.limit !== 1 && !isLocked(x))
   return hit ?? (can(dbId, 'edit') && !rec.get(dbId)?.settings?.locked ? 'new' : null)
 }
 /** 在放不了链接的格子（标签）里挑了一个链接：记到链接列。返回列名。 */

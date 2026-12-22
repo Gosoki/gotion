@@ -9,6 +9,7 @@ from .util import new_id, valid_id
 COMPUTED = {"title", "formula", "rollup", "created_time", "created_by", "updated_time", "updated_by", "unique_id", "button", "backlinks"}
 STORED = {"text", "number", "select", "multi_select", "status", "date", "person", "files", "checkbox", "url", "email", "phone", "relation", "page_ref", "place"}
 TYPES = COMPUTED | STORED
+LIMITABLE = STORED | {"formula", "rollup", "button"}  # 能设「只读 / 隐藏」的列；创建人这类信息在行上本来就有，藏了列也没用
 AUTO_COLORS = ["blue", "green", "orange", "purple", "pink", "yellow", "red", "brown", "gray"]  # 自动配色顺序，与前端 colors.ts 一致
 LINK = re.compile(r"\[\[([0-9a-f]{32})\]\]")  # 文本里的链接：存对方的 id，显示时换成它当前的标题
 COLORS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"]
@@ -23,11 +24,11 @@ def _ids(v, limit=5000):
 
 
 def link_ids(props: dict, schema: dict) -> set[str]:
-    """一行的属性链接到了哪些页面。双向关联在对方那边已有一列，不重复计入。"""
+    """一行的属性链接到了哪些页面。双向关联在对方那边已有一列，不重复计入；隐藏的列不计入，免得从反向链接里漏出去。"""
     out: set[str] = set()
     for pid, v in props.items():
         s = schema.get(pid)
-        if s is None or s.deleted_at or not v:
+        if s is None or s.deleted_at or not v or (s.config or {}).get("restrict") == "hidden":
             continue
         if s.type == "text":
             out.update(LINK.findall(v))

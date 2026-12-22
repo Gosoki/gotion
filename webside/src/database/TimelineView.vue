@@ -13,6 +13,7 @@ import Cell from './Cell.vue'
 import { useDb } from './ctx'
 import { isDone, safeValue, type Group } from './engine'
 import { isEmpty } from './formula/run'
+import { isEditable } from './values'
 import GroupLabel from './GroupLabel.vue'
 import { rowMenu } from './rowMenu'
 import { midnight, spanOf, writeSpan, type Span } from './span'
@@ -21,7 +22,7 @@ import { useVirtual } from './virtual'
 defineProps<{ comments: Record<string, number> }>()
 const db = useDb(), c = db.config, scroller = inject<Ref<HTMLElement | null>>('scroller', ref(null))
 const p1 = computed(() => (c.value.date ? db.d.props.get(c.value.date) : db.props.value.find((p) => p.type === 'date'))), p2 = computed(() => (c.value.date_end ? db.d.props.get(c.value.date_end) : undefined))
-const movable = computed(() => db.writable.value && p1.value?.type === 'date' && (!p2.value || p2.value.type === 'date'))
+const movable = computed(() => db.writable.value && p1.value?.type === 'date' && isEditable(p1.value) && (!p2.value || (p2.value.type === 'date' && isEditable(p2.value))))
 const ZOOM = { day: 76, week: 38, month: 15, quarter: 5.2, year: 1.9 } as const
 const zoom = computed(() => c.value.zoom ?? 'month'), px = computed(() => ZOOM[zoom.value])
 const status = computed(() => db.props.value.find((p) => p.type === 'status'))

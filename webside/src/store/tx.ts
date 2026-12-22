@@ -9,7 +9,7 @@ import { ApiError, clientId, post } from '@/lib/api'
 import { cacheDel, cacheKeys, cacheSet, cacheTake } from '@/lib/cache'
 import { t } from '@/lib/i18n'
 import type { Op, Option, Page, Prop, Role, View } from '@/types'
-import { dbRows, dbs, dbState, dropPage, dropView, extraRoles, findView, member, putPage, putProp, putView, rec, ws } from './records'
+import { dbRows, dbs, dbState, dropPage, dropView, extraRoles, findView, isLocked, member, putPage, putProp, putView, rec, ws } from './records'
 import { session } from './session'
 import { toast, toastError } from './ui'
 
@@ -225,9 +225,20 @@ export interface CommitOpts { undo?: boolean; label?: string }
 export function commit(ops: Op | Op[], o: CommitOpts = {}): Promise<boolean> {
   const list = Array.isArray(ops) ? ops : [ops]
   if (!list.length || !ws.info) return Promise.resolve(true)
-  const steps = list.map(perform)
+  const names = new Set<string>(), steps = list.flatMap((op) => allowed(op, names).map(perform))
+  if (names.size) toast(t('「{name}」只有能改结构的人能改，这一项没有写入', { name: [...names].join('、') }), { kind: 'error' })
+  if (!steps.length) return Promise.resolve(false)
   if (group) { group.push(...steps); return Promise.resolve(true) }
   return record(steps, o)
+}
+/** 拖动换组、在分组里新建、粘贴……都可能碰到只读的列：在这里统一去掉，其余照常写入。 */
+function allowed(op: Op, names: Set<string>): Op[] {
+  const key = op.op === 'page.props' ? 'set' : op.op === 'page.create' ? 'props' : '', vals = key && op[key]
+  const d = vals && dbs.get(op.db_id ?? rec.get(op.id!)?.db_id ?? ''), no = d ? Object.keys(vals).filter((k) => { const p = d.props.get(k); return p && isLocked(p) }) : []
+  if (!no.length) return [op]
+  for (const k of no) names.add(d!.props.get(k)!.name)
+  const rest = Object.fromEntries(Object.entries(vals).filter(([k]) => !no.includes(k)))
+  return op.op === 'page.props' && !Object.keys(rest).length ? [] : [{ ...op, [key]: rest }]
 }
 function perform(op: Op): Step { const inv = invert(op); applyLocal(op); return { op, inv } }
 const reversed = (l: Step[]) => [...l].reverse().flatMap((s) => s.inv)

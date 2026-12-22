@@ -96,12 +96,13 @@ def write(body: Write, user: CurUser):
     return _stream(c, msgs)
 
 
-def _content(db, p: Page, terms: list[str], size: int, best: int) -> str:
+def _content(db, a: Access, p: Page, terms: list[str], size: int, best: int) -> str:
     """一页的可读内容：条目先列属性，再挑正文里有关的几段。"""
     out = []
     if p.db_id and p.props:
+        hide = a.hidden(p.db_id)
         for s in db.scalars(select(DbProperty).where(DbProperty.database_id == p.db_id, DbProperty.deleted_at.is_(None)).order_by(DbProperty.position)):
-            v = p.props.get(s.id)
+            v = None if s.id in hide else p.props.get(s.id)
             if v is not None and s.type not in ("relation", "page_ref", "person") and (x := to_plain(s.type, v, s.config or {}, {}, {})):
                 out.append(f"{s.name}: {x[:500]}")
     row = db.get(PageText, p.id)
@@ -138,7 +139,7 @@ def ask(body: Ask, user: CurUser):
         left, parts, sources = c["context_chars"], [], []
         for pid in ids:
             p = db.get(Page, pid)
-            text = _content(db, p, terms, 700, 6 if pid == body.page_id else 3)[:left]
+            text = _content(db, a, p, terms, 700, 6 if pid == body.page_id else 3)[:left]
             left -= len(text)
             sources.append({"id": pid, "title": p.title, "icon": p.icon})
             parts.append(f'<page n="{len(sources)}" title={json.dumps(p.title or "", ensure_ascii=False)}>\n{text}\n</page>')

@@ -19,7 +19,7 @@ import Card from './Card.vue'
 import { useDb } from './ctx'
 import { isDone } from './engine'
 import { rowMenu } from './rowMenu'
-import { setValue } from './values'
+import { isEditable, setValue } from './values'
 
 const p = defineProps<{ comments: Record<string, number> }>()
 const db = useDb(), c = db.config
@@ -91,7 +91,7 @@ const drag = ref<{ id: string; x: number; y: number } | null>(null)
 let moved = false
 function grab(e: PointerEvent, x: Pin) {
   moved = false
-  if (e.button || !x.one || !db.writable.value || prop.value?.type !== 'place' || e.pointerType === 'touch') return
+  if (e.button || !x.one || !canAdd.value || e.pointerType === 'touch') return
   const m = map.value!, { r, v } = x.one, sx = e.clientX, sy = e.clientY
   const move = (n: PointerEvent) => { if (!moved && Math.hypot(n.clientX - sx, n.clientY - sy) < 5) return; moved = true; picked.value = ''; drag.value = { id: r.id, x: x.x + n.clientX - sx, y: x.y + n.clientY - sy } }
   const up = () => {
@@ -110,7 +110,7 @@ function grab(e: PointerEvent, x: Pin) {
 // ── 新建与搜索 ───────────────────────────────────────────
 const q = ref(''), hits = ref<Spot[] | null>(null), busy = ref(false), found = ref<Spot | null>(null)
 const foundAt = computed(() => { void tick.value; const f = found.value, m = map.value; return f && m && !zooming.value ? m.latLngToLayerPoint([f.lat, f.lng]) : null })
-const canAdd = computed(() => db.writable.value && prop.value?.type === 'place')
+const canAdd = computed(() => db.writable.value && prop.value?.type === 'place' && isEditable(prop.value))
 async function search() {
   const s = q.value.trim(), x = parseCoord(s)
   if (!s) return

@@ -74,21 +74,23 @@ def _friendly(row: dict, schema: list[DbProperty]) -> dict:
     return out
 
 
-def _schema(db, did: str) -> list[DbProperty]:
-    return list(db.scalars(select(DbProperty).where(DbProperty.database_id == did, DbProperty.deleted_at.is_(None)).order_by(DbProperty.position)))
+def _schema(db, a: Access, did: str) -> list[DbProperty]:
+    hide = a.hidden(did)
+    return [s for s in db.scalars(select(DbProperty).where(DbProperty.database_id == did, DbProperty.deleted_at.is_(None)).order_by(DbProperty.position)) if s.id not in hide]
 
 
-def _page_out(db, p: Page) -> dict:
+def _page_out(db, a: Access, p: Page) -> dict:
     row = serialize.page(p)
     out = {k: row.get(k) for k in ("id", "title", "icon", "cover", "kind", "parent_id", "created_at", "updated_at")}
     if p.db_id:
-        out["database_id"], out["properties"] = p.db_id, _friendly(row, _schema(db, p.db_id))
+        out["database_id"], out["properties"] = p.db_id, _friendly(row, _schema(db, a, p.db_id))
     return out
 
 
 def _props_in(tx: Tx, did: str, values: dict[str, Any]) -> tuple[str | None, dict]:
     title, out = None, {}
-    schema = {k: s for k, s in tx.schema(did).items() if not s.deleted_at}
+    hide = tx.access.hidden(did)
+    schema = {k: s for k, s in tx.schema(did).items() if not s.deleted_at and k not in hide}
     names = {s.name: s for s in schema.values()}
     for k, v in values.items():
         s = names.get(k) or schema.get(k)
@@ -117,13 +119,13 @@ def api_search(db: Db, t: Token, q: str, limit: int = 20):
     ids = [i for i, _ in fts.search(db, t.workspace_id, q, 200)]
     a.preload(ids)
     ids = [i for i in ids if a.role(i) >= VIEW and not a.trashed(i)][: max(1, min(limit, 100))]
-    return {"results": [_page_out(db, db.get(Page, i)) for i in ids]}
+    return {"results": [_page_out(db, a, db.get(Page, i)) for i in ids]}
 
 
 @router.get("/pages/{pid}")
 def api_page(pid: str, db: Db, t: Token, content: bool = True):
     p = _access(db, t, pid, VIEW)
-    out = _page_out(db, p)
+    out = _page_out(db, Access(db, t.user_id), p)
     if content:
         out["markdown"] = render.to_markdown(ydoc.original(ydoc.to_json(ydoc.load_state(db, pid))))
     return out
@@ -149,7 +151,7 @@ def api_page_create(body: PageIn, t: WriteToken):
             op |= {"db_id": body.database_id, "props": props, "title": title or body.title}
         p = tx.page_create(op)
         tx.finish()
-        return _page_out(db, p)
+        return _page_out(db, tx.access, p)
 
 
 class PagePatch(BaseModel):
@@ -175,7 +177,7 @@ def api_page_update(pid: str, body: PagePatch, t: WriteToken):
         if body.trashed is not None:
             (tx.page_trash if body.trashed else tx.page_restore)({"id": pid})
         tx.finish()
-        return _page_out(db, db.get(Page, pid))
+        return _page_out(db, tx.access, db.get(Page, pid))
 
 
 class MdIn(BaseModel):
@@ -201,8 +203,9 @@ def api_database(did: str, db: Db, t: Token):
     p = _access(db, t, did, VIEW)
     if p.kind != "database":
         raise bad("not_a_database")
-    b = database_bundle(db, did)
-    return {**_page_out(db, p), "properties": [{k: s.get(k) for k in ("id", "name", "type", "config")} for s in b["props"] if not s.get("deleted_at")]}
+    a = Access(db, t.user_id)
+    b = database_bundle(db, a, did)
+    return {**_page_out(db, a, p), "properties": [{k: s.get(k) for k in ("id", "name", "type", "config")} for s in b["props"] if not s.get("deleted_at")]}
 
 
 class QueryIn(BaseModel):
@@ -215,7 +218,8 @@ class QueryIn(BaseModel):
 def api_query(did: str, body: QueryIn, db: Db, t: Token):
     from .databases import _rows
     _access(db, t, did, VIEW)
-    a, schema, out, cursor = Access(db, t.user_id), _schema(db, did), [], body.after
+    a = Access(db, t.user_id)
+    schema, out, cursor = _schema(db, a, did), [], body.after
     while len(out) < body.limit:
         batch = _rows(db, a, did, cursor)
         for r in batch["rows"]:

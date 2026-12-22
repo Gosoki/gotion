@@ -170,7 +170,7 @@ def execute(tx, a: Automation, page: Page | None, payload=None) -> None:
 
     # 以创建者的身份执行，权限不会超出创建者
     sub = Tx(tx.db, tx.ws, a.created_by, None, automated=True)
-    sub._pages, sub._schemas = tx._pages, tx._schemas
+    sub._pages, sub._schemas, sub.trusted = tx._pages, tx._schemas, tx.trusted
     a.last_run_at, a.last_error = now(), None
     var = Vars(sub, page, payload)
 

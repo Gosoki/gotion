@@ -16,13 +16,14 @@ import Cell from './Cell.vue'
 import { useDb } from './ctx'
 import { isDone, safeValue } from './engine'
 import { isEmpty } from './formula/run'
+import { isEditable } from './values'
 import { rowMenu } from './rowMenu'
 import { midnight, spanOf, writeSpan, type Span } from './span'
 
 defineProps<{ comments: Record<string, number> }>()
 const db = useDb(), c = db.config
 const prop = computed(() => (c.value.date ? db.d.props.get(c.value.date) : db.props.value.find((p) => p.type === 'date')))
-const movable = computed(() => db.writable.value && prop.value?.type === 'date')
+const movable = computed(() => db.writable.value && prop.value?.type === 'date' && isEditable(prop.value))
 const mode = computed<'month' | 'week'>(() => c.value.cal_mode ?? 'month'), cursor = ref(new Date())
 const status = computed(() => db.props.value.find((p) => p.type === 'status'))
 const weeks = computed(() => {

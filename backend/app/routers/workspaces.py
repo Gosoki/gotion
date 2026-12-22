@@ -81,6 +81,7 @@ def workspace_boot(ws_id: str, db: Db, user: CurUser):
     mine = [f"user:{user.id}", *(f"group:{g}" for g in a.groups())]
     shared_rows = serialize.pages_where(db, Page.workspace_id == ws_id, Page.db_id.is_not(None), Page.trashed_at.is_(None),
                                         Page.id.in_(select(PagePermission.page_id).where(PagePermission.principal.in_(mine))), limit=200)
+    a.mask(shared_rows)
     favs = db.execute(select(Favorite.page_id, Favorite.position).join(Page, Page.id == Favorite.page_id)
                       .where(Favorite.user_id == user.id, Page.workspace_id == ws_id, Page.trashed_at.is_(None)).order_by(Favorite.position)).all()
     recents = db.execute(select(Visit.page_id, Visit.visited_at).join(Page, Page.id == Visit.page_id)
@@ -89,7 +90,7 @@ def workspace_boot(ws_id: str, db: Db, user: CurUser):
     a.preload(extra)
     extra = [i for i in extra if a.role(i) > NONE and not a.trashed(i)]
     known = ids | {p["id"] for p in shared_rows}
-    rows = [p for part in chunks([i for i in extra if i not in known]) for p in serialize.pages_where(db, Page.id.in_(part))]
+    rows = a.mask([p for part in chunks([i for i in extra if i not in known]) for p in serialize.pages_where(db, Page.id.in_(part))])
     visible = known | set(extra)
     return fast({
         "workspace": {"id": w.id, "name": w.name, "icon": w.icon, "settings": w.settings or {}, "role": role, "created_at": w.created_at},

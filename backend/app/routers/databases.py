@@ -29,7 +29,7 @@ def database(did: str, db: Db, user: OptUser):
     p = db.get(Page, did)
     if p.kind != "database":
         raise bad("not_a_database")
-    b = database_bundle(db, did, a.outsider(did))
+    b = database_bundle(db, a, did)
     return fast({"page": serialize.page(p), **b, **_rows(db, a, did, None, b)})
 
 
@@ -45,7 +45,7 @@ def _rows(db, a: Access, did: str, after: str | None, bundle: dict | None = None
     if after:
         pos, _, pid = after.partition("~")
         where.append(or_(Page.position > pos, and_(Page.position == pos, Page.id > pid)))
-    out = serialize.pages_where(db, *where, order=(Page.position, Page.id), limit=PAGE)
+    out = a.mask(serialize.pages_where(db, *where, order=(Page.position, Page.id), limit=PAGE))
     cursor = f"{out[-1]['position']}~{out[-1]['id']}" if len(out) == PAGE else None
     # 绝大多数行直接继承数据库权限；只有关闭了继承的行、设了条目规则的表需要逐条判断
     guard = a.guarded(did) and a.role(did) < EDIT
@@ -58,7 +58,7 @@ def _rows(db, a: Access, did: str, after: str | None, bundle: dict | None = None
     if guard:
         res["roles"] = {r["id"]: ROLE_NAMES[a.role(r["id"])] for r in out}
     if a.outsider(did):
-        b = bundle or database_bundle(db, did, True)
+        b = bundle or database_bundle(db, a, did)
         live_props(out, b["props"])
         res["people"] = serialize.people(db, out, b["props"], b["views"])
     return res
@@ -200,9 +200,13 @@ def run_button(body: ButtonBody, user: CurUser, cid: ClientId):
         t = Tx(db, a.node(body.page_id).workspace_id, user.id, cid)
         page = t.page(body.page_id, CONTENT)
         prop = db.get(DbProperty, (page.db_id, body.prop_id)) if page.db_id else None
-        if prop is None or prop.type != "button":
+        limit = a.limits(page.db_id).get(body.prop_id) if page.db_id else None
+        if prop is None or prop.type != "button" or limit == "hidden":
             raise not_found("button")
+        if limit:
+            raise ApiError(403, "locked_property", prop.name)
         x = Automation(id=new_id(), database_id=page.db_id, name=prop.name, trigger={}, actions=(prop.config or {}).get("actions", []), created_by=user.id, created_at=now())
+        t.trusted = page.db_id
         execute(t, x, page)
         out = t.finish()
         if x.last_error:
@@ -235,6 +239,8 @@ def _form(db, vid: str, user) -> tuple[DbView, Page]:
 
 def _questions(db, v: DbView) -> list[tuple[dict, DbProperty]]:
     schema = {p.id: p for p in db.scalars(select(DbProperty).where(DbProperty.database_id == v.database_id, DbProperty.deleted_at.is_(None)))}
+    for k in Access(db, v.created_by).limits(v.database_id):  # 提交是以表单创建者的身份写入的
+        schema.pop(k, None)
     qs = (v.config or {}).get("questions") or [{"id": p.id} for p in sorted(schema.values(), key=lambda p: p.position)]
     return [(x, schema[x["id"]]) for x in qs if x.get("id") in schema and schema[x["id"]].type in FORM_TYPES and not x.get("hidden")]
 

@@ -5,7 +5,7 @@ import io
 import re
 import zipfile
 
-from .errors import bad
+from .errors import ApiError, bad
 from .util import new_id, pos_sequence
 from .values import OptionPool, clean, from_plain, parse_date, parse_number
 
@@ -145,12 +145,15 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
     """fresh：数据库是这次导入刚建的，标题列直接用文件里的列名。"""
     schema = {k: s for k, s in tx.schema(db_id).items() if not s.deleted_at}
     title = next(s for s in schema.values() if s.type == "title")
-    by_name = {s.name.strip().lower(): s for s in schema.values()}
+    limits = tx.access.limits(db_id)
+    by_name = {s.name.strip().lower(): s for s in schema.values() if limits.get(s.id) != "hidden"}
     settable = {"title", "text", "number", "select", "multi_select", "status", "date", "checkbox", "url", "email", "phone", "files", "place"}
     mapping: list = []
     used, created = set(), 0
     for i, h in enumerate(headers):
         s = by_name.get(h.strip().lower())
+        if s and s.id in limits:
+            raise ApiError(403, "locked_property", s.name)
         mapping.append(s if s and s.type in settable and s.id not in used else None)
         if mapping[-1]:
             used.add(s.id)

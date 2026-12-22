@@ -558,6 +558,65 @@ test('归档收起页面与条目；条目规则让同事只看得到自己的',
   await b.close()
 })
 
+test('列权限：隐藏的列同事那边立刻消失，只读的列改不了', async ({ page, browser }) => {
+  await signUp(page, 'boss')
+  const made = await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!
+    const boot = await (await fetch(`/api/workspaces/${ws}/boot`)).json(), id = (n: number) => `0199cccccccc7000800000000000${n.toString().padStart(4, '0')}`
+    const db = id(1), options = [{ id: 'no', name: '待批', color: 'gray' }, { id: 'yes', name: '已批', color: 'green' }]
+    const ops: any[] = [{ op: 'page.create', id: db, kind: 'database', title: '报销', teamspace_id: boot.teamspaces[0].id, properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'pay', name: '底价', type: 'text' }, { id: 'ok', name: '审批', type: 'select', config: { options } }, { id: 'memo', name: '备注', type: 'text' }],
+      views: [{ name: '表格', type: 'table' }, { name: '看板', type: 'board', config: { group: { prop: 'ok' } } }] }, { op: 'page.create', id: id(2), db_id: db, title: '出差', props: { pay: '暗号一', ok: 'no' } }]
+    const r = await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops }) })
+    if (!r.ok) throw new Error(await r.text())
+    await fetch(`/api/pages/${db}/share`, { method: 'PUT', headers: h, body: JSON.stringify({ principal: 'workspace', role: 'content' }) })
+    await fetch(`/api/pages/${db}/inherit`, { method: 'PUT', headers: h, body: JSON.stringify({ inherit: false }) })
+    return { db, token: (await (await fetch(`/api/workspaces/${ws}/invites`, { method: 'POST', headers: h, body: JSON.stringify({ role: 'member' }) })).json()).token as string }
+  })
+  const b = await second(browser), other = b.page
+  await signUp(other, 'clerk', made.token)
+  await other.goto(`/p/${made.db}`)
+  await expect(other.locator('.tbl')).toContainText('暗号一')
+  await page.goto(`/p/${made.db}`)
+  const limit = async (name: string, value: string) => {
+    await page.locator('.th', { hasText: name }).locator('.hb').click()
+    await page.getByRole('menuitem', { name: '编辑属性' }).click()
+    await page.getByLabel('列权限').selectOption({ label: value })
+    await page.keyboard.press('Escape')
+  }
+  await limit('底价', '其他人看不到')
+  await expect(other.locator('.th', { hasText: '底价' })).toHaveCount(0)
+  await expect(other.locator('.tbl')).not.toContainText('暗号一')
+  await expect(page.locator('.tbl')).toContainText('暗号一')
+  await expect(page.locator('.th', { hasText: '底价' }).locator('.lk')).toBeVisible()
+  await limit('审批', '其他人只读')
+  await expect(other.locator('.th', { hasText: '审批' }).locator('.lk')).toBeVisible()
+  // 只读的格子打不开编辑，旁边的列照常写
+  await other.locator('.tbl .tr').first().locator('.td').nth(1).click()
+  await other.keyboard.press('Enter')
+  await expect(other.locator('.toasts')).toContainText('「审批」只有能改结构的人能改')
+  await expect(other.locator('.pop')).toHaveCount(0)
+  await other.locator('.tbl .tr').first().locator('.td').nth(2).click()
+  await other.keyboard.type('照写')
+  await other.keyboard.press('Enter')
+  await expect(page.locator('.tbl')).toContainText('照写')
+  // 看板里在「已批」下面新建：条目建得成，审批那一项留空
+  await other.getByRole('tab', { name: '看板' }).click()
+  await other.locator('.bd .new').nth(2).click()
+  await other.keyboard.type('想混进已批')
+  await other.keyboard.press('Enter')
+  await expect(other.locator('.toasts')).toContainText('这一项没有写入')
+  await expect(page.locator('.tbl .tr', { hasText: '想混进已批' })).toHaveCount(1)
+  await expect(page.locator('.tbl .tr', { hasText: '想混进已批' }).locator('.tag')).toHaveCount(0)
+  // 条目页里同样看不到
+  await other.locator('.bd [data-row]', { hasText: '出差' }).click()
+  await expect(other.locator('.rowprops').first()).toContainText('备注')
+  await expect(other.locator('.rowprops').first()).not.toContainText('底价')
+  // 升成「可编辑」后，看得到也改得动
+  await page.evaluate(async (db) => { await fetch(`/api/pages/${db}/share`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Gotion': '1' }, body: JSON.stringify({ principal: 'workspace', role: 'edit' }) }) }, made.db)
+  await expect(other.locator('.rowprops').first()).toContainText('暗号一')
+  await b.close()
+})
+
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {
   await signUp(page, 'robot')
   await page.locator('nav.side').getByRole('button', { name: '搜索' }).click()

@@ -19,7 +19,7 @@ import FormulaEditor from './FormulaEditor.vue'
 import { PROP_ICONS } from './icons'
 import OptionTag from './OptionTag.vue'
 import { COLORS } from '@/lib/colors'
-import { newOption, optionsOp } from './values'
+import { canLimit, newOption, optionsOp } from './values'
 
 const p = defineProps<{ prop: Prop; row?: Page; focusName?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -125,6 +125,8 @@ function remove() { void commit({ op: 'prop.delete', database_id: p.prop.databas
       <template v-if="T !== 'title'">
         <div class="divider" />
         <label class="opt"><span>{{ t('在页面中') }}</span><select class="input sm" :value="c.visibility ?? 'show'" @change="cfg({ visibility: val($event) === 'show' ? undefined : val($event) })"><option value="show">{{ t('始终显示') }}</option><option value="nonempty">{{ t('为空时收起') }}</option><option value="hide">{{ t('始终收起') }}</option></select></label>
+        <label v-if="canLimit(T)" class="opt"><span>{{ t('列权限') }}</span><select class="input sm" :value="c.restrict ?? ''" @change="cfg({ restrict: val($event) })"><option value="">{{ t('不限') }}</option><option v-if="T !== 'formula' && T !== 'rollup'" value="locked">{{ t('其他人只读') }}</option><option value="hidden">{{ t('其他人看不到') }}</option></select></label>
+        <div v-if="canLimit(T) && c.restrict" class="hint" style="padding: 0 8px 6px">{{ c.restrict === 'hidden' ? t('只有「可编辑」以上权限的人看得到。搜索、导出、公开页面里也不会出现；引用它的公式，其他人算不出结果。') : t('只有「可编辑」以上权限的人能改，其他人只能看。') }}</div>
         <button class="opt" @click="duplicate"><Copy :size="15" class="dim" />{{ t('复制属性') }}</button>
         <button class="opt danger" @click="remove"><Trash2 :size="15" />{{ t('删除属性') }}</button>
       </template>

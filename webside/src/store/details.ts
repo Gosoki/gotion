@@ -6,7 +6,7 @@ import { debounce } from '@/lib/util'
 import { addPeople, bulk, putPage, putProp, putView, rec, dbState, ws } from './records'
 import { onMessage } from './socket'
 import { reapply, unsaved } from './tx'
-import { extraRoles, openWorkspace, recordVisit } from './workspace'
+import { extraRoles, loadDatabase, openWorkspace, recordVisit } from './workspace'
 
 export interface Detail {
   status: 'loading' | 'ready' | 'missing'; role?: Role; trashed: boolean; subscription: 'all' | 'mentions' | 'off'; backlinks: number; openComments: number
@@ -32,6 +32,7 @@ export async function loadDetail(id: string, visit = true): Promise<void> {
       const st = dbState(d.page.db_id)
       if (st.state.status === 'idle') { d.database.props.forEach(putProp); d.database.views.forEach(putView) }
     }
+    if (extraRoles[id] && extraRoles[id] !== d.role && d.page.kind === 'database') void loadDatabase(id, true).catch(() => {})  // 能看到的列可能不同
     extraRoles[id] = d.role
     map.set(id, { status: 'ready', role: d.role, trashed: d.trashed, subscription: d.subscription ?? 'all', backlinks: d.backlinks ?? 0, openComments: d.open_comments ?? 0, publish: d.publish, ancestors: d.ancestors })
     if (visit && !d.trashed && d.member) recordVisit(id)

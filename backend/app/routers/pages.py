@@ -32,9 +32,10 @@ def tx(body: TxBody, user: CurUser, cid: ClientId):
     return fast(out)
 
 
-def database_bundle(db, page_id: str, outsider: bool = False) -> dict:
-    """outsider：给工作区以外的人看。已删除的列、按钮动作（可能含 Webhook 地址和密钥）都不给。"""
-    props = [serialize.prop(p) for p in db.scalars(select(DbProperty).where(DbProperty.database_id == page_id).order_by(DbProperty.position, DbProperty.id)) if not (outsider and p.deleted_at)]
+def database_bundle(db, a: Access, page_id: str) -> dict:
+    """对这个人隐藏的列不给。工作区以外的人还拿不到已删除的列、按钮动作（可能含 Webhook 地址和密钥）。"""
+    outsider, hide = a.outsider(page_id), a.hidden(page_id)
+    props = [serialize.prop(p) for p in db.scalars(select(DbProperty).where(DbProperty.database_id == page_id).order_by(DbProperty.position, DbProperty.id)) if p.id not in hide and not (outsider and p.deleted_at)]
     if outsider:
         for p in props:
             p["config"] = {k: v for k, v in p["config"].items() if k != "actions"}
@@ -66,10 +67,10 @@ def page_detail(pid: str, db: Db, user: OptUser):
     if p is None or home is None:  # 刚好在这一瞬间被彻底删除
         raise not_found()
     chain = [{"id": q.id, "title": q.title, "icon": q.icon, "kind": q.kind} for q in (got[i] for i in chain if i in got)]
-    out = {"page": serialize.page(p), "role": ROLE_NAMES[role], "ancestors": chain[::-1], "trashed": a.trashed(pid), "member": a.member_role(p.workspace_id) if user else None}
+    out = {"page": a.mask([serialize.page(p)])[0], "role": ROLE_NAMES[role], "ancestors": chain[::-1], "trashed": a.trashed(pid), "member": a.member_role(p.workspace_id) if user else None}
     target = home.id
     if p.kind == "database" or p.db_id:
-        b = database_bundle(db, target, out["member"] is None)
+        b = database_bundle(db, a, target)
         out["database"] = {"page": serialize.page(home), **b} if a.role(target) >= VIEW else {"page": None, "props": b["props"], "views": []}
         if out["member"] is None and p.db_id:
             live_props([out["page"]], b["props"])
@@ -107,7 +108,7 @@ def lookup(body: Ids, db: Db, user: OptUser):
     ids = [i for i in body.ids if valid_id(i)]
     a.preload(ids)
     ok = [i for i in ids if a.role(i) >= VIEW]
-    out = [p for part in chunks(ok) for p in serialize.pages_where(db, Page.id.in_(part))]
+    out = a.mask([p for part in chunks(ok) for p in serialize.pages_where(db, Page.id.in_(part))])
     for p in out:
         if a.outsider(p["id"]):
             p.pop("props", None)
@@ -342,7 +343,10 @@ def page_activity(pid: str, db: Db, user: CurUser):
     a = Access(db, user.id)
     a.require(pid, CONTENT if a.outsider(pid) else VIEW)  # 动态里有属性的新旧值，公开页的外部访客不该看到
     rows = db.scalars(select(Activity).where(Activity.page_id == pid).order_by(Activity.created_at.desc()).limit(200))
-    return [{"id": x.id, "type": x.type, "user_id": x.user_id, "data": x.data, "created_at": x.created_at} for x in rows]
+    did = a.node(pid).db_id
+    hide = a.hidden(did) if did else set()
+    out = [{"id": x.id, "type": x.type, "user_id": x.user_id, "data": {k: v for k, v in x.data.items() if k not in hide} if x.type == "props" else x.data, "created_at": x.created_at} for x in rows]
+    return [x for x in out if x["type"] != "props" or x["data"]]
 
 
 @router.get("/pages/{pid}/viewers")
@@ -362,7 +366,7 @@ def backlinks(pid: str, db: Db, user: CurUser):
         kinds.setdefault(i, set()).add(k)
     a.preload(list(kinds))
     ids = [i for i in kinds if a.role(i) >= VIEW and not a.trashed(i)]
-    pages = serialize.pages_where(db, Page.id.in_(ids), order=Page.updated_at.desc()) if ids else []
+    pages = a.mask(serialize.pages_where(db, Page.id.in_(ids), order=Page.updated_at.desc())) if ids else []
     schemas: dict[str, dict] = {}
     for s in db.scalars(select(DbProperty).where(DbProperty.database_id.in_({p["db_id"] for p in pages if p.get("db_id")}), DbProperty.deleted_at.is_(None))):
         schemas.setdefault(s.database_id, {})[s.id] = s
@@ -447,7 +451,7 @@ def trash(ws_id: str, db: Db, user: CurUser, q: str = ""):
         where.append(func.lower(Page.title).contains(q.strip().lower(), autoescape=True))
     rows = serialize.pages_where(db, *where, order=Page.trashed_at.desc(), limit=500)
     a.preload([r["id"] for r in rows])
-    return [r for r in rows if a.role(r["id"]) >= CONTENT]
+    return a.mask([r for r in rows if a.role(r["id"]) >= CONTENT])
 
 
 @router.get("/workspaces/{ws_id}/archive")
@@ -459,7 +463,7 @@ def archive(ws_id: str, db: Db, user: CurUser, q: str = ""):
         where.append(func.lower(Page.title).contains(q.strip().lower(), autoescape=True))
     rows = serialize.pages_where(db, *where, order=Page.archived_at.desc(), limit=500)
     a.preload([r["id"] for r in rows])
-    return [r for r in rows if a.role(r["id"]) >= VIEW and not a.trashed(r["id"])]
+    return a.mask([r for r in rows if a.role(r["id"]) >= VIEW and not a.trashed(r["id"])])
 
 
 # ── 首页 ─────────────────────────────────────────────────
@@ -473,6 +477,7 @@ def home(ws_id: str, db: Db, user: CurUser):
         person.setdefault(p.database_id, []).append(p.id)
     a.preload(person)
     dbs = [d for d in person if a.role(d) >= VIEW and not a.trashed(d) and not a.archived(d)]
+    person = {d: [k for k in person[d] if k not in a.hidden(d)] for d in dbs}
     from sqlalchemy import String, cast
     tasks = []
     for part in chunks(dbs, 100):
@@ -480,11 +485,12 @@ def home(ws_id: str, db: Db, user: CurUser):
         tasks += [r for r in rows if any(user.id in (r.get("props", {}).get(k) or []) for k in person[r["db_id"]])]
     a.preload([r["id"] for r in tasks if r.get("inherit") is False or a.guarded(r["db_id"])])
     tasks = [r for r in tasks if a.role(r["id"]) >= VIEW]
-    bundles = {d: database_bundle(db, d)["props"] for d in {t["db_id"] for t in tasks}}
-    reminders = db.execute(select(Reminder.page_id, Reminder.remind_at, Page.title, Page.icon).join(Page, Page.id == Reminder.page_id)
+    a.mask(tasks)
+    bundles = {d: database_bundle(db, a, d)["props"] for d in {t["db_id"] for t in tasks}}
+    reminders = db.execute(select(Reminder.page_id, Reminder.remind_at, Page.title, Page.icon, Page.db_id, Reminder.source).join(Page, Page.id == Reminder.page_id)
                            .where(Reminder.user_id == user.id, Reminder.sent_at.is_(None), Page.workspace_id == ws_id, Page.trashed_at.is_(None)).order_by(Reminder.remind_at).limit(20)).all()
     a.preload([r.page_id for r in reminders])
-    reminders = [r for r in reminders if a.role(r.page_id) >= VIEW]
+    reminders = [r[:4] for r in reminders if a.role(r.page_id) >= VIEW and derive.reminds(a, r.db_id, r.source)]
     names = dict(db.execute(select(Page.id, Page.title).where(Page.id.in_(bundles))).all()) if bundles else {}
     return {"tasks": tasks[:100], "props": bundles, "databases": names, "reminders": [dict(zip(("page_id", "remind_at", "title", "icon"), r)) for r in reminders]}
 

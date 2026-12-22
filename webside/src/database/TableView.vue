@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 表格布局：虚拟滚动、冻结列、类电子表格的选区 / 复制粘贴 / 填充 / 键盘导航、分组、子项、列统计。 */
-import { Check, ChevronDown, ChevronRight, EyeOff, MoreHorizontal, Plus } from '@lucide/vue'
+import { Check, ChevronDown, ChevronRight, EyeOff, Lock, MoreHorizontal, Plus } from '@lucide/vue'
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { posSequence } from '@/lib/ids'
@@ -8,7 +8,7 @@ import { releaseKeys } from '@/lib/typeahead'
 import { clamp, mod } from '@/lib/util'
 import { dragPages, draggedPages, endDrag } from '@/layout/drag'
 import { uploadFile } from '@/store/files'
-import { rec } from '@/store/records'
+import { isLocked, rec } from '@/store/records'
 import { commit, together } from '@/store/tx'
 import { isMobile, openMenu, toast, toastError, type MenuItem } from '@/store/ui'
 import type { Op, Page, Prop, PropType } from '@/types'
@@ -26,7 +26,7 @@ import PropPanel from './PropPanel.vue'
 import { rowMenu } from './rowMenu'
 import TableRow, { type Col } from './TableRow.vue'
 import ValueEditor from './ValueEditor.vue'
-import { fromClip, fromText, guess, isEditable, Pool, rawOf, series, setMany, setValue, toText, type Clip } from './values'
+import { fromClip, fromText, guess, isEditable, limitText, Pool, rawOf, series, setMany, setValue, toText, type Clip } from './values'
 import { useVirtual } from './virtual'
 
 const props = defineProps<{ comments: Record<string, number> }>()
@@ -195,6 +195,7 @@ function start(initial?: string) {
   const p = a.col.p, r = range.value!
   if (p.type === 'checkbox') { setValue(a.item.row!.id, p, !rawOf(a.item.row!, p)); return }
   if (p.type === 'formula' && db.structural.value && initial === undefined) { const el = cellEl(r.r, r.c); if (el) pop.value = { el, item: a.item, p }; return }
+  if (isLocked(p)) { toast(t('「{name}」只有能改结构的人能改', { name: p.name })); return }
   if (!isEditable(p)) return
   anc.value = cur.value
   if (TEXTY.has(p.type)) {
@@ -545,7 +546,7 @@ defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: 
       <div class="hr" :style="{ width: width + ADDW + 'px' }">
         <div class="gut" :style="{ width: gutter + 'px' }"><button class="check" :class="{ on: allPicked, some: picked.size }" :aria-label="t('全选')" @click="pickAll"><Check v-if="allPicked" :size="11" :stroke-width="3.2" /></button></div>
         <div v-for="(k, i) in real" :key="k.p.id" class="th" :data-h="k.p.id" :class="{ fz: k.left !== null, last: k.last, dragging: colDrag?.id === k.p.id }" :style="{ width: k.w + 'px', left: k.left === null ? undefined : k.left + 'px' }" role="columnheader" @contextmenu.prevent="colMenu($event.currentTarget as Element, k.p, i)">
-          <button class="hb" :title="k.p.description" @pointerdown="headDown($event, k.p, i)" @keydown.enter.prevent="colMenu(($event.currentTarget as Element), k.p, i)"><component :is="PROP_ICONS[k.p.type]" :size="15" class="hi" /><span class="ellipsis">{{ k.p.name }}</span></button><i class="rz" @pointerdown="resize($event, k.p)" @dblclick="fit(k.p)" />
+          <button class="hb" :title="[k.p.description, limitText(k.p)].filter(Boolean).join('\n')" @pointerdown="headDown($event, k.p, i)" @keydown.enter.prevent="colMenu(($event.currentTarget as Element), k.p, i)"><component :is="PROP_ICONS[k.p.type]" :size="15" class="hi" /><span class="ellipsis">{{ k.p.name }}</span><component :is="k.p.config.restrict === 'hidden' ? EyeOff : Lock" v-if="k.p.config.restrict" :size="12" class="lk" :aria-label="limitText(k.p)" /></button><i class="rz" @pointerdown="resize($event, k.p)" @dblclick="fit(k.p)" />
         </div>
         <button v-if="db.structural.value" v-tip="t('新建属性。也可以直接在下面的空格里写')" class="add" :aria-label="t('新建属性')" @click="addCol"><Plus :size="16" /></button>
       </div>
@@ -586,6 +587,7 @@ defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: 
 .hb { display: flex; align-items: center; gap: 7px; width: 100%; height: 100%; padding: 0 9px; touch-action: pan-x pan-y; }
 .hb:hover { background: var(--bg-hover); }
 .hi { color: var(--fg-3); }
+.lk { color: var(--fg-3); flex: none; margin-left: auto; }
 .dragging { opacity: .4; }
 .rz { position: absolute; right: -4px; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 4; touch-action: none; }
 .rz:hover, .rz:active { background: var(--accent); opacity: .55; }

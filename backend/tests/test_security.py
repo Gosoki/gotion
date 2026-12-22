@@ -467,3 +467,146 @@ def test_row_access_rules(owner):
     owner.req("PUT", f"/pages/{d}/share", json={"principal": "public", "role": "view"})
     owner.tx({"op": "page.update", "id": d, "set": {"settings": {"row_access": {"restrict": True, "rules": []}}}})
     assert TestClient(app).get(f"/api/databases/{d}").json()["rows"] == []
+
+
+def test_column_limits(owner):
+    """列限制：隐藏的列从任何出口都拿不到，只读的列改不了，也绕不过去。"""
+    ann, chief = owner.invite("cols-ann"), owner.invite("cols-chief")
+    ts = owner.boot()["teamspaces"][0]["id"]
+    opts = {"options": [{"id": "no", "name": "待批"}, {"id": "yes", "name": "已批"}]}
+    d = owner.database("报销", [{"id": "pay", "name": "暗号列", "type": "text"}, {"id": "due", "name": "暗号日期", "type": "date"}, {"id": "who", "name": "暗号人员", "type": "person"}, {"id": "ref", "name": "暗号链接", "type": "page_ref"},
+                               {"id": "ok", "name": "审批", "type": "select", "config": opts}, {"id": "memo", "name": "备注", "type": "text"},
+                               {"id": "btn", "name": "批准", "type": "button", "config": {"actions": [{"type": "set_props", "set": {"ok": "yes"}}]}}], teamspace_id=ts)
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "content"})
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": f"user:{chief.id}", "role": "edit"})
+    owner.req("PUT", f"/pages/{d}/inherit", json={"inherit": False})
+    target = owner.page("被引用", teamspace_id=ts)
+    a = row(owner, d, "出差", pay="zzsecret", due={"start": "2099-01-02", "remind": "1d"}, who=[ann.id], ref=[target], ok="no", memo="公开备注")
+    limit = lambda pid, mode: {"op": "prop.update", "database_id": d, "id": pid, "set": {"config": {"restrict": mode}}}  # noqa: E731
+    hits = lambda u, q: [r["id"] for r in u.get(f"/workspaces/{owner.ws}/search?q={q}")["results"]]  # noqa: E731
+    assert hits(ann, "zzsecret") == [a] and len(ann.get(f"/pages/{target}/backlinks")) == 1
+    assert len(ann.get(f"/workspaces/{owner.ws}/home")["reminders"]) == 1
+    link = row(owner, d, "备注里有链接", pay="zzsecret", memo=f"见 [[{target}]]")
+    feed = ann.req("POST", f"/databases/{d}/calendar/due")["token"]
+    ann.tx(limit("pay", "hidden"), expect=403)
+    owner.tx(limit("title", "hidden"), expect=400)
+    owner.tx(limit("pay", "all"), expect=400)
+
+    with ws(ann, owner.ws, "ca") as wa, ws(chief, owner.ws, "cb") as wb:
+        def got(w):
+            time.sleep(0.3)
+            return drain(w)
+        for w in (wa, wb):
+            w.send_text(json.dumps({"t": "sub", "topic": f"db:{d}"}))
+            w.send_text(json.dumps({"t": "sub", "topic": f"page:{a}"}))
+            got(w)
+        owner.tx(*(limit(k, "hidden") for k in ("pay", "due", "who", "ref")), limit("ok", "locked"))
+        x = got(wa)
+        assert "暗号" not in str(x) and any('"reload"' in m.get("text", "") for m in x)
+        assert "暗号列" in str(got(wb))
+        owner.tx({"op": "page.props", "id": a, "set": {"pay": "zzsecret 二号", "memo": "新备注"}})
+        x = got(wa)
+        assert "新备注" in str(x) and "zzsecret" not in str(x)
+        assert "zzsecret 二号" in str(got(wb))
+        owner.tx({"op": "prop.update", "database_id": d, "id": "pay", "set": {"name": "暗号列二"}})
+        assert "暗号" not in str(got(wa)) and "暗号列二" in str(got(wb))
+        # 正文变更触发的推送也一样
+        owner.req("PUT", f"/pages/{a}/inherit", json={"inherit": True})
+        assert "zzsecret" not in str(got(wa))
+
+    # 读取：逐个出口找暗号
+    raw = ann.req("POST", f"/workspaces/{owner.ws}/tokens", json={"name": "t"})["token"]
+    api = TestClient(app, headers={"Authorization": f"Bearer {raw}"})
+    ann.req("PUT", f"/pages/{a}/visit")
+    ann.req("PUT", f"/pages/{a}/favorite", json={"on": True})
+    w = owner.ws
+    spots = [ann.http.get("/api" + p) for p in (f"/databases/{d}", f"/databases/{d}/rows", f"/pages/{a}", f"/pages/{d}", f"/workspaces/{w}/boot", f"/workspaces/{w}/home", f"/pages/{a}/activity",
+                                                 f"/pages/{a}/export?format=md", f"/pages/{a}/markdown", f"/pages/{target}/backlinks")]
+    spots += [ann.http.post("/api/pages/lookup", json={"ids": [a, d]}), api.get(f"/api/v1/pages/{a}"), api.get(f"/api/v1/databases/{d}"), api.post(f"/api/v1/databases/{d}/query", json={}), api.get("/api/v1/search?q=出差")]
+    for r in spots:
+        assert r.status_code == 200, r.text
+        assert "zzsecret" not in r.text and "暗号" not in r.text and "2099" not in r.text, r.url
+    zipped = ann.http.get(f"/api/pages/{d}/export?format=csv&subpages=true").content
+    with zipfile.ZipFile(io.BytesIO(zipped)) as z:
+        text = "".join(z.read(n).decode() for n in z.namelist())
+    assert "新备注" in text and "zzsecret" not in text and "暗号" not in text
+    assert hits(ann, "zzsecret") == [] and hits(ann, "新备注") == [a]
+    assert [(x["page"]["id"], x["via"]) for x in ann.get(f"/pages/{target}/backlinks")] == [(link, ["备注"])]
+    assert ann.get(f"/pages/{target}")["backlinks"] == 1  # 数目里也不算隐藏列的链接
+    assert ann.http.get(f"/api/calendar/{feed}.ics").status_code == 404
+    ann.req("POST", f"/databases/{d}/calendar/due", 400)
+    assert ann.get(f"/workspaces/{w}/home")["tasks"] == ann.get(f"/workspaces/{w}/home")["reminders"] == []
+    # 能改结构的人照常
+    assert "zzsecret" in chief.http.get(f"/api/databases/{d}").text and "暗号列二" in chief.http.get(f"/api/pages/{a}").text
+
+    # 写入：隐藏的列当作不存在，只读的列改不了；没变的值不算改
+    out = ann.tx({"op": "page.props", "id": a, "set": {"memo": "安改的", "ok": "no"}})
+    assert "zzsecret" not in str(out) and out["pages"][0]["props"] == {"memo": "安改的", "ok": "no"}
+    ann.tx({"op": "page.props", "id": a, "set": {"pay": "x"}}, expect=400)
+    ann.tx({"op": "page.props", "id": a, "set": {"ok": "yes"}}, expect=403)
+    ann.tx({"op": "page.create", "id": new_id(), "db_id": d, "title": "x", "props": {"ok": "yes"}}, expect=403)
+    assert api.patch(f"/api/v1/pages/{a}", json={"properties": {"审批": "已批"}}).status_code == 403
+    assert api.patch(f"/api/v1/pages/{a}", json={"properties": {"暗号列二": "x"}}).status_code == 400
+    ann.req("POST", f"/databases/{d}/import", 403, files={"file": ("a.csv", "名称,审批\nx,已批\n", "text/csv")})
+    # 绕路：复制一条已批准的、把它变成模板、把整张表复制走、移到自己的表里
+    owner.tx({"op": "page.props", "id": a, "set": {"ok": "yes"}})
+    assert ann.tx({"op": "page.duplicate", "id": a, "new_id": (c := new_id())})["pages"][0]["props"] == {"memo": "安改的"}
+    assert set(owner.get(f"/pages/{c}")["page"]["props"]) == {"memo"}
+    ann.tx({"op": "page.update", "id": a, "set": {"is_template": True}}, expect=403)
+    ann.tx({"op": "page.duplicate", "id": d, "new_id": (mine := new_id())})
+    copy = ann.http.get(f"/api/databases/{mine}").text
+    assert "安改的" in copy and "zzsecret" not in copy and "暗号" not in copy
+    owner.req("PUT", f"/pages/{a}/share", json={"principal": f"user:{ann.id}", "role": "full"})
+    assert "zzsecret" not in ann.http.get(f"/api/pages/{a}").text  # 只对这一行有完全权限，仍看不到隐藏列
+    own = ann.database("同名列", [{"id": "p1", "name": "暗号列二", "type": "text"}, {"id": "p2", "name": "备注", "type": "text"}])
+    ann.tx({"op": "page.move", "id": a, "db_id": own})
+    assert ann.get(f"/pages/{a}")["page"]["props"] == {"p2": "安改的"}
+    owner.tx({"op": "page.move", "id": link, "db_id": None, "parent_id": None, "teamspace_id": ts})
+    assert "zzsecret" not in ann.http.get(f"/api/pages/{link}").text
+    ann.tx({"op": "page.move", "id": a, "db_id": None, "parent_id": None})
+    assert "zzsecret" not in ann.http.get(f"/api/pages/{a}").text and "pay" not in str(ann.tx({"op": "page.update", "id": a, "set": {"title": "搬走了"}}))
+    # 按钮是能改结构的人配好的：按得动；按钮本身也能限制
+    b = row(owner, d, "第二条", pay="zzsecret", ok="no")
+    out = ann.req("POST", "/buttons/run", json={"page_id": b, "prop_id": "btn"})
+    assert "error" not in out and "zzsecret" not in str(out) and owner.get(f"/pages/{b}")["page"]["props"]["ok"] == "yes"
+    owner.tx(limit("btn", "locked"))
+    ann.req("POST", "/buttons/run", 403, json={"page_id": b, "prop_id": "btn"})
+    # 模板里预设的只读列照样生效；换类型不会放开限制
+    tpl = row(owner, d, "模板", ok="no", pay="zzsecret")
+    owner.tx({"op": "page.update", "id": tpl, "set": {"is_template": True}})
+    out = ann.tx({"op": "page.create", "id": (e := new_id()), "db_id": d, "title": "照模板", "template_id": tpl})
+    assert "zzsecret" not in str(out) and owner.get(f"/pages/{e}")["page"]["props"] == {"ok": "no", "pay": "zzsecret"}
+    owner.tx({"op": "prop.convert", "database_id": d, "id": "pay", "type": "url", "config": {}})
+    assert "zzsecret" not in ann.http.get(f"/api/databases/{d}").text
+    # 公开出去也看不到
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "public", "role": "view"})
+    anon = TestClient(app)
+    assert "第二条" in anon.get(f"/api/databases/{d}").text and "zzsecret" not in anon.get(f"/api/databases/{d}").text + anon.get(f"/api/pages/{b}").text
+    # 放开之后全部恢复
+    owner.tx(limit("pay", None), limit("ok", None))
+    assert "zzsecret" in ann.http.get(f"/api/databases/{d}").text and b in hits(ann, "zzsecret")
+    ann.tx({"op": "page.props", "id": b, "set": {"ok": "no"}})
+
+
+def test_column_limits_on_two_way_relation(owner):
+    """双向关联两边存着同样的内容：限制一边，另一边跟着限制；从另一边也不能改动只读的列。"""
+    ann = owner.invite("cols-rel")
+    ts = owner.boot()["teamspaces"][0]["id"]
+    a, b = owner.database("甲", teamspace_id=ts), owner.database("乙", teamspace_id=ts)
+    owner.tx({"op": "prop.create", "database_id": a, "id": "x", "name": "乙们", "type": "relation", "config": {"database_id": b, "mirror_id": "y"}},
+             {"op": "prop.create", "database_id": b, "id": "y", "name": "甲们", "type": "relation", "config": {"database_id": a, "mirror_id": "x"}})
+    for i in (a, b):
+        owner.req("PUT", f"/pages/{i}/share", json={"principal": "workspace", "role": "content"})
+        owner.req("PUT", f"/pages/{i}/inherit", json={"inherit": False})
+    rb = row(owner, b, "乙一")
+    ra = row(owner, a, "甲一", x=[rb])
+    owner.tx({"op": "prop.update", "database_id": a, "id": "x", "set": {"config": {"restrict": "hidden"}}})
+    assert "props" not in ann.get(f"/pages/{rb}")["page"] or "y" not in ann.get(f"/pages/{rb}")["page"]["props"]
+    assert owner.get(f"/pages/{rb}")["page"]["props"] == {"y": [ra]}
+    owner.tx({"op": "prop.update", "database_id": a, "id": "x", "set": {"config": {"restrict": "locked"}}})
+    # 只管得到乙的人放开自己这边，甲那边仍然只读
+    owner.req("PUT", f"/pages/{b}/share", json={"principal": f"user:{ann.id}", "role": "edit"})
+    ann.tx({"op": "prop.update", "database_id": b, "id": "y", "set": {"config": {"restrict": None}}})
+    assert owner.get(f"/databases/{a}")["props"][1]["config"]["restrict"] == "locked"
+    ann.tx({"op": "page.props", "id": rb, "set": {"y": []}}, expect=403)
+    assert owner.get(f"/pages/{ra}")["page"]["props"] == {"x": [rb]}

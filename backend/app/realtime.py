@@ -119,8 +119,8 @@ class Hub:
                 if c.id != payload.get("origin"):
                     c.send(frame)
             return
-        # 页面树按人过滤；数据库里关闭了继承的行也一样，不能因为订阅了整张表就全推过去
-        if topic.startswith("ws:") or payload.get("guard") or any(p.get("inherit") is False for p in payload.get("pages") or ()):
+        # 页面树按人过滤；数据库里关闭了继承的行、隐藏的列也一样，不能因为订阅了整张表就全推过去
+        if topic.startswith("ws:") or payload.get("guard") or payload.get("mask") or any(p.get("inherit") is False for p in payload.get("pages") or ()):
             asyncio.ensure_future(self._dispatch_filtered(topic, payload, list(targets)))
             return
         text = json.dumps({**payload, "topic": topic}, ensure_ascii=False)
@@ -163,7 +163,9 @@ class Hub:
 
     async def _dispatch_filtered(self, topic: str, payload: dict, targets: list[Conn]) -> None:
         """只推给有权看到该页面的连接；数据库里看不到的行，告诉对方移除（可能刚被收回权限）。"""
-        pages = payload.get("pages")
+        pages, mask = payload.get("pages"), payload.pop("mask", None)
+        if mask:  # 有隐藏列：看得到的人和看不到的人分两批发
+            targets = await self._send_masked(topic, payload, targets, mask)
         if not pages:
             text = json.dumps({**payload, "topic": topic}, ensure_ascii=False)
             for c in targets:
@@ -196,6 +198,21 @@ class Hub:
             if seen or gone:
                 mine = {"roles": {p["id"]: ROLE_NAMES[roles[c.user_id][p["id"]]] for p in seen}} if guard else {}
                 c.send(json.dumps({**payload, "pages": seen, "topic": topic, **mine, **({"purged": [*(payload.get("purged") or []), *gone]} if gone else {})}, ensure_ascii=False))
+
+    async def _send_masked(self, topic: str, payload: dict, targets: list[Conn], did: str) -> list[Conn]:
+        """给看不到某些列的人单独发一份去掉这些列的，返回剩下看得到全部的人。"""
+        def check():
+            with read_session() as db:
+                return {uid: frozenset(Access(db, uid).hidden(did)) for uid in {c.user_id for c in targets}}
+        hide, groups = await run_in_threadpool(check), {}
+        for c in targets:
+            groups.setdefault(hide[c.user_id], []).append(c)
+        for cols, cs in groups.items():
+            if cols:
+                cut = {k: [{**p, "props": {a: b for a, b in p["props"].items() if a not in cols}} if p.get("props") else p for p in v] if k == "pages"
+                       else [p for p in v if p["id"] not in cols] if k == "props" else v for k, v in payload.items()}
+                await self._dispatch_filtered(topic, cut, cs)
+        return groups.get(frozenset(), [])
 
     async def _recheck(self, targets: list[Conn]) -> None:
         """权限变更后，立刻重算已打开文档与数据库订阅的访问级别。"""

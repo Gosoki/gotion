@@ -62,16 +62,17 @@ export async function openWorkspace(id: string) {
   }
   void pump()
 }
-/** 设过条目规则的数据库：权限有变时，看得到哪些行要重新问服务端 */
+/** 设过条目规则的数据库：权限有变时，看得到哪些行要重新问服务端。自己的权限变了也要重取：能看到的列可能不同 */
 const guarded = new Set<string>()
 export const refreshBoot = debounce(async () => {
   if (!current) return
   try {
     const at = performance.now(), b = await get(`/workspaces/${current}/boot`)
     if (b.workspace.id !== current) return
+    const was = new Map([...dbs.keys()].map((id) => [id, roleOf(id)]))
     applyBoot(b, at)
     void cacheSet(`boot:${session.user!.id}:${current}`, b)
-    for (const [id, d] of dbs) if (d.state.status === 'ready' && (guarded.has(id) || rec.get(id)?.settings?.row_access)) loadDatabase(id, true).catch(() => {})
+    for (const [id, d] of dbs) if (d.state.status === 'ready' && (guarded.has(id) || was.get(id) !== roleOf(id) || rec.get(id)?.settings?.row_access)) loadDatabase(id, true).catch(() => {})
   } catch (e) { if ((e as any).status === 404) location.href = '/' }
 }, 250)
 

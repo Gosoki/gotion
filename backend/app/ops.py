@@ -12,7 +12,7 @@ from .models import Activity, DbProperty, DbView, Doc, File, Page, PageLink, Tea
 from .notify import activity, notify
 from .perms import CONTENT, EDIT, FULL, MAX_DEPTH, NONE, ROLE_NAMES, VIEW, Access, chunks, descendants_cte
 from .util import POS_RE, new_id, now, pos_between, valid_id
-from .values import LINK, OptionPool, clean, convert, to_plain, TYPES
+from .values import LIMITABLE, LINK, OptionPool, clean, convert, to_plain, TYPES
 
 VIEW_TYPES = {"table", "board", "list", "gallery", "calendar", "timeline", "chart", "form", "feed", "map", "dashboard"}
 OPTIONISH = {"select", "status", "multi_select"}
@@ -47,6 +47,13 @@ def _locked(q):
     return q.with_for_update().execution_options(populate_existing=True)
 
 
+def _limit(typ: str, conf: dict) -> dict:
+    """列限制只认这两种，也只能设在存着值的列上。"""
+    if conf.get("restrict") and (typ not in LIMITABLE or conf["restrict"] not in ("locked", "hidden")):
+        raise bad("invalid_value", "restrict")
+    return conf
+
+
 def _pos(v, fallback):
     return v if isinstance(v, str) and POS_RE.match(v) else fallback()
 
@@ -72,7 +79,8 @@ class Tx:
         self._last_pos: dict[str, str | None] = {}
         self.unassigned: set[str] = set()  # 从人员属性里移走的人：条目规则可能因此收回他们的权限
         self.hidden: list[str] = []
-        self.reguard = False  # 改了条目规则
+        self.reguard = False  # 改了条目规则或列限制
+        self.trusted: str | None = None  # 按钮的动作由能改结构的人写好，在它自己的库里不受列限制约束
 
     # ── 读取 ──
     def prefetch(self, ids) -> None:
@@ -170,7 +178,7 @@ class Tx:
         for p in self.touched.values():
             rec = serialize.page(p)
             if self.access.role(p.id) >= VIEW:  # 双向关联、自动化可能改到调用者看不见的行
-                out["pages"].append(rec)
+                out["pages"] += self.access.mask([dict(rec)])
                 if p.id in guarded:
                     out.setdefault("roles", {})[p.id] = ROLE_NAMES[self.access.role(p.id)]
             elif p.id in guarded:  # 自己把自己移出了可见范围
@@ -182,10 +190,15 @@ class Tx:
                 b.setdefault("pages", []).append(rec)
                 if p.id in guarded:
                     b["guard"] = True
+                if p.db_id and self.access.secret(p.db_id):
+                    b["mask"] = p.db_id
         for p in self.props.values():
-            rec = serialize.prop(p)
-            out["props"].append(rec)
-            bucket(f"db:{p.database_id}").setdefault("props", []).append(rec)
+            rec, b = serialize.prop(p), bucket(f"db:{p.database_id}")
+            if p.id not in self.access.hidden(p.database_id):
+                out["props"].append(rec)
+            b.setdefault("props", []).append(rec)
+            if self.access.secret(p.database_id):
+                b["mask"] = p.database_id
         for v in self.views.values():
             rec = serialize.view(v)
             out["views"].append(rec)
@@ -332,7 +345,7 @@ class Tx:
         p.title = p.title or tpl.title
         p.settings = {**(tpl.settings or {}), **(p.settings or {})}
         schema = self.schema(p.db_id)
-        self._set_props(p, {k: v for k, v in (tpl.props or {}).items() if k in schema}, record=False)
+        self._set_props(p, {k: v for k, v in (tpl.props or {}).items() if k in schema}, record=False, checked=False)
         self.clone_children(tpl, p)
 
     def page_update(self, op: dict) -> None:
@@ -361,6 +374,8 @@ class Tx:
                 s["row_access"] = self._row_access(p, s["row_access"])
             p.settings = _merge(p.settings, s)
         if "is_template" in patch:
+            if patch["is_template"] and not p.is_template and p.db_id and self.access.limits(p.db_id).keys() & (p.props or {}).keys():
+                raise forbidden("locked column")  # 模板里的值会原样套进新条目，不能借它绕过列限制
             p.is_template = bool(patch["is_template"])
 
     def _row_access(self, p: Page, v) -> dict | None:
@@ -392,17 +407,20 @@ class Tx:
         self.touch(p)  # 放在前面：中途查询会触发落库，后标记的话同一行要更新两遍
         self._set_props(p, op.get("set") or {})
 
-    def _set_props(self, p: Page, patch: dict, record: bool = True) -> None:
+    def _set_props(self, p: Page, patch: dict, record: bool = True, checked: bool = True) -> None:
         schema = self.schema(p.db_id)
+        limits = self.access.limits(p.db_id) if checked and p.db_id != self.trusted else {}
         props, diff = dict(p.props or {}), {}
         for pid, raw in _check_json(patch).items():
             prop = schema.get(pid)
-            if prop is None:
+            if prop is None or limits.get(pid) == "hidden":
                 raise bad("unknown_property", pid)
             v = clean(prop.type, raw, prop.config)
             old = props.get(pid)
             if old == v:
                 continue
+            if pid in limits:
+                raise ApiError(403, "locked_property", prop.name)
             if v is None:
                 props.pop(pid, None)
             else:
@@ -411,7 +429,10 @@ class Tx:
             if prop.type == "relation":
                 self._sync_mirror(p, prop, old or [], v or [])
             elif prop.type == "person" and not p.is_template:
+                secret = (prop.config or {}).get("restrict") == "hidden"
                 for uid in set(v or []) - set(old or []):
+                    if secret and pid in Access(self.db, uid).hidden(p.db_id):
+                        continue
                     notify(self.db, user_id=uid, workspace_id=self.ws, type="assign", page_id=p.id, actor_id=self.user, data={"title": p.title, "prop": prop.name})
                 if self.access.guarded(p.db_id):
                     self.unassigned |= set(old or []) - set(v or [])
@@ -450,6 +471,8 @@ class Tx:
                 cur.remove(p.id)
             else:
                 continue
+            if mirror in self.access.limits(target_db) and target_db != self.trusted:
+                raise ApiError(403, "locked_property", back.name)
             props = dict(t.props or {})
             if cur:
                 props[mirror] = cur
@@ -541,8 +564,12 @@ class Tx:
                 s = self.schema(old_db).get(k)
                 if s is not None and s.type == "relation":
                     self._sync_mirror(p, s, v, [])
+            hide = self.access.hidden(old_db)  # 看不到的列不能靠移走来看到
+            old_values = {k: v for k, v in old_values.items() if k not in hide}
         if not new_db:
-            return  # 变回普通页面时先留着原值，移回来还能用
+            p.props = old_values  # 变回普通页面时先留着原值，移回来还能用
+            return
+        limits = self.access.limits(new_db)
         out = {}
         if old_db:
             old_schema, new_schema = self.schema(old_db), self.schema(new_db)
@@ -550,7 +577,7 @@ class Tx:
             for k, v in old_values.items():
                 s = old_schema.get(k)
                 t = by_name.get((s.name.strip().lower(), s.type)) if s else None
-                if t is None or t.type == "relation":
+                if t is None or t.type == "relation" or t.id in limits:
                     continue
                 if t.type in ("select", "status", "multi_select"):
                     names = {o["id"]: o["name"] for o in (s.config or {}).get("options", [])}
@@ -560,7 +587,7 @@ class Tx:
                 if v is not None:
                     out[t.id] = v
         else:
-            out = {k: v for k, v in old_values.items() if k in self.schema(new_db)}
+            out = {k: v for k, v in old_values.items() if k in self.schema(new_db) and k not in limits}
         p.props = out
 
     def page_trash(self, op: dict) -> None:
@@ -707,7 +734,7 @@ class Tx:
         t = now()
         order = sorted((pages[i] for i in keep), key=lambda p: (p.id not in root_ids, p.created_at))
         dbs = {p.id for p in order if p.kind == "database"}
-        schemas = {d: list(db.scalars(select(DbProperty).where(DbProperty.database_id == d, DbProperty.deleted_at.is_(None)))) for d in dbs}
+        schemas = {d: [s for s in db.scalars(select(DbProperty).where(DbProperty.database_id == d, DbProperty.deleted_at.is_(None))) if s.id not in self.access.hidden(d)] for d in dbs}
         out: dict[str, Page] = {}
         for p in order:
             is_root = p.id in root_ids
@@ -715,6 +742,9 @@ class Tx:
             if not is_root and place["parent_id"] is None:
                 continue
             props = dict(p.props or {})
+            if p.db_id:  # 看不到的列不带进副本；在原来的库里再建一条时，改不了的列也不能照抄
+                drop = self.access.hidden(p.db_id) if p.db_id in dbs else self.access.limits(p.db_id)
+                props = {k: v for k, v in props.items() if k not in drop}
             linky = ("relation", "page_ref", "text")
             rel = {s.id: s.type for s in schemas.get(p.db_id, ()) if s.type in linky} if p.db_id in dbs else {}
             if is_root and p.db_id:
@@ -779,7 +809,7 @@ class Tx:
         if typ == "title" and any(s.type == "title" for s in schema.values()):
             raise bad("title_exists")
         last = max((s.position for s in schema.values()), default=None)
-        p = DbProperty(database_id=db_id, id=pid, name=(str(x.get("name") or "").strip() or typ)[:200], type=typ, config=_check_json(x.get("config") or {}),
+        p = DbProperty(database_id=db_id, id=pid, name=(str(x.get("name") or "").strip() or typ)[:200], type=typ, config=_limit(typ, _check_json(x.get("config") or {})),
                        description=x.get("description"), position=_pos(x.get("position"), lambda: pos_between(last, None)))
         self.db.add(p)
         schema[pid] = p
@@ -816,7 +846,23 @@ class Tx:
             target = conf.get("database_id")
             if p.type == "relation" and target and target != (p.config or {}).get("database_id"):
                 self.database(target, VIEW)
-            p.config = _merge(p.config, conf)
+            was = (p.config or {}).get("restrict")
+            p.config = _limit(p.type, _merge(p.config, conf))
+            if p.config.get("restrict") != was:
+                self._relimit(p, was)
+
+    def _relimit(self, p: DbProperty, was: str | None) -> None:
+        """列限制变了：双向关联的另一边存着同样的内容，一起改；搜索与反向链接重算，所有人重新加载。"""
+        mode, m = p.config.get("restrict"), self._mirror_of(p)
+        if m:
+            m.config = _merge(m.config, {"restrict": mode})
+            self.props[(m.database_id, m.id)] = m
+        self.reguard = True
+        self.db.flush()
+        for d in {x.database_id for x in (p, m) if x}:
+            self.reload.add(d)
+            if "hidden" in (mode, was):
+                derive.reindex_db(self.db, d, self.schema(d))
 
     def prop_options(self, op: dict) -> None:
         """增量改选项：upsert 新增或改几个、remove 删几个、order 排序、restore 把值写回各行（撤销删除用）。"""
@@ -864,6 +910,9 @@ class Tx:
         config = _check_json(op.get("config") or {})
         if typ in OPTIONISH and old_type in OPTIONISH and "options" not in config:
             config["options"] = old_config.get("options", [])
+        if old_config.get("restrict") and typ in LIMITABLE:  # 换个类型不等于放开限制
+            config["restrict"] = old_config["restrict"]
+        _limit(typ, config)
         rows = list(self.db.scalars(_locked(select(Page).where(Page.db_id == p.database_id).order_by(Page.id))))
         previous = {r.id: r.props[p.id] for r in rows if p.id in (r.props or {})}
         from .values import COMPUTED

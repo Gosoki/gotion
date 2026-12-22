@@ -40,8 +40,9 @@ def feed_get(did: str, prop_id: str, db: Db, user: CurUser):
 def feed_create(did: str, prop_id: str, user: CurUser):
     try:
         with write_session() as db:
-            Access(db, user.id).require_live(did)
-            if _prop(db, did, prop_id) is None:
+            a = Access(db, user.id)
+            a.require_live(did)
+            if _prop(db, did, prop_id) is None or prop_id in a.hidden(did):
                 raise bad("invalid_value", "date property")
             f = db.scalars(_mine(user.id, did, prop_id)).first()
             if f is None:
@@ -103,7 +104,7 @@ def calendar(token: str, request: Request, db: Db):
         raise not_found()
     did, a = f.database_id, Access(db, u.id)
     prop = _prop(db, did, f.prop_id)
-    if prop is None or a.role(did) < VIEW or a.trashed(did):
+    if prop is None or a.role(did) < VIEW or a.trashed(did) or prop.id in a.hidden(did):
         raise not_found()
     start, end = (Page.props[(prop.id, k)].as_string() for k in ("start", "end"))
     since = (datetime.now(timezone.utc) - timedelta(days=settings.get(db, "calendar_past_days"))).strftime("%Y-%m-%d")

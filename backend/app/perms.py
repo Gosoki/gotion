@@ -5,6 +5,9 @@
 
 数据库还可以设「条目规则」（settings.row_access）：人员属性里有我、或由我创建的条目，按规则给我更高的权限；
 打开 restrict 后，不能改结构的人只看得到规则命中的条目。规则只对本来就能打开这个数据库的登录用户生效。
+
+数据库的列也能单独设限（列配置 config.restrict）：locked = 只有能改结构的人改得了，hidden = 只有他们看得见。
+凡是把行或列交给用户的地方都要经过 mask() / hidden()，写入由 Tx._set_props 检查。
 """
 from collections import defaultdict
 
@@ -57,6 +60,7 @@ class Access:
         self._groups: set[str] | None = None
         self._rules: dict[str, tuple[bool, list] | None] = {}  # 数据库 id -> (只看相关条目, [(属性 id 或 created_by, 权限)])
         self._facts: dict[str, tuple] = {}  # 受规则约束的行 -> (props, 创建者, 是否模板)
+        self._cols: dict[str, dict[str, str]] = {}  # 数据库 id -> {设了限制的列: locked / hidden}
 
     # ── 基础数据 ──
     def member_role(self, ws_id: str) -> str | None:
@@ -144,6 +148,37 @@ class Access:
             if self.user_id and role > best and (facts[1] == self.user_id if by == "created_by" else self.user_id in ((facts[0] or {}).get(by) or ())):
                 best = role
         return best
+
+    # ── 列 ──
+    def _load_cols(self, dids) -> None:
+        mode = DbProperty.config["restrict"].as_string()
+        for part in chunks(set(dids) - self._cols.keys()):
+            self._cols.update({d: {} for d in part})
+            for did, pid, m in self.db.execute(select(DbProperty.database_id, DbProperty.id, mode).where(DbProperty.database_id.in_(part), mode.is_not(None))):
+                self._cols[did][pid] = m
+
+    def secret(self, did: str) -> bool:
+        """有没有对一部分人隐藏的列（推送时要逐人过滤）。"""
+        self._load_cols([did])
+        return "hidden" in self._cols[did].values()
+
+    def limits(self, did: str) -> dict[str, str]:
+        """对这个人生效的列限制。能改结构的人不受限；被单独分享了一行的人仍然受限。"""
+        self._load_cols([did])
+        return self._cols[did] if self._cols[did] and self.role(did) < EDIT else {}
+
+    def hidden(self, did: str) -> set[str]:
+        return {k for k, m in self.limits(did).items() if m == "hidden"}
+
+    def mask(self, rows: list[dict]) -> list[dict]:
+        """去掉这个人不该看到的列值。rows 是 serialize 出来的页面，可以来自不同的数据库。"""
+        dids = {r["db_id"] for r in rows if r.get("db_id") and r.get("props")}
+        self._load_cols(dids)
+        hide = {d: h for d in dids if (h := self.hidden(d))}
+        for r in rows:
+            if r.get("db_id") in hide and r.get("props"):
+                r["props"] = {k: v for k, v in r["props"].items() if k not in hide[r["db_id"]]}
+        return rows
 
     def preload_tree(self, ws_id: str) -> list[str]:
         """一次读入整个工作区的页面树（不含数据库行），返回未进回收站的页面 id。"""
@@ -284,7 +319,7 @@ class Access:
 
     def invalidate(self, ids=None) -> None:
         if ids is None:
-            self._nodes.clear(); self._perms.clear(); self._roles.clear(); self._rules.clear(); self._facts.clear()
+            self._nodes.clear(); self._perms.clear(); self._roles.clear(); self._rules.clear(); self._facts.clear(); self._cols.clear()
         else:
             for i in ids:
                 self._nodes.pop(i, None); self._perms.pop(i, None); self._facts.pop(i, None)

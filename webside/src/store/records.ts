@@ -80,6 +80,9 @@ export function findView(id: string): View | undefined { for (const d of dbs.val
 /** 与页面树、数据库的权限不一样的页面和行，由服务端给出。 */
 export const extraRoles = reactive<Record<string, Role>>({})
 
+/** 这一列只有能改结构的人改得了，而我不是。服务端同样会拒绝；看不见的列根本不会发过来。 */
+export const isLocked = (p: Prop) => !!p.config.restrict && !['edit', 'full'].includes(extraRoles[p.database_id] ?? ws.roles[p.database_id] ?? 'full')
+
 /** 自己或上级已归档：不出现在侧边栏、搜索、选择器和表格里，链接照常能打开。 */
 export function isArchived(p: Page): boolean {
   let cur: Page | undefined = p

@@ -16,11 +16,11 @@ OFFSETS = {"at": 0, "5m": 5 * MIN, "15m": 15 * MIN, "30m": 30 * MIN, "1h": 60 * 
 
 
 def props_text(props: dict, schema: dict[str, DbProperty]) -> str:
-    """行属性里可搜索的文字。"""
+    """行属性里可搜索的文字。隐藏的列不收：能搜到这一行的人不一定能看那一列。"""
     out = []
     for pid, v in props.items():
         p = schema.get(pid)
-        if p is None or v in (None, "", []):
+        if p is None or v in (None, "", []) or (p.config or {}).get("restrict") == "hidden":
             continue
         if p.type in ("text", "url", "email", "phone"):
             out.append(LINK.sub(" ", str(v)))  # 链接的标题不进索引：能搜到这一行的人不一定能看对方
@@ -41,6 +41,18 @@ def reindex(db, page: Page, body: str | None = None, schema=None) -> None:
     if page.db_id and page.props and schema is None:
         schema = {p.id: p for p in db.scalars(select(DbProperty).where(DbProperty.database_id == page.db_id, DbProperty.deleted_at.is_(None)))}
     fts.index(db, page.workspace_id, page.id, page.title or "", "\n".join(filter(None, (props_text(page.props, schema) if page.db_id and page.props else "", body))))
+
+
+def reindex_db(db, did: str, schema: dict[str, DbProperty]) -> None:
+    """列的可见范围变了：这个库所有行的搜索内容与反向链接立刻重算。"""
+    rows = list(db.scalars(select(Page).where(Page.db_id == did)))
+    live = {k: s for k, s in schema.items() if not s.deleted_at}
+    for part in chunks(rows):
+        ids = [p.id for p in part]
+        texts = dict(db.execute(select(PageText.page_id, PageText.text).where(PageText.page_id.in_(ids))).all())
+        fts.remove(db, ids)
+        fts.index_new(db, part[0].workspace_id, [(p.id, p.title or "", "\n".join(filter(None, (props_text(p.props or {}, live), texts.get(p.id))))) for p in part])
+    sync_links(db, rows, schema)
 
 
 def sync_links(db, pages: list[Page], schema: dict[str, DbProperty]) -> None:
@@ -84,6 +96,11 @@ def reminder_time(start: str, remind: str, tz_offset_min: int = 0) -> int | None
     if not has_time:
         d = d + timedelta(hours=9) - timedelta(minutes=tz_offset_min)
     return int(d.timestamp() * 1000) - OFFSETS[remind]
+
+
+def reminds(access, db_id: str | None, source: str) -> bool:
+    """日期列后来对这个人隐藏了：之前排好的提醒不再给他。"""
+    return not (db_id and source.startswith("p:") and source[2:] in access.hidden(db_id))
 
 
 def sync_reminders(db, page_id: str, prefix: str, wanted: dict[str, int]) -> None:
@@ -186,7 +203,8 @@ def _snapshot(db, page: Page, state: bytes | None, actor: str | None, force: boo
 def emit_page(db, page: Page, origin: str | None = None) -> None:
     rec, guard = serialize.page(page), {}
     if page.db_id:
-        guard = {"guard": True} if Access(db, None).guarded(page.db_id) else {}  # 设了条目规则：推送时逐人判断
+        a = Access(db, None)  # 设了条目规则、有隐藏列：推送时逐人判断
+        guard = {**({"guard": True} if a.guarded(page.db_id) else {}), **({"mask": page.db_id} if a.secret(page.db_id) else {})}
         events.emit(db, f"db:{page.db_id}", {"type": "records", "pages": [rec], "origin": origin, **guard})
     else:
         events.emit(db, f"ws:{page.workspace_id}", {"type": "records", "pages": [rec], "origin": origin})

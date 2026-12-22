@@ -10,6 +10,7 @@ from .db import engine, read_session, write_session
 from .models import (AuditEntry, AuthFlow, Automation, CustomEmoji, DbProperty, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageText, PageVersion, PasswordReset, Publish, Reminder, Setting, Throttle, User,
                      UserSession)
 from .notify import notify
+from .perms import Access
 from .util import now
 
 log = logging.getLogger("gotion.jobs")
@@ -40,7 +41,7 @@ def _remind(db, rid: str) -> None:
         return
     r = db.get(Reminder, rid)
     p = db.get(Page, r.page_id)
-    if p and not p.trashed_at:
+    if p and not p.trashed_at and derive.reminds(Access(db, r.user_id), p.db_id, r.source):
         notify(db, user_id=r.user_id, workspace_id=p.workspace_id, type="verify" if r.source == "verify" else "reminder", page_id=p.id, actor_id=None, data={"title": p.title})
 
 

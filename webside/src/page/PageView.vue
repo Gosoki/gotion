@@ -135,7 +135,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
               <PageDiscussions v-if="composing || detail?.openComments" :id="id" :composing="composing" @done="composing = false" @open="openThread" />
               <hr v-if="page.db_id" class="divider">
             </div>
-            <DatabaseView v-if="isDb" ref="database" :id="id" full :editable="structural" />
+            <DatabaseView v-if="isDb" ref="database" :id="id" full :editable="!trashed" />
             <template v-else>
               <Editor ref="editor" :id="id" :key="id" :editable="editable" :spellcheck="prefs.spellcheck" @empty="empty = $event" @refs="referenced = $event" @thread="openThread" @title="title?.focus(true)" @compose="showComments = true" />
               <Starter v-if="empty && structural && !page.db_id" :id="id" @focus="editor?.focus('start')" />
