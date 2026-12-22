@@ -105,12 +105,27 @@ location / {
 | `GOTION_HOST` | `0.0.0.0` | 监听地址 |
 | `GOTION_DATA_DIR` | `backend/data` | 数据库与上传文件的目录 |
 | `GOTION_DATABASE_URL` | 数据目录里的 SQLite | 例：`postgresql://user:pass@host/gotion` |
+| `GOTION_WORKERS` | `1` | 工作进程数，只对 PostgreSQL 有效，建议设为 CPU 核数 |
 | `GOTION_WEB_DIST` | `webside/dist` | 前端构建产物 |
 | `GOTION_LEGACY_DB` | `backend/gotion.db` | 旧版数据库 |
 
 ### 扩容
 
-设置 `GOTION_DATABASE_URL` 后，可以在不同端口或机器上启动任意多个进程，前面放负载均衡，不需要会话保持。实时消息通过 PostgreSQL 的 `LISTEN/NOTIFY` 在进程间传递，定时任务由数据库保证只执行一次。多台机器需要共享 `GOTION_DATA_DIR`（NFS 等），因为上传的文件存在那里。
+设置 `GOTION_DATABASE_URL` 后，用 `GOTION_WORKERS` 开多个工作进程，或在多台机器上各起一份，前面放负载均衡，不需要会话保持。实时消息通过 PostgreSQL 的 `LISTEN/NOTIFY` 在进程间传递，定时任务由数据库保证只执行一次。
+
+- 每个进程最多用 50 条数据库连接，另有 3 条常驻，PostgreSQL 的 `max_connections` 要留够。
+- 多台机器需要共享 `GOTION_DATA_DIR`（NFS 等），因为上传的文件存在那里。
+
+实测（一台 10 核 M 系列 Mac，应用、数据库、压测程序都在同一台上，日常软件也开着；库里有 100 万用户、1340 万个页面）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 6 个进程，只有打开页面 | 约 1160 次/秒，中位 34 毫秒 |
+| 6 个进程，混合请求（含整表加载、搜索），并发 24 | 约 570 次/秒，打开页面中位 17 毫秒，保存中位 32 毫秒 |
+| 15000 条在线长连接，每秒 400 次写入，每次推送给 20 人 | 12 万次推送全部送达，中位 19 毫秒，95% 在 75 毫秒内 |
+| 单张表 10 万行（浏览器） | 2.3 秒全部加载，排序约 0.1 秒，滚动 60 帧 |
+
+瓶颈在应用进程的 CPU，数据库还很空闲，所以加进程、加机器就能继续往上走。压测工具在 `backend/tests/load/`。
 
 ### 备份
 
@@ -152,6 +167,8 @@ npm test              # 单元测试
 npm run build         # 类型检查 + 构建
 npm run e2e           # 端到端测试，需要先 build，并执行 npx playwright install chromium
 ```
+
+压测要准备一个空的 PostgreSQL 库，用法写在 `backend/tests/load/` 各文件开头：先跑 `seed.py` 造数，再用 `http.mjs` 压接口、`ws.mjs` 压长连接。
 
 ```
 backend/
