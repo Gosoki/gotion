@@ -1,0 +1,22 @@
+import { t } from '@/lib/i18n'
+/** 函数说明：[签名, 说明, 示例]。没列出的函数仍可用，只是没有说明。 */
+const RAW = (): Record<string, [string, string, string?]> => ({
+  if: ['if(条件, 真, 假)', t('按条件返回不同的值'), 'if(prop("数量") > 0, "有货", "缺货")'], ifs: ['ifs(条件1, 值1, 条件2, 值2, …, 默认)', t('依次判断多个条件')], let: ['let(名字, 值, 表达式)', t('给中间结果起名'), 'let(x, 5, x * x)'], lets: ['lets(a, 1, b, 2, 表达式)', t('一次命名多个中间结果')],
+  and: ['and(a, b)', t('全部为真')], or: ['or(a, b)', t('任意为真')], not: ['not(a)', t('取反')], empty: ['empty(值)', t('是否为空（0、空文本、空列表都算空）')], notEmpty: ['notEmpty(值)', t('是否不为空')], equal: ['equal(a, b)', t('是否相等')],
+  length: ['length(文本或列表)', t('字符数或项数')], substring: ['substring(文本, 起, 止)', t('截取一段文字')], contains: ['contains(文本, 要找的)', t('是否包含')], test: ['test(文本, 正则)', t('是否匹配正则')], match: ['match(文本, 正则)', t('取出所有匹配')], replace: ['replace(文本, 正则, 新)', t('替换第一处')], replaceAll: ['replaceAll(文本, 正则, 新)', t('替换全部')],
+  lower: ['lower(文本)', t('转小写')], upper: ['upper(文本)', t('转大写')], trim: ['trim(文本)', t('去掉首尾空白')], repeat: ['repeat(文本, 次数)', t('重复')], padStart: ['padStart(文本, 长度, 填充)', t('在前面补齐到指定长度')], padEnd: ['padEnd(文本, 长度, 填充)', t('在后面补齐到指定长度')], split: ['split(文本, 分隔符)', t('拆成列表')], join: ['join(列表, 分隔符)', t('合并成文本')], format: ['format(值)', t('转成文本')], formatNumber: ['formatNumber(数字, "JPY", 小数位)', t('按货币或百分比格式化')], concat: ['concat(a, b)', t('拼接文本或列表')],
+  link: ['link(文字, 网址)', t('生成链接')], style: ['style(文字, "b", "red", …)', t('加粗 b、斜体 i、下划线 u、删除线 s、代码 c，或颜色名、颜色名_background')], unstyle: ['unstyle(文字)', t('去掉样式')],
+  round: ['round(数字, 小数位)', t('四舍五入')], ceil: ['ceil(数字)', t('向上取整')], floor: ['floor(数字)', t('向下取整')], abs: ['abs(数字)', t('绝对值')], sqrt: ['sqrt(数字)', t('平方根')], pow: ['pow(底, 指数)', t('乘方')], mod: ['mod(a, b)', t('余数')], min: ['min(…)', t('最小值')], max: ['max(…)', t('最大值')], sum: ['sum(列表)', t('求和')], mean: ['mean(列表)', t('平均值')], median: ['median(列表)', t('中位数')], toNumber: ['toNumber(值)', t('转成数字')],
+  now: ['now()', t('当前时刻')], today: ['today()', t('今天')], dateAdd: ['dateAdd(日期, 数量, "days")', t('日期相加，单位 years quarters months weeks days hours minutes')], dateSubtract: ['dateSubtract(日期, 数量, "days")', t('日期相减')], dateBetween: ['dateBetween(a, b, "days")', t('a 减 b 的间隔')], dateRange: ['dateRange(起, 止)', t('组成日期区间')], dateStart: ['dateStart(区间)', t('开始日期')], dateEnd: ['dateEnd(区间)', t('结束日期')], formatDate: ['formatDate(日期, "YYYY-MM-DD")', t('按格式显示日期')], parseDate: ['parseDate("2026-01-31")', t('文本转日期')], startOfWeek: ['startOfWeek(日期)', t('所在周的第一天')],
+  year: ['year(日期)', t('年份')], month: ['month(日期)', t('月份 1–12')], date: ['date(日期)', t('几号 1–31')], day: ['day(日期)', t('星期几，周一是 1')], week: ['week(日期)', t('一年中的第几周')], hour: ['hour(日期)', t('小时')], minute: ['minute(日期)', t('分钟')], timestamp: ['timestamp(日期)', t('毫秒时间戳')],
+  map: ['map(列表, 表达式)', t('对每一项求值，用 current 表示当前项'), 'prop("子任务").map(current.prop("工时")).sum()'], filter: ['filter(列表, 条件)', t('只保留满足条件的项')], find: ['find(列表, 条件)', t('第一个满足条件的项')], some: ['some(列表, 条件)', t('是否有任意一项满足')], every: ['every(列表, 条件)', t('是否全部满足')], sort: ['sort(列表, 按什么)', t('排序')], reverse: ['reverse(列表)', t('倒序')], unique: ['unique(列表)', t('去重')], at: ['at(列表, 序号)', t('取第几项，从 0 开始，-1 是最后一项')], first: ['first(列表)', t('第一项')], last: ['last(列表)', t('最后一项')], slice: ['slice(列表, 起, 止)', t('取一段')], includes: ['includes(列表, 值)', t('是否含有某一项')], count: ['count(列表)', t('非空项的数量')], flat: ['flat(列表)', t('展开嵌套列表')],
+  prop: ['prop("属性名")', t('取属性值')], id: ['id()', t('条目的 id')], name: ['name(人员)', t('姓名')], email: ['email(人员)', t('邮箱')],
+})
+/** 签名和示例里的参数名也跟着界面语言走 */
+const WORDS = (): Record<string, string> => ({
+  起: t('起¦函数'), 值: t('值¦函数'), 假: t('假¦函数'), 止: t('止¦函数'), 真: t('真¦函数'), 底: t('底¦函数'), 新: t('新¦函数'), 序号: t('序号¦函数'), 默认: t('默认¦函数'), 正则: t('正则¦函数'), 条件: t('条件¦函数'), 指数: t('指数¦函数'), 人员: t('人员¦函数'), 文本: t('文本¦函数'), 列表: t('列表¦函数'), 日期: t('日期¦函数'), 缺货: t('缺货¦函数'), 区间: t('区间¦函数'), 工时: t('工时¦函数'), 数量: t('数量¦函数'), 填充: t('填充¦函数'), 文字: t('文字¦函数'), 长度: t('长度¦函数'), 名字: t('名字¦函数'), 次数: t('次数¦函数'), 网址: t('网址¦函数'), 数字: t('数字¦函数'), 有货: t('有货¦函数'), 子任务: t('子任务¦函数'), 属性名: t('属性名¦函数'), 表达式: t('表达式¦函数'), 按什么: t('按什么¦函数'), 要找的: t('要找的¦函数'), 小数位: t('小数位¦函数'), 分隔符: t('分隔符¦函数'), 文本或列表: t('文本或列表¦函数'),
+})
+export function DOCS() {
+  const w = WORDS(), put = (x: string) => x.replace(/[\u4e00-\u9fff]+/g, (m) => w[m] ?? m)
+  return Object.fromEntries(Object.entries(RAW()).map(([k, [sig, desc, ex]]) => [k, [put(sig), desc, ex && put(ex)] as [string, string, string?]])) as Record<string, [string, string, string?]>
+}
