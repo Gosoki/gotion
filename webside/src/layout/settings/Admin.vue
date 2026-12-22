@@ -15,7 +15,7 @@ defineOptions({ inheritAttrs: false })
 interface Spec { type: 'bool' | 'int' | 'str'; default: any; min: number | null; max: number | null }
 const values = ref<Record<string, any>>({}), spec = ref<Record<string, Spec>>({}), info = ref<any>(null), users = ref<any[]>([]), q = ref(''), end = ref(false)
 const LABEL = computed<Record<string, [string, string]>>(() => ({
-  allow_signup: [t('允许注册'), t('关闭后只能通过邀请链接加入')], allow_workspace_create: [t('允许成员新建工作区'), t('关闭后只有服务器管理员可以新建')], session_days: [t('登录保持天数'), t('超过这么久没使用需要重新登录')], max_upload_mb: [t('单个文件上限（MB）'), t('上传和导入都按这个限制')],
+  allow_signup: [t('允许注册'), t('关闭后只能通过邀请链接加入')], signup_hourly_max: [t('每小时注册上限'), t('同一个 IP 每小时最多注册几个账号，0 表示不限。整间办公室通常共用一个 IP')], allow_workspace_create: [t('允许成员新建工作区'), t('关闭后只有服务器管理员可以新建')], session_days: [t('登录保持天数'), t('超过这么久没使用需要重新登录')], max_upload_mb: [t('单个文件上限（MB）'), t('上传和导入都按这个限制')],
   trash_days: [t('回收站保留天数'), t('到期自动永久删除，0 表示一直保留')], history_days: [t('历史版本保留天数'), t('0 表示一直保留')], history_interval_min: [t('历史版本间隔（分钟）'), t('连续编辑时，至少隔这么久才存一个版本')],
   link_preview: [t('抓取网页标题和封面'), t('粘贴网址变成书签时使用')], webhook_enabled: [t('允许自动化发送 Webhook'), t('关闭后已有的 Webhook 动作会跳过')], webhook_allow_private: [t('允许访问内网地址'), t('仅在可信环境打开，否则成员可能借此探测内网')], hook_hourly_max: [t('入站 Webhook 每小时次数'), t('每个接收网址每小时最多触发几次，0 表示全部关闭')], login_max_attempts: [t('登录失败次数上限'), t('15 分钟内超过这个次数会暂时锁定')],
   map_tiles: [t('地图底图地址'), t('默认用 OpenStreetMap 的公共服务，用量大时请换成自己的或付费的')], map_attribution: [t('底图版权说明'), t('显示在地图右下角')], map_link: [t('「在地图中打开」的网址'), t('用 {lat}、{lng} 代表坐标')], map_geocoder: [t('地名搜索服务'), t('Nominatim 接口的地址。搜索的文字会发到这个服务，留空则关闭')],

@@ -65,14 +65,15 @@ def register(body: Register, request: Request, response: Response):
     _password(body.password)
     ip_key = f"reg:{security.client_ip(request)}"
     with read_session() as db:
-        security.throttle_check(db, ip_key, 20)
+        limit = settings.get(db, "signup_hourly_max") or 1 << 30
+        security.throttle_check(db, ip_key, limit)
     pw = security.hash_password(body.password)
     with write_session() as db:
         first = db.scalar(select(User.id).limit(1)) is None
         invite = _valid_invite(db, body.invite, lock=True) if body.invite else None
         if not first and not invite and not settings.get(db, "allow_signup"):
             raise ApiError(403, "signup_closed")
-        security.throttle_check(db, ip_key, 20)
+        security.throttle_check(db, ip_key, limit)
         security.throttle_hit(db, ip_key, 3600_000)
         if db.scalar(select(User.id).where(User.email == email)):
             raise ApiError(409, "email_taken")

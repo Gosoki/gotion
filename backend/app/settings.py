@@ -6,6 +6,7 @@ from .models import Setting
 # key: (类型, 默认值, 最小值, 最大值)
 SPEC: dict[str, tuple] = {
     "allow_signup": (bool, True, None, None),              # 允许自由注册（首个账号总是允许）
+    "signup_hourly_max": (int, 20, 0, 100_000),             # 同一个 IP 每小时最多注册几个账号，0 = 不限；整间办公室常共用一个 IP
     "allow_workspace_create": (bool, True, None, None),    # 普通用户能否新建工作区
     "session_days": (int, 30, 1, 365),                     # 登录保持天数
     "max_upload_mb": (int, 200, 1, 10240),                 # 单文件上传上限

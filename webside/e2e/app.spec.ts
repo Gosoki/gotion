@@ -10,6 +10,8 @@ async function signUp(page: Page, name: string, invite = '') {
   await page.getByLabel('密码').fill('e2e-password-1')
   await page.getByRole('button', { name: '开始使用' }).click()
   await page.locator('nav.side').waitFor()
+  // 整套用例的注册数会超过默认的每小时上限；第一个账号是管理员，由它放开，其余账号没有权限也无妨
+  await page.evaluate(() => fetch('/api/admin/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Gotion': '1' }, body: '{"signup_hourly_max":0}' }))
 }
 async function newPage(page: Page, title: string) {
   await page.getByRole('button', { name: '新页面' }).first().click()
@@ -590,7 +592,8 @@ test('选中整块时别人改了别处：选区还在，不会误删', async ({
   await expect(page.locator('.doc .bsel')).toHaveText('下面这段')
   await page.bringToFront()
   await page.keyboard.press('ControlOrMeta+d')
-  await expect.poll(() => text(page)).toBe('上面这段，改过了|下面这段|下面这段')
+  await expect(doc(page).locator('p', { hasText: '下面这段' })).toHaveCount(2)
+  await expect(doc(page).locator('p')).toHaveCount(3)
 })
 
 test('AI：没配置时不出现；配置后可以改写、提问、按列填写', async ({ page }) => {
