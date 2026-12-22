@@ -3,7 +3,7 @@ import { Archive, ArchiveRestore, FileQuestion, Image, LayoutTemplate, MessageSq
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, provide, ref, watch, watchEffect } from 'vue'
 import { useRouter } from 'vue-router'
 import { t } from '@/lib/i18n'
-import { holdKeys } from '@/lib/typeahead'
+import { holdKeys, releaseKeys } from '@/lib/typeahead'
 import { debounce } from '@/lib/util'
 import { detailOf, loadDetail } from '@/store/details'
 import { thumb } from '@/store/files'
@@ -39,7 +39,7 @@ const editable = computed(() => can(p.id, 'content') && !trashed.value && !locke
 const structural = computed(() => can(p.id, 'edit') && !trashed.value && !locked.value)
 const isDb = computed(() => page.value?.kind === 'database')
 const cls = computed(() => ({ serif: page.value?.settings?.font === 'serif', mono: page.value?.settings?.font === 'mono', small: page.value?.settings?.small, full: page.value?.settings?.full_width || isDb.value, db: isDb.value }))
-const scroller = ref<HTMLElement | null>(null), editor = ref<any>(null), title = ref<InstanceType<typeof TitleInput> | null>(null)
+const scroller = ref<HTMLElement | null>(null), editor = ref<any>(null), database = ref<any>(null), title = ref<InstanceType<typeof TitleInput> | null>(null)
 provide('scroller', scroller)
 provide('pageId', p.id)
 /** 从本页点开别的页面：预览里仍留在预览里 */
@@ -55,8 +55,12 @@ let queued: ((e: any) => void) | null = null
 const withEditor = (f: (e: any) => void) => { if (editor.value) f(editor.value); else queued = f }
 watch(editor, (e) => { if (e && queued) { queued(e); queued = null } }, { flush: 'post' })
 /** 编辑器可能还在加载：先接住后面敲的字，就位后由 prepend 补上 */
-const enter = (rest: string, typed = '') => { if (isDb.value) return; holdKeys(typed); withEditor((e) => e.prepend(rest)) }
-const down = () => withEditor((e) => e.focus('start'))
+const enter = (rest: string, typed = '') => {
+  // 数据库起好名字按回车：空表直接开始写第一条，别的情况离开标题，免得接着打的字都接到标题后面
+  if (isDb.value) { holdKeys(typed); if (!database.value?.write()) releaseKeys(); return }
+  holdKeys(typed); withEditor((e) => e.prepend(rest))
+}
+const down = () => isDb.value ? database.value?.enter() : withEditor((e) => e.focus('start'))
 
 // ── 图标与封面 ───────────────────────────────────────────
 const iconAt = ref<Anchor | null>(null), coverAt = ref<Anchor | null>(null)
@@ -131,7 +135,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
               <PageDiscussions v-if="composing || detail?.openComments" :id="id" :composing="composing" @done="composing = false" @open="openThread" />
               <hr v-if="page.db_id" class="divider">
             </div>
-            <DatabaseView v-if="isDb" :id="id" full :editable="structural" />
+            <DatabaseView v-if="isDb" ref="database" :id="id" full :editable="structural" />
             <template v-else>
               <Editor ref="editor" :id="id" :key="id" :editable="editable" :spellcheck="prefs.spellcheck" @empty="empty = $event" @refs="referenced = $event" @thread="openThread" @title="title?.focus(true)" @compose="showComments = true" />
               <Starter v-if="empty && structural && !page.db_id" :id="id" @focus="editor?.focus('start')" />

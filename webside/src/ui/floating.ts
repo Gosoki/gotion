@@ -10,7 +10,7 @@ export function place(anchor: Anchor, el: HTMLElement, placement: Placement = 'b
   return autoUpdate(ref as Element, el, async () => {
     const { x, y } = await computePosition(ref as Element, el, {
       strategy: 'fixed', placement,
-      middleware: [offset(gap), flip({ padding: 8, fallbackAxisSideDirection: 'end' }), shift({ padding: 8, crossAxis: false }), size({ padding: 8, apply: ({ availableHeight }) => { el.style.maxHeight = `${Math.max(160, availableHeight)}px` } })],
+      middleware: [offset(gap), flip({ padding: 8, crossAxis: false /* 左右贴边由 shift 挪回来，不必换边 */, fallbackAxisSideDirection: 'end' }), shift({ padding: 8, crossAxis: false }), size({ padding: 8, apply: ({ availableHeight }) => { el.style.maxHeight = `${Math.max(160, availableHeight)}px` } })],
     })
     // 用 translate 而非 left/top，避免亚像素模糊；入场动画只用 scale，不与之冲突
     el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`

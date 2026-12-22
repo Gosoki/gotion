@@ -81,6 +81,8 @@ onMounted(() => ro.observe(barEl.value!))
 onUnmounted(() => ro.disconnect())
 const compact = computed(() => isMobile.value || barW.value < 560)
 const iconsOf = (v: ViewType) => VIEW_ICONS[v]
+/** 从标题过来：write 在空表里写第一条（返回是否接手了键盘），enter 选中第一格 */
+defineExpose({ write: () => !!db.writable.value && can(p.id, 'content') && !db.rows.value.length && !!layout.value?.write?.(), enter: () => layout.value?.enter?.() })
 </script>
 
 <template>

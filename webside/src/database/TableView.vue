@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight, EyeOff, MoreHorizontal, Plus } from '
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { posSequence } from '@/lib/ids'
+import { releaseKeys } from '@/lib/typeahead'
 import { clamp, mod } from '@/lib/util'
 import { dragPages, draggedPages, endDrag } from '@/layout/drag'
 import { uploadFile } from '@/store/files'
@@ -242,6 +243,19 @@ function insertRow(o: Parameters<typeof db.create>[0], edit = true) {
   const id = db.create(o)
   if (!edit) return
   void nextTick(() => { const n = nav.value.findIndex((x) => x.row!.id === id && (!o?.group || x.g?.key === o.group.key)); if (n >= 0) { select(n, cols.value.findIndex((x) => x.p.type === 'title')); void nextTick(() => nextTick(() => start())) } })
+}
+/** 空表里写第一条；格子就位前敲的字先由 holdKeys 收着，这里按原样补进去 */
+function write() {
+  insertRow({ group: undefined })
+  const settled = async () => { for (let i = 0; i < 5; i++) await nextTick() }
+  void settled().then(async () => {
+    for (const [i, line] of releaseKeys().split('\n').entries()) {
+      if (i) { key(new KeyboardEvent('keydown', { key: 'Enter' })); await settled() }
+      if (line && catcher.value) { catcher.value.value += line; typed() }
+    }
+    catcher.value?.focus({ preventScroll: true })
+  })
+  return true
 }
 
 function typed() {
@@ -518,7 +532,7 @@ onMounted(() => { if (!inline) outer.value?.addEventListener('scroll', sync, { p
 onBeforeUnmount(() => outer.value?.removeEventListener('scroll', sync))
 watch(() => [v.range.value, cols.value], () => { if (cur.value) void nextTick(locate) })
 const visible = computed(() => items.value.slice(v.range.value[0], v.range.value[1]))
-defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: undefined }) })
+defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: undefined }), enter: () => select(0, 0), write })
 </script>
 
 <template>
