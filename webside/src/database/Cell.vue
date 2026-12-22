@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /** 属性值的只读显示。表格、卡片、页面属性、预览共用；编辑由外层负责。 */
-import { Check, FileText, TriangleAlert } from '@lucide/vue'
+import { Check, FileText, MapPin, TriangleAlert } from '@lucide/vue'
 import { computed } from 'vue'
 import { formatStamp } from '@/lib/dates'
+import { located, placeName } from '@/lib/geo'
 import { t } from '@/lib/i18n'
 import { isUrl } from '@/lib/links'
 import { mod } from '@/lib/util'
@@ -11,6 +12,7 @@ import { lightbox } from '@/editor/lightbox'
 import { thumb } from '@/store/files'
 import { openPage } from '@/store/nav'
 import { backlinksOf } from '@/store/backlinks'
+import { mapLink } from '@/store/places'
 import { dbs, member } from '@/store/records'
 import { page, pageTitle } from '@/store/workspace'
 import type { Page, Prop } from '@/types'
@@ -65,6 +67,7 @@ function show(i: number) { const l = files.value.filter(isImg).map((f) => ({ src
   <span v-else-if="T === 'relation' || T === 'page_ref' || T === 'backlinks'" class="c many" :class="{ wrap }"><button v-for="x in pages" :key="x.id" class="pg" tabindex="-1" @click="go(x.id, $event)" @pointerenter="hoverCard(x.id, $event)" @pointerleave="hoverCard('')"><PageIcon v-if="x.p?.icon" :icon="x.p.icon" :size="16" /><FileText v-else :size="15" class="dimmer" /><span class="ellipsis">{{ x.p ? pageTitle(x.p) : '…' }}</span></button></span>
   <span v-else-if="T === 'files'" class="c many" :class="{ wrap }"><template v-for="(f, i) in files" :key="i"><img v-if="isImg(f)" :src="thumb(f.url, big ? 240 : 60)" :alt="f.name" loading="lazy" :class="{ big }" @click.stop="show(i)"><a v-else :href="f.url" target="_blank" rel="noopener" class="file" @click.stop><FileText :size="14" /><span class="ellipsis">{{ f.name || f.url }}</span></a></template></span>
   <span v-else-if="T === 'url' || T === 'email' || T === 'phone'" class="c txt" :class="{ wrap }"><a v-if="raw" :href="href" :target="T === 'url' ? '_blank' : undefined" rel="noopener noreferrer" @click.stop>{{ T === 'url' ? short : raw }}</a></span>
+  <span v-else-if="T === 'place'" class="c" :class="{ wrap }"><template v-if="raw"><a v-if="located(raw)" class="loc" :href="mapLink(raw)" target="_blank" rel="noopener noreferrer" tabindex="-1" :aria-label="t('在地图中打开')" @click.stop><MapPin :size="14" /></a><MapPin v-else :size="14" class="dimmer" /><span class="txt" :class="{ wrap }">{{ placeName(raw) }}</span></template></span>
   <span v-else-if="T === 'created_time' || T === 'updated_time'" class="c txt num">{{ prop.config.format ? display(row, prop) : formatStamp(T === 'created_time' ? row.created_at : row.updated_at) }}</span>
   <span v-else-if="T === 'unique_id'" class="c txt num dim">{{ uniqueId(row, prop) }}</span>
   <span v-else-if="T === 'button'" class="c"><ButtonCell :row="row" :prop="prop" /></span>
@@ -100,6 +103,7 @@ img { height: 24px; min-width: 24px; max-width: 72px; object-fit: cover; border-
 img.big { height: 84px; max-width: 200px; border-radius: var(--r-1); }
 a:not(.file) { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 a:not(.file):hover { text-decoration-color: currentColor; }
+.c > svg { flex: none; } .loc { display: grid; color: var(--accent); } .loc:hover { color: var(--accent-text); }
 .err { color: var(--danger); font-size: 13px; }
 .meter { gap: 8px; width: 100%; justify-content: flex-end; }
 .bar { flex: 1; max-width: 120px; height: 5px; border-radius: 3px; background: var(--bg-active); overflow: hidden; }

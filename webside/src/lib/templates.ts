@@ -60,7 +60,7 @@ export const TEMPLATES = (): Template[] => [
       const rows: Op[] = ([[t('整理现有页面清单'), 2, span(-12, -8), siteRow], [t('首页视觉稿'), 1, span(-3, 4), siteRow], [t('文案校对'), 0, span(5, 9), siteRow], [t('用户访谈'), 0, span(14, 21), appRow]] as [string, number, any, string][]).map(([title, s, d, r]) => ({ op: 'page.create', id: newId(), db_id: task, title, position: (c = posBetween(c, null)), props: { [tasks.props[1]!]: st[s]!.id, [tasks.props[3]!]: d, [rel]: [r] } }))
       return {
         id: root, ops: [
-          { op: 'page.create', kind: 'page', ...pl, id: root, title: t('项目管理'), icon: '🧭', markdown: md(t('> [!NOTE] 每个任务都关联到一个项目，项目表里的「进度」会自动按任务完成情况计算。'), `## ${t('怎么用')}`, list(t('在「项目」里新建项目，写清目标和周期'), t('在「任务」里新建任务，选上所属项目'), t('打开某个项目，就能看到它的全部任务'))) },
+          { op: 'page.create', kind: 'page', ...pl, id: root, title: t('项目管理'), icon: '🧭', markdown: md(t('> [!NOTE] 每个任务都关联到一个项目，项目表里的「进度」会自动按任务完成情况计算。'), `## ${t('怎么用')}`, list(t('在「项目」里新建项目，写清目标和周期'), t('在「任务」里新建任务，选上所属项目'), t('打开某个项目，就能看到它的全部任务')), `![[${proj}]]`, `![[${task}]]`) },
           ...projects.ops, ...tasks.ops,
           { op: 'prop.create', database_id: task, id: rel, name: t('项目'), type: 'relation', config: { database_id: proj, mirror_id: mirror, limit: 1 } },
           { op: 'prop.create', database_id: proj, id: mirror, name: t('任务'), type: 'relation', config: { database_id: task, mirror_id: rel } },
@@ -160,6 +160,17 @@ export const TEMPLATES = (): Template[] => [
     },
   },
   {
-    id: 'trip', icon: '🧳', name: t('旅行计划'), desc: t('行程、住宿、行李清单放在一页。'), group: t('个人'), tint: 'pink', build: (pl) => page(pl, t('旅行计划'), '🧳', md(`## ${t('概要')}`, `| | |\n| --- | --- |\n| ${t('目的地')} |  |\n| ${t('日期')} |  |\n| ${t('同行')} |  |\n| ${t('预算')} |  |`, `## ${t('行程')}`, `### ${t('第 {n} 天', { n: 1 })}`, list(t('上午'), t('下午'), t('晚上')), `### ${t('第 {n} 天', { n: 2 })}`, list(''), `## ${t('行李清单')}`, todo(t('证件'), t('充电器'), t('常用药'), t('换洗衣物')), `## ${t('预订')}`, list(t('机票'), t('酒店'))), 'g:lake'),
+    id: 'trip', icon: '🧳', name: t('旅行计划'), desc: t('想去的地方标在地图上，行程和行李清单放在一页。'), group: t('个人'), tint: 'pink', build: (pl) => {
+      const root = newId(), st = opts([[t('想去'), 'gray', 'todo'], [t('已预订'), 'blue', 'doing'], [t('去过'), 'green', 'done']]), k = opts([[t('景点'), 'green'], [t('餐饮'), 'orange'], [t('住宿'), 'purple'], [t('交通'), 'blue']])
+      const spots = database({ parent_id: root }, {
+        title: t('想去的地方'), icon: '📍', props: [{ type: 'title', name: t('名称') }, { type: 'place', name: t('地点') }, { type: 'select', name: t('类型'), config: { options: k } }, { type: 'status', name: t('状态'), config: { options: st } }, { type: 'date', name: t('日期') }],
+        views: (p) => [{ name: t('地图'), type: 'map', config: { place: p[1], shown: [p[2], p[3], p[4]] } }, { name: t('按天'), type: 'table', config: { group: { prop: p[4], by: 'day' } } }, { name: t('全部'), type: 'table' }],
+        rows: [
+          [t('看大佛'), '🗿', { 1: { name: '高徳院', lat: 35.316774, lng: 139.535727 }, 2: k[0]!.id, 3: st[0]!.id, 4: day(30) }], [t('江之岛看日落'), '🌅', { 1: { name: '江の島', lat: 35.299722, lng: 139.480278 }, 2: k[0]!.id, 3: st[0]!.id, 4: day(30) }],
+          [t('鹤冈八幡宫'), '⛩️', { 1: { name: '鶴岡八幡宮', lat: 35.326086, lng: 139.556389 }, 2: k[0]!.id, 3: st[0]!.id, 4: day(31) }], [t('订海边的旅馆'), '🛏️', { 2: k[2]!.id, 3: st[1]!.id, 4: day(30) }],
+        ],
+      })
+      return { id: root, ops: [{ op: 'page.create', kind: 'page', ...pl, id: root, title: t('旅行计划'), icon: '🧳', cover: 'g:lake', markdown: md(`| | |\n| --- | --- |\n| ${t('目的地')} |  |\n| ${t('日期')} |  |\n| ${t('同行')} |  |\n| ${t('预算')} |  |`, t('在地图上搜索或点右键就能添加地点。'), `![[${spots.id}]]`, `## ${t('行李清单')}`, todo(t('证件'), t('充电器'), t('常用药'), t('换洗衣物')), `## ${t('预订')}`, list(t('机票'), t('酒店'))) }, ...spots.ops] }
+    },
   },
 ]

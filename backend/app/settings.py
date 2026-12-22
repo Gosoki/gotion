@@ -16,6 +16,11 @@ SPEC: dict[str, tuple] = {
     "webhook_enabled": (bool, True, None, None),           # 自动化是否允许发 Webhook
     "webhook_allow_private": (bool, False, None, None),    # Webhook/预览是否允许访问内网地址
     "login_max_attempts": (int, 10, 3, 1000),              # 15 分钟内允许的登录失败次数
+    # 地图：默认用 OpenStreetMap 的公共服务，流量大时应换成自己的或付费的
+    "map_tiles": (str, "https://tile.openstreetmap.org/{z}/{x}/{y}.png", None, 500),
+    "map_attribution": (str, "© OpenStreetMap contributors", None, 200),
+    "map_link": (str, "https://www.google.com/maps/search/?api=1&query={lat},{lng}", None, 500),  # 「在地图中打开」
+    "map_geocoder": (str, "https://nominatim.openstreetmap.org", True, 300),  # 地名查坐标（Nominatim 接口），留空 = 关闭
 }
 
 
@@ -37,6 +42,14 @@ def update(db, patch: dict) -> dict:
         if typ is bool:
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be boolean")
+        elif typ is str:
+            if not isinstance(v, str):
+                raise ValueError(f"{k} must be string")
+            v = v.strip()[:hi]
+            if not v and not lo:
+                v = SPEC[k][1]  # 清空 = 恢复默认；lo 为 True 的允许留空
+            if v and k != "map_attribution" and not v.startswith(("https://", "http://")):
+                raise ValueError(f"{k} must be a URL")
         else:
             if isinstance(v, bool) or not isinstance(v, (int, float)):
                 raise ValueError(f"{k} must be number")

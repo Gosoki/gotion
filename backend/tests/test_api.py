@@ -473,6 +473,57 @@ def test_import_csv(owner):
     assert apple["props"][types["价格"][1]] == 1200 and apple["props"][types["日期"][1]] == {"start": "2026-03-05"}
 
 
+def test_markdown_embeds_database(owner):
+    d = owner.database("清单")
+    p = owner.page("总览", markdown=f"前言\n\n![[{d}]]\n\n行内的 ![[{d}]] 不算")
+    with read_session() as db:
+        assert [n["type"] for n in ydoc.to_json(ydoc.load_state(db, p))["content"]] == ["paragraph", "database", "paragraph"]
+
+
+def test_place(owner):
+    from app.values import clean, parse_place
+    assert parse_place("江の島 (35.2997, 139.4801)") == {"name": "江の島", "lat": 35.2997, "lng": 139.4801}
+    assert parse_place("https://www.google.com/maps/place/Kamakura+Station/@35.3191,139.5506,17z") == {"name": "Kamakura Station", "lat": 35.3191, "lng": 139.5506}
+    assert parse_place("https://www.openstreetmap.org/#map=15/35.3191/139.5506") == {"lat": 35.3191, "lng": 139.5506}
+    assert parse_place("3, 4 号会议室") == {"name": "3, 4 号会议室"} and parse_place("95.5, 10.5") == {"name": "95.5, 10.5"}
+    assert clean("place", {"name": "甲", "lat": 99, "lng": 0, "x": 1}, {}) == {"name": "甲"}
+    # 文字 → 地点 → CSV → 再导入，坐标不丢
+    d = owner.database("去过", [{"id": "at", "name": "地点", "type": "text"}])
+    a, b = row(owner, d, "车站", at="镰仓站 (35.3191, 139.5506)"), row(owner, d, "海边", at="由比滨")
+    owner.tx({"op": "prop.convert", "database_id": d, "id": "at", "type": "place"})
+    assert rows(owner, d)[a]["props"]["at"] == {"name": "镰仓站", "lat": 35.3191, "lng": 139.5506} and rows(owner, d)[b]["props"]["at"] == {"name": "由比滨"}
+    z = zipfile.ZipFile(io.BytesIO(owner.http.get(f"/api/pages/{d}/export?format=csv").content))
+    csv = z.read(z.namelist()[0])
+    owner.req("POST", f"/databases/{d}/import", files={"file": ("x.csv", csv)}, data={"has_header": "true"})
+    assert [r["props"]["at"] for r in rows(owner, d).values() if r["title"] == "车站"] == [{"name": "镰仓站", "lat": 35.3191, "lng": 139.5506}] * 2
+    assert owner.get(f"/workspaces/{owner.ws}/search?q=由比滨")["results"]
+
+
+def test_geocoder(owner, member, monkeypatch):
+    from app import net
+    from app.routers import geo
+    calls = []
+
+    def fetch(method, url, **kw):
+        calls.append((url, kw["headers"]["Accept-Language"]))
+        one = {"lat": "35.3191", "lon": "139.5506", "name": "鎌倉駅", "display_name": "鎌倉駅, 鎌倉市"}
+        return url, {}, json.dumps(one if "/reverse" in url else [one]).encode(), 200
+    monkeypatch.setattr(net, "fetch", fetch)
+    monkeypatch.setattr(geo, "GAP", 0)
+    hit = {"name": "鎌倉駅", "address": "鎌倉駅, 鎌倉市", "lat": 35.3191, "lng": 139.5506}
+    ja = {"Accept-Language": "ja"}
+    assert member.get("/geo?q=鎌倉", headers=ja) == member.get("/geo?q=鎌倉", headers=ja) == [hit] and len(calls) == 1  # 第二次走缓存
+    assert "q=%E9%8E%8C%E5%80%89" in calls[0][0] and calls[0][1] == "ja"
+    assert member.get("/geo?lat=35.3191&lng=139.5506") == [hit] and member.get("/geo?q=%20") == []
+    owner.req("PATCH", "/admin/settings", 400, json={"map_link": "javascript:alert(1)"})
+    try:
+        v = owner.req("PATCH", "/admin/settings", json={"map_geocoder": "", "map_tiles": " "})["values"]
+        assert v["map_geocoder"] == "" and v["map_tiles"].startswith("https://tile.openstreetmap.org")
+        assert member.get("/geo?q=鎌倉", 403)["code"] == "geocoder_off" and member.get("/boot")["map"]["search"] is False
+    finally:
+        owner.req("PATCH", "/admin/settings", json={"map_geocoder": "https://nominatim.openstreetmap.org"})
+
+
 # ── 实时与正文 ───────────────────────────────────────────
 def _frame(kind, doc, data=b""):
     return bytes([kind]) + doc.encode() + data

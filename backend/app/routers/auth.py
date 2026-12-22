@@ -33,7 +33,8 @@ def _password(pw: str) -> str:
 @router.get("/boot")
 def boot(db: Db, user: OptUser):
     first = db.scalar(select(User.id).limit(1)) is None
-    out = {"user": None, "workspaces": [], "first_run": first, "allow_signup": first or settings.get(db, "allow_signup"), "has_legacy": first and legacy.available()}
+    out = {"user": None, "workspaces": [], "first_run": first, "allow_signup": first or settings.get(db, "allow_signup"), "has_legacy": first and legacy.available(),
+           "map": {k: settings.get(db, f"map_{k}") for k in ("tiles", "attribution", "link")} | {"search": bool(settings.get(db, "map_geocoder"))}}
     if user:
         rows = db.execute(select(Workspace, Member.role).join(Member, Member.workspace_id == Workspace.id).where(Member.user_id == user.id).order_by(Member.created_at)).all()
         out["user"] = me(user)

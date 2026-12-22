@@ -40,12 +40,13 @@ export const useDb = () => inject(DB)!
 const showsAll = (v: ViewType) => v === 'table'
 
 export const defaultConfig = (type: ViewType, props: Prop[]): ViewConfig => {
-  const st = props.find((p) => p.type === 'status') ?? props.find((p) => p.type === 'select'), dt = props.find((p) => p.type === 'date')
+  const st = props.find((p) => p.type === 'status') ?? props.find((p) => p.type === 'select'), dt = props.find((p) => p.type === 'date'), pl = props.find((p) => p.type === 'place')
   const shown = props.filter((p) => ['status', 'select', 'multi_select', 'person', 'date'].includes(p.type)).slice(0, 4).map((p) => p.id)
   switch (type) {
     case 'board': return { ...(st ? { group: { prop: st.id } } : {}), shown: shown.filter((x) => x !== st?.id) }
     case 'calendar': case 'timeline': return { ...(dt ? { date: dt.id } : {}), shown: shown.filter((x) => x !== dt?.id).slice(0, 2) }
     case 'chart': return { chart: { type: 'bar', x: st?.id ?? 'title', y: 'count' } }
+    case 'map': return { ...(pl ? { place: pl.id } : {}), shown: shown.slice(0, 3) }
     case 'list': case 'gallery': case 'feed': return { shown }
     default: return {}
   }
@@ -153,9 +154,10 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
   function addView(vt: ViewType): string {
     const id = newId(), ops: Op[] = []
     let cfg = defaultConfig(vt, props.value)
-    // 日历 / 时间线必须有日期，看板必须有分组：没有就顺手建好，不让用户面对空白
+    // 日历 / 时间线必须有日期，看板必须有分组，地图必须有地点：没有就顺手建好，不让用户面对空白
     if ((vt === 'calendar' || vt === 'timeline') && !cfg.date) { const pid = shortId(); ops.push({ op: 'prop.create', database_id: o.id, id: pid, name: uniqueName(t('日期')), type: 'date', config: {}, position: posBetween(props.value.at(-1)?.position, null) }); cfg = { ...cfg, date: pid } }
     if (vt === 'board' && !cfg.group) { const pid = shortId(); ops.push({ op: 'prop.create', database_id: o.id, id: pid, name: uniqueName(t('状态')), type: 'status', config: { options: defaultOptions.status() }, position: posBetween(props.value.at(-1)?.position, null) }); cfg = { ...cfg, group: { prop: pid } } }
+    if (vt === 'map' && !cfg.place) { const pid = shortId(); ops.push({ op: 'prop.create', database_id: o.id, id: pid, name: uniqueName(t('地点')), type: 'place', config: {}, position: posBetween(props.value.at(-1)?.position, null) }); cfg = { ...cfg, place: pid } }
     ops.push({ op: 'view.create', id, database_id: o.id, host_id: host, name: viewLabel(vt), type: vt, config: cfg, position: posBetween(views.value.at(-1)?.position, null) })
     void commit(ops, { label: t('新建视图') })
     select(id)
@@ -177,10 +179,10 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
 }
 
 export const propLabel = (x: PropType): string => ({
-  title: t('标题'), text: t('文本'), number: t('数字'), select: t('单选'), multi_select: t('多选'), status: t('状态'), date: t('日期'), person: t('人员'), files: t('文件和媒体'), checkbox: t('复选框'), url: t('网址'), email: t('邮箱'), phone: t('电话'),
+  title: t('标题'), text: t('文本'), number: t('数字'), select: t('单选'), multi_select: t('多选'), status: t('状态'), date: t('日期'), person: t('人员'), files: t('文件和媒体'), checkbox: t('复选框'), url: t('网址'), email: t('邮箱'), phone: t('电话'), place: t('地点'),
   relation: t('关联'), rollup: t('汇总'), formula: t('公式'), page_ref: t('自由链接'), backlinks: t('反向链接'), unique_id: t('编号'), button: t('按钮'), created_time: t('创建时间'), created_by: t('创建者'), updated_time: t('最后编辑时间'), updated_by: t('最后编辑者'),
 } as Record<PropType, string>)[x]
-export const ADDABLE: PropType[] = ['text', 'page_ref', 'backlinks', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'files', 'checkbox', 'url', 'email', 'phone', 'formula', 'relation', 'rollup', 'button', 'unique_id', 'created_time', 'created_by', 'updated_time', 'updated_by']
+export const ADDABLE: PropType[] = ['text', 'page_ref', 'backlinks', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'files', 'checkbox', 'url', 'email', 'phone', 'place', 'formula', 'relation', 'rollup', 'button', 'unique_id', 'created_time', 'created_by', 'updated_time', 'updated_by']
 
 /** 筛选树的不可变更新 */
 export function mapFilter(f: FilterGroup, fn: (r: FilterRule) => FilterRule | null): FilterGroup {

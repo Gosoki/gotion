@@ -146,7 +146,7 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
     schema = {k: s for k, s in tx.schema(db_id).items() if not s.deleted_at}
     title = next(s for s in schema.values() if s.type == "title")
     by_name = {s.name.strip().lower(): s for s in schema.values()}
-    settable = {"title", "text", "number", "select", "multi_select", "status", "date", "checkbox", "url", "email", "phone", "files"}
+    settable = {"title", "text", "number", "select", "multi_select", "status", "date", "checkbox", "url", "email", "phone", "files", "place"}
     mapping: list = []
     used, created = set(), 0
     for i, h in enumerate(headers):

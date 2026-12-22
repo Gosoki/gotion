@@ -24,7 +24,7 @@ import ViewPanel from './ViewPanel.vue'
 
 const LAYOUT: Record<ViewType, any> = {
   table: TableView, board: defineAsyncComponent(() => import('./BoardView.vue')), list: defineAsyncComponent(() => import('./ListView.vue')), gallery: defineAsyncComponent(() => import('./GalleryView.vue')), calendar: defineAsyncComponent(() => import('./CalendarView.vue')),
-  timeline: defineAsyncComponent(() => import('./TimelineView.vue')), chart: defineAsyncComponent(() => import('./ChartView.vue')), form: defineAsyncComponent(() => import('./FormView.vue')), feed: defineAsyncComponent(() => import('./FeedView.vue')),
+  timeline: defineAsyncComponent(() => import('./TimelineView.vue')), chart: defineAsyncComponent(() => import('./ChartView.vue')), form: defineAsyncComponent(() => import('./FormView.vue')), feed: defineAsyncComponent(() => import('./FeedView.vue')), map: defineAsyncComponent(() => import('./MapView.vue')),
 }
 const Automations = defineAsyncComponent(() => import('./Automations.vue'))
 const p = defineProps<{ id: string; host?: string | null; full?: boolean; editable?: boolean }>()
@@ -56,7 +56,7 @@ const rename = (e: Event) => void commit({ op: 'page.update', id: p.id, set: { t
 // ── 视图标签 ─────────────────────────────────────────────
 const tabs = computed(() => db.views.value), dragTab = ref(''), overTab = ref('')
 function dropTab() { const l = tabs.value.filter((v) => v.id !== dragTab.value), i = l.findIndex((v) => v.id === overTab.value); if (dragTab.value && i >= 0 && dragTab.value !== overTab.value) { const from = tabs.value.findIndex((v) => v.id === dragTab.value), to = tabs.value.findIndex((v) => v.id === overTab.value), at = to > from ? i + 1 : i; void commit({ op: 'view.update', id: dragTab.value, set: { position: posBetween(l[at - 1]?.position, l[at]?.position) } }, { label: t('调整视图顺序') }) } dragTab.value = overTab.value = '' }
-const VIEWS: ViewType[] = ['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'chart', 'form', 'feed']
+const VIEWS: ViewType[] = ['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'map', 'chart', 'form', 'feed']
 const addView = (e: MouseEvent) => openMenu(e, VIEWS.map((v): MenuItem => ({ icon: VIEW_ICONS[v], label: viewLabel(v), run: () => { db.addView(v) } })), { width: 190 })
 const allViews = (e: MouseEvent) => openMenu(e, tabs.value.map((v) => ({ icon: VIEW_ICONS[v.type], label: v.name || viewLabel(v.type), checked: v.id === db.view.value?.id, run: () => db.select(v.id) })).concat(db.structural.value ? [{ divider: true }, { icon: Plus, label: t('新建视图'), children: VIEWS.map((v) => ({ icon: VIEW_ICONS[v], label: viewLabel(v), run: () => { db.addView(v) } })) }] as any : []))
 function clickTab(e: MouseEvent, id: string) { if (id === db.view.value?.id) panel.value = { el: e.currentTarget as Element }; else db.select(id) }

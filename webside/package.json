@@ -28,6 +28,7 @@
     "@tiptap/y-tiptap": "^3.3.3",
     "emojibase-data": "^18.0.0",
     "katex": "^0.19.1",
+    "leaflet": "^1.9.4",
     "lowlight": "^3.3.0",
     "markdown-it": "^15.2.0",
     "mermaid": "^13.0.0",
@@ -41,6 +42,7 @@
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "@types/katex": "^0.16.8",
+    "@types/leaflet": "^1.9.23",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.12",
     "@vitejs/plugin-vue": "^6.1.2",

@@ -24,7 +24,7 @@ const props = defineProps<{ start?: string }>()
 const stack = ref<string[]>(props.start ? [props.start] : []), at = computed(() => stack.value.at(-1) ?? '')
 const go = (p: string) => stack.value.push(p)
 const c = db.config, v = db.view, T = db.type
-const TYPES: ViewType[] = ['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'chart', 'form', 'feed']
+const TYPES: ViewType[] = ['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'map', 'chart', 'form', 'feed']
 const TITLE = computed<Record<string, string>>(() => ({ layout: t('布局'), props: t('属性'), group: t('分组'), subgroup: t('二级分组'), colors: t('条件配色'), db: t('数据库') }))
 const val = (e: Event) => (e.target as HTMLInputElement).value
 const groupProps = computed(() => db.props.value.filter((p) => GROUPABLE.includes(p.type) && (T.value !== 'board' || !['title', 'text', 'url', 'email', 'phone'].includes(p.type))))
@@ -96,6 +96,7 @@ const canLock = computed(() => can(db.id, 'edit'))
         <label v-if="T === 'timeline'" class="opt"><span>{{ t('依赖关系') }}</span><select class="input sm" :value="c.depends_on ?? ''" @change="db.set({ depends_on: val($event) || undefined })"><option value="">{{ t('不显示') }}</option><option v-for="p in db.props.value.filter((x) => x.type === 'relation' && x.config.database_id === db.id)" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
         <label v-if="T === 'calendar'" class="opt"><span>{{ t('每周从') }}</span><select class="input sm" :value="prefs.weekStart" @change="prefs.weekStart = Number(val($event)) as 0 | 1"><option :value="1">{{ t('周一开始') }}</option><option :value="0">{{ t('周日开始') }}</option></select></label>
       </template>
+      <label v-if="T === 'map'" class="opt"><span>{{ t('地点依据') }}</span><select class="input sm" :value="c.place ?? ''" @change="db.set({ place: val($event) })"><option value="" disabled>{{ t('选择…') }}</option><option v-for="p in db.props.value.filter((x) => x.type === 'place')" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
       <label v-if="!['chart', 'form'].includes(T)" class="opt"><PanelRight :size="16" /><span>{{ t('条目打开方式') }}</span><select class="input sm" :value="c.open_in ?? ''" @change="db.set({ open_in: (val($event) || undefined) as any })"><option value="">{{ t('默认') }}</option><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
     </template>
 

@@ -44,7 +44,7 @@ export interface Page {
 }
 
 export type PropType =
-  | 'title' | 'text' | 'number' | 'select' | 'multi_select' | 'status' | 'date' | 'person' | 'files' | 'checkbox' | 'url' | 'email' | 'phone'
+  | 'title' | 'text' | 'number' | 'select' | 'multi_select' | 'status' | 'date' | 'person' | 'files' | 'checkbox' | 'url' | 'email' | 'phone' | 'place'
   | 'relation' | 'rollup' | 'formula' | 'page_ref' | 'backlinks' | 'unique_id' | 'button' | 'created_time' | 'created_by' | 'updated_time' | 'updated_by'
 
 export interface Option { id: string; name: string; color?: string; group?: 'todo' | 'doing' | 'done' }
@@ -60,7 +60,7 @@ export interface Prop {
   deleted_at?: number
 }
 
-export type ViewType = 'table' | 'board' | 'list' | 'gallery' | 'calendar' | 'timeline' | 'chart' | 'form' | 'feed'
+export type ViewType = 'table' | 'board' | 'list' | 'gallery' | 'calendar' | 'timeline' | 'chart' | 'form' | 'feed' | 'map'
 
 export interface FilterRule { id?: string; prop: string; op: string; value?: any }
 export interface FilterGroup { id?: string; and?: FilterNode[]; or?: FilterNode[] }
@@ -88,6 +88,7 @@ export interface ViewConfig {
   colors?: { id: string; filter: FilterGroup; color: string; on: string }[]
   date?: string
   date_end?: string
+  place?: string
   zoom?: 'day' | 'week' | 'month' | 'quarter' | 'year'
   week_start?: 0 | 1
   depends_on?: string

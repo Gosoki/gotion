@@ -6,6 +6,7 @@ from markdown_it import MarkdownIt
 _md = MarkdownIt("commonmark", {"html": True, "linkify": False}).enable(["table", "strikethrough"])
 _MARKS = {"strong": "bold", "em": "italic", "s": "strike"}
 _TASK = re.compile(r"^\[([ xX])\]\s+")
+_EMBED = re.compile(r"^!\[\[([0-9a-f]{32})\]\]$")  # 单独一行 ![[数据库 id]]：把数据库放进正文
 _BLOCK_MATH = re.compile(r"^\$\$\s*\n?(.*?)\n?\s*\$\$$", re.S)
 _INLINE_MATH = re.compile(r"(?<![\\$\w])\$(?=\S)([^$\n]+?)(?<=\S)\$(?![\w$])")
 
@@ -108,6 +109,9 @@ class _Parser:
             m = _BLOCK_MATH.match(inline.content.strip())
             if m:
                 return [{"type": "mathBlock", "attrs": {"latex": m.group(1).strip()}}]
+            m = _EMBED.match(inline.content.strip())
+            if m:
+                return [{"type": "database", "attrs": {"databaseId": m.group(1)}}]
             return _paragraphs(_inline(inline))
         if ty == "heading_open":
             inline = self.t[self.i]

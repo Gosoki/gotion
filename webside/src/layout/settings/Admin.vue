@@ -12,12 +12,13 @@ import Avatar from '@/ui/Avatar.vue'
 
 defineOptions({ inheritAttrs: false })
 
-interface Spec { type: 'bool' | 'int'; default: any; min: number | null; max: number | null }
+interface Spec { type: 'bool' | 'int' | 'str'; default: any; min: number | null; max: number | null }
 const values = ref<Record<string, any>>({}), spec = ref<Record<string, Spec>>({}), info = ref<any>(null), users = ref<any[]>([]), q = ref(''), end = ref(false)
 const LABEL = computed<Record<string, [string, string]>>(() => ({
   allow_signup: [t('允许注册'), t('关闭后只能通过邀请链接加入')], allow_workspace_create: [t('允许成员新建工作区'), t('关闭后只有服务器管理员可以新建')], session_days: [t('登录保持天数'), t('超过这么久没使用需要重新登录')], max_upload_mb: [t('单个文件上限（MB）'), t('上传和导入都按这个限制')],
   trash_days: [t('回收站保留天数'), t('到期自动永久删除，0 表示一直保留')], history_days: [t('历史版本保留天数'), t('0 表示一直保留')], history_interval_min: [t('历史版本间隔（分钟）'), t('连续编辑时，至少隔这么久才存一个版本')],
   link_preview: [t('抓取网页标题和封面'), t('粘贴网址变成书签时使用')], webhook_enabled: [t('允许自动化发送 Webhook'), t('关闭后已有的 Webhook 动作会跳过')], webhook_allow_private: [t('允许访问内网地址'), t('仅在可信环境打开，否则成员可能借此探测内网')], login_max_attempts: [t('登录失败次数上限'), t('15 分钟内超过这个次数会暂时锁定')],
+  map_tiles: [t('地图底图地址'), t('默认用 OpenStreetMap 的公共服务，用量大时请换成自己的或付费的')], map_attribution: [t('底图版权说明'), t('显示在地图右下角')], map_link: [t('「在地图中打开」的网址'), t('用 {lat}、{lng} 代表坐标')], map_geocoder: [t('地名搜索服务'), t('Nominatim 接口的地址。搜索的文字会发到这个服务，留空则关闭')],
 }))
 onMounted(async () => { try { const s = await get('/admin/settings'); values.value = s.values; spec.value = s.spec; info.value = await get('/admin/overview') } catch (e) { toastError(e) } void load() })
 async function save(k: string, v: any) { const old = values.value[k]; values.value[k] = v; try { values.value = (await patch('/admin/settings', { [k]: v })).values ?? values.value } catch (e) { values.value[k] = old; toastError(e) } }
@@ -32,7 +33,7 @@ const menu = (e: Event, u: any) => openMenu(e, [{ label: t('复制重设密码�
   <h2>{{ t('服务器管理') }}</h2>
   <div v-if="info" class="st"><div v-for="[n, v] in [[t('账号'), info.counts.users], [t('工作区'), info.counts.workspaces], [t('页面'), info.counts.pages], [t('文件'), fileSize(info.counts.bytes)], [t('数据库'), info.database]]" :key="n"><b>{{ typeof v === 'number' ? v.toLocaleString() : v }}</b><small>{{ n }}</small></div></div>
   <h3>{{ t('规则') }}</h3>
-  <div v-for="(s, k) in spec" :key="k" class="set"><div class="grow"><b>{{ LABEL[k]?.[0] ?? k }}</b><small>{{ LABEL[k]?.[1] }}</small></div><button v-if="s.type === 'bool'" :aria-label="LABEL[k]?.[0]" role="switch" :aria-checked="!!values[k]" @click="save(k, !values[k])"><i class="switch" style="display: block" :class="{ on: values[k] }" /></button><input v-else class="input" style="width: 100px; text-align: right" type="number" :min="s.min ?? undefined" :max="s.max ?? undefined" :value="values[k]" @change="save(k, Number(($event.target as HTMLInputElement).value))"></div>
+  <div v-for="(s, k) in spec" :key="k" class="set"><div class="grow"><b>{{ LABEL[k]?.[0] ?? k }}</b><small>{{ LABEL[k]?.[1] }}</small></div><button v-if="s.type === 'bool'" :aria-label="LABEL[k]?.[0]" role="switch" :aria-checked="!!values[k]" @click="save(k, !values[k])"><i class="switch" style="display: block" :class="{ on: values[k] }" /></button><input v-else-if="s.type === 'str'" class="input" style="width: min(320px, 46%)" :aria-label="LABEL[k]?.[0]" :value="values[k]" :placeholder="s.default" @change="save(k, ($event.target as HTMLInputElement).value)"><input v-else class="input" style="width: 100px; text-align: right" type="number" :min="s.min ?? undefined" :max="s.max ?? undefined" :value="values[k]" @change="save(k, Number(($event.target as HTMLInputElement).value))"></div>
   <h3>{{ t('账号') }}</h3>
   <input v-model="q" class="input" :placeholder="t('搜索姓名或邮箱')" style="margin: 10px 0">
   <table><tbody><tr v-for="u in users" :key="u.id" :style="{ opacity: u.disabled ? .5 : 1 }"><td style="width: 40px"><Avatar :user="u" :size="28" /></td><td><b>{{ u.name }}</b><small>{{ u.email }}</small></td><td><span v-if="u.is_admin" class="tag">{{ t('服务器管理员') }}</span> <span v-if="u.disabled" class="tag" style="background: var(--t-red)">{{ t('已停用') }}</span></td><td class="dimmer">{{ formatDay(new Date(u.created_at)) }}</td><td style="text-align: right"><button v-if="u.id !== session.user!.id" class="icon-btn" :aria-label="t('更多')" @click="menu($event, u)"><MoreHorizontal :size="16" /></button></td></tr></tbody></table>

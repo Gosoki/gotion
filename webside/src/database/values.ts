@@ -1,6 +1,7 @@
 /** 单元格写入：统一把「改值」变成一组事务操作；粘贴、键入、填充都走这里。 */
 import { hasTime, parseDate, parseNatural, ymd, type DateValue } from '@/lib/dates'
 import { AUTO_COLORS } from '@/lib/colors'
+import { parseCoord, parsePlace, placeText } from '@/lib/geo'
 import { locale, t } from '@/lib/i18n'
 import { shortId } from '@/lib/ids'
 import { dbRows, dbs, rec, ws } from '@/store/records'
@@ -74,6 +75,8 @@ export function guess(vals: string[]): { type: PropType; config: Record<string, 
     return { type: 'number', config: { ...auto, ...(cur ? { format: cur } : l.every((x) => x.endsWith('%')) ? { format: 'percent' } : l.some((x) => x.includes(',')) ? { format: 'comma' } : {}) } }
   }
   if (all(/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(\s+\d{1,2}:\d\d)?$/) || all(/^\d{1,2}月\d{1,2}日$/)) return { type: 'date', config: auto }
+  // 大半带坐标就算地点：其余的会当成「还没定位的地名」，文字不丢
+  if (l.length && l.filter((x) => parseCoord(x) && (/^https?:/.test(x) || /\.\d{3,}/.test(x))).length * 2 >= l.length) return { type: 'place', config: {} }
   if (all(/^https?:\/\/\S+$/)) return { type: 'url', config: {} }
   if (all(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)) return { type: 'email', config: {} }
   if (all(/^\[\[[0-9a-f]{32}\]\]$/)) return { type: 'page_ref', config: {} }
@@ -105,6 +108,7 @@ export function fromText(p: Prop, s: string, pool: Pool): any {
       return l.length ? (p.config.limit === 1 ? l.slice(0, 1) : l) : undefined
     }
     case 'files': return /^(https?:|\/api\/files\/)/.test(x) ? x.split(/\s+/).map((url) => ({ name: decodeURIComponent(url.split('/').pop() || url), url })) : undefined
+    case 'place': return parsePlace(x)
     case 'url': case 'email': case 'phone': return x
   }
   return undefined
@@ -115,6 +119,7 @@ export const toText = (r: Page, p: Prop): string => {
   if (p.type === 'date') { const v = r.props?.[p.id] as DateValue | undefined, f = (s: string) => (hasTime(s) ? `${ymd(parseDate(s))} ${parseDate(s).toTimeString().slice(0, 5)}` : s); return v ? f(v.start) + (v.end ? ' → ' + f(v.end) : '') : '' }
   if (p.type === 'files') return ((r.props?.[p.id] ?? []) as { url: string }[]).map((f) => f.url).join(' ')
   if (p.type === 'unique_id') return uniqueId(r, p)
+  if (p.type === 'place') return placeText(r.props?.[p.id])
   return display(r, p)
 }
 /** 复制单元格时带上原始值：同类型列之间粘贴不丢信息（选项颜色、人员、提醒…） */

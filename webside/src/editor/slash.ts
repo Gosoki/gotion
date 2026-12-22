@@ -97,8 +97,8 @@ export function slashItems(ctx: EditorCtx): SlashItem[] {
     const fs = await pickFiles(accept, true)
     if (fs.length) { const g = currentRange(e.state), empty = e.state.selection.$from.parent.type.name === 'paragraph' && !e.state.selection.$from.parent.content.size; await insertFiles(e, fs, ctx.pageId, undefined, empty && g && e.state.selection.$from.depth === e.state.doc.resolve(g.from).depth + 1 ? g : { from: g?.to ?? e.state.doc.content.size, to: g?.to ?? e.state.doc.content.size }) }
   }
-  const VKEYS: Record<ViewType, string> = { table: 'biaoge grid テーブル', board: 'kanban kanbans ボード カンバン', gallery: 'hualang card kapian ギャラリー', list: 'liebiao リスト', calendar: 'rili カレンダー', timeline: 'shijianxian gantt gantetu タイムライン', chart: 'tubiao graph pie bar グラフ', form: 'biaodan wenjuan survey フォーム', feed: 'dongtai xinxiliu フィード' }
-  const views: ViewType[] = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'form', 'feed']
+  const VKEYS: Record<ViewType, string> = { table: 'biaoge grid テーブル', board: 'kanban kanbans ボード カンバン', gallery: 'hualang card kapian ギャラリー', list: 'liebiao リスト', calendar: 'rili カレンダー', timeline: 'shijianxian gantt gantetu タイムライン', chart: 'tubiao graph pie bar グラフ', form: 'biaodan wenjuan survey フォーム', feed: 'dongtai xinxiliu フィード', map: 'ditu didian weizhi 地図 マップ' }
+  const views: ViewType[] = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'map', 'chart', 'form', 'feed']
   const color = (k: 'color' | 'bg') => [null, ...COLORS].map((c) => I(`${k}-${c ?? 'default'}`, k === 'color' ? t('文字颜色') : t('背景颜色'), c ? colorName(c) : k === 'color' ? t('默认颜色') : t('默认背景'), Shapes, `${k === 'color' ? 'color yanse wenzi 文字色' : 'background beijing 背景色'} ${c ?? 'default'}`, (e) => { const r = currentRange(e.state); if (r) e.view.dispatch(setBlockAttr(e.state, r, k, c)) }, { color: c ? `var(--${k === 'color' ? 'c' : 'b'}-${c})` : 'var(--bg)' }))
   return [
     ...turnKinds(),

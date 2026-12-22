@@ -14,7 +14,7 @@ from .perms import CONTENT, EDIT, FULL, MAX_DEPTH, NONE, VIEW, Access, chunks, d
 from .util import POS_RE, new_id, now, pos_between, valid_id
 from .values import LINK, OptionPool, clean, convert, to_plain, TYPES
 
-VIEW_TYPES = {"table", "board", "list", "gallery", "calendar", "timeline", "chart", "form", "feed"}
+VIEW_TYPES = {"table", "board", "list", "gallery", "calendar", "timeline", "chart", "form", "feed", "map"}
 OPTIONISH = {"select", "status", "multi_select"}
 MAX_OPS = 5000
 TITLE_MAX = 2000

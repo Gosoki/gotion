@@ -14,6 +14,7 @@ export const session = reactive({
   hasLegacy: false,
   allowWorkspaceCreate: true,
   maxUploadMb: 200,
+  map: { tiles: '', attribution: '', link: '', search: false },
   offline: false,
 })
 
@@ -43,6 +44,7 @@ function applyBoot(b: any) {
   session.hasLegacy = b.has_legacy
   session.allowWorkspaceCreate = b.allow_workspace_create ?? true
   session.maxUploadMb = b.max_upload_mb ?? 200
+  if (b.map) session.map = b.map
   const s = b.user?.settings ?? {}
   const tz = -new Date().getTimezoneOffset()
   if (b.user && s.tz_offset !== tz) saveMe({ settings: { tz_offset: tz } }).catch(() => {})

@@ -336,10 +336,10 @@ async function paste(e: ClipboardEvent) {
   const grid = raw ? (JSON.parse(raw) as Clip).rows : plain ? parseTsv(plain).map((l) => l.map((x) => ({ t: x, type: '', prop: '', db: '', v: null }))) : null
   if (!grid) return
   const one = grid.length === 1 && grid[0]!.length === 1, H = one ? r.r1 - r.r0 + 1 : Math.max(grid.length, many.value ? Math.floor((r.r1 - r.r0 + 1) / grid.length) * grid.length : 0), W = one ? r.c1 - r.c0 + 1 : grid[0]!.length
-  // 粘进空表、第一行又明显是表头（下面有数字、日期之类而它全是文字）：直接当列名
+  // 粘进空表、第一行又明显是表头（和现有列名对得上，或者下面有数字、日期之类而它全是文字）：直接当列名
   const texts = grid.map((l) => l.map((x) => x.t)), blankTable = r.r0 === 0 && r.c0 === 0 && !one && db.rows.value.every((x) => !x.title && !Object.keys(x.props ?? {}).length)
   const first = texts[0]!, titled = blankTable && texts.length > 1 && first.every((x) => x.trim() && guess([x]).type === 'text') && new Set(first).size === first.length
-  const head_ = titled && db.structural.value && first.some((_, k) => guess(texts.slice(1).map((l) => l[k] ?? '')).type !== 'text')
+  const head_ = titled && db.structural.value && first.some((x, k) => x.trim() === cols.value[k]?.p.name.trim() || guess(texts.slice(1).map((l) => l[k] ?? '')).type !== 'text')
   if (head_) { grid.shift(); texts.shift() }
   const names = head_ ? first : [], rowsN = head_ ? H - 1 : H, room = cols.value.length - r.c0 - (cols.value.length > real.value.length ? 1 : 0), more = db.structural.value ? Math.max(0, W - Math.max(0, room)) : 0
   let skipped = 0

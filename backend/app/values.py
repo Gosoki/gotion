@@ -1,12 +1,13 @@
 """属性值的校验与类型转换。"""
 import re
+from urllib.parse import unquote_plus
 
 from .errors import bad
 from .render import parse_when
 from .util import new_id, valid_id
 
 COMPUTED = {"title", "formula", "rollup", "created_time", "created_by", "updated_time", "updated_by", "unique_id", "button", "backlinks"}
-STORED = {"text", "number", "select", "multi_select", "status", "date", "person", "files", "checkbox", "url", "email", "phone", "relation", "page_ref"}
+STORED = {"text", "number", "select", "multi_select", "status", "date", "person", "files", "checkbox", "url", "email", "phone", "relation", "page_ref", "place"}
 TYPES = COMPUTED | STORED
 AUTO_COLORS = ["blue", "green", "orange", "purple", "pink", "yellow", "red", "brown", "gray"]  # 自动配色顺序，与前端 colors.ts 一致
 LINK = re.compile(r"\[\[([0-9a-f]{32})\]\]")  # 文本里的链接：存对方的 id，显示时换成它当前的标题
@@ -33,6 +34,32 @@ def link_ids(props: dict, schema: dict) -> set[str]:
         elif s.type == "page_ref" or (s.type == "relation" and not (s.config or {}).get("mirror_id")):
             out.update(i for i in v if valid_id(i))
     return out
+
+
+_COORD = r"(-?\d{1,3}(?:\.\d+)?)\s*[,，]\s*(-?\d{1,3}(?:\.\d+)?)"
+_NAMED = re.compile(rf"^(.*?)\s*[(（]?\s*{_COORD}\s*[)）]?$", re.S)
+_MAP_URL = re.compile(rf"^https?://\S*(?:@|[?&](?:q|query|ll|center)=|#map=\d+/){_COORD.replace(',，', ',/')}")
+
+
+def _latlng(lat, lng) -> dict:
+    try:
+        a, b = round(float(lat), 7), round(float(lng), 7)
+    except (TypeError, ValueError):
+        return {}
+    return {"lat": a, "lng": b} if -90 <= a <= 90 and -180 <= b <= 180 else {}
+
+
+def parse_place(s: str) -> dict | None:
+    """文字 → 地点：「东京站 (35.68, 139.76)」、纯坐标、带坐标的地图网址，其余只当地名。"""
+    s = s.strip()
+    m = _MAP_URL.match(s)
+    if m and _latlng(m[1], m[2]):
+        name = re.search(r"/place/([^/@?]+)/", s)
+        return {**({"name": unquote_plus(name[1])[:300]} if name else {}), **_latlng(m[1], m[2])}
+    m = _NAMED.match(s)
+    if m and ("." in m[2] or not m[1]) and _latlng(m[2], m[3]):
+        return {**({"name": m[1][:300]} if m[1] else {}), **_latlng(m[2], m[3])}
+    return {"name": s[:300]} if s else None
 
 
 def clean(type_: str, v, config: dict | None = None):
@@ -71,6 +98,14 @@ def clean(type_: str, v, config: dict | None = None):
         if v.get("remind"):
             out["remind"] = str(v["remind"])[:8]
         return out
+    if type_ == "place":
+        if isinstance(v, str):
+            return parse_place(v)
+        if not isinstance(v, dict):
+            raise bad("invalid_value", type_)
+        out = {k: str(v[k]).replace("\x00", "").strip()[:n] for k, n in (("name", 300), ("address", 500)) if v.get(k)}
+        out |= _latlng(v.get("lat"), v.get("lng"))
+        return out or None
     if type_ == "files":
         if not isinstance(v, list):
             raise bad("invalid_value", type_)
@@ -105,6 +140,10 @@ def to_plain(type_: str, v, config: dict, users: dict[str, str], titles: dict[st
         return ", ".join(f.get("name") or f.get("url", "") for f in v)
     if type_ == "checkbox":
         return "Yes" if v else ""
+    if type_ == "place":
+        at = f"{v['lat']}, {v['lng']}" if "lat" in v else ""
+        name = v.get("name") or v.get("address") or ""
+        return f"{name} ({at})" if name and at else name or at
     if type_ == "number":
         return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
     return LINK.sub(lambda m: titles.get(m[1], ""), str(v)) if type_ == "text" else str(v)
@@ -183,6 +222,8 @@ def from_plain(type_: str, s: str, pool: OptionPool | None = None, users_by_name
         return [users_by_name[x.strip().lower()] for x in re.split(r"[,，]", s) if x.strip().lower() in (users_by_name or {})] or None
     if type_ in ("relation", "page_ref"):
         return [titles_by_name[x.strip().lower()] for x in re.split(r"[,，]", s) if x.strip().lower() in (titles_by_name or {})] or None
+    if type_ == "place":
+        return parse_place(s)
     if type_ == "files":
         return [{"name": s.rsplit("/", 1)[-1][:200], "url": s}] if re.match(r"^(https?:|/)", s) else None
     return s

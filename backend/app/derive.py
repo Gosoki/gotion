@@ -27,6 +27,8 @@ def props_text(props: dict, schema: dict[str, DbProperty]) -> str:
         elif p.type in ("select", "status", "multi_select"):
             names = {o["id"]: o.get("name", "") for o in (p.config or {}).get("options", [])}
             out += [names.get(i, "") for i in (v if isinstance(v, list) else [v])]
+        elif p.type == "place":
+            out += [v.get("name", ""), v.get("address", "")]
         elif p.type == "files":
             out += [f.get("name", "") for f in v if isinstance(f, dict)]
     return "\n".join(filter(None, out))

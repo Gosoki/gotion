@@ -3,6 +3,7 @@
  * 全部在本地内存完成，上万行也是即时响应，断网可用。
  */
 import { addDays, addMonths, DAY, fmt, formatDate, formatDay, parseDate, startOfWeek, ymd, type DateValue } from '@/lib/dates'
+import { placeName } from '@/lib/geo'
 import { localeTag, t } from '@/lib/i18n'
 import { backlinksOf } from '@/store/backlinks'
 import { dbRows, dbs, dbState, member, rec, type DbState } from '@/store/records'
@@ -50,6 +51,7 @@ export function valueOf(row: Page, p: Prop): Val {
     case 'rollup': return rollup(row, p)
     case 'button': return null
     case 'text': return v ? plain(v as string) : null
+    case 'place': return placeName(v as any) || null
     default: return (v as string) ?? null
   }
 }
