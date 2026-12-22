@@ -10,6 +10,7 @@ from sqlalchemy import update
 
 from app import automations, jobs, ydoc
 from app.db import read_session, write_session
+from app.routers import feeds
 from app.models import AuditEntry, Automation, Page, PageText, Reminder
 from app.util import new_id, now, pos_between, pos_sequence, query_terms, search_tokens
 from tests.conftest import TestClient, User, app
@@ -352,7 +353,7 @@ def test_template(owner):
     assert ydoc.to_json(owner.get(f"/docs/{r}").content)["content"][1]["type"] == "taskList"
 
 
-def test_calendar_feed(owner, member, outsider):
+def test_calendar_feed(owner, member, outsider, monkeypatch):
     ts = owner.boot()["teamspaces"][0]["id"]
     d = owner.database("排期, 春季", [{"id": "when", "name": "日期", "type": "date"}, {"id": "n", "name": "数", "type": "number"}], teamspace_id=ts)
     day = lambda n: (datetime.now(timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%d")
@@ -385,6 +386,10 @@ def test_calendar_feed(owner, member, outsider):
     assert "DTSTART:20990102T030400Z\r\nDTEND:20990102T040000Z" in text
     assert text.count("BEGIN:VEVENT") == 3 and "太久以前" not in text and "扔掉的" not in text
     assert owner.get(path)["last_used_at"]
+
+    monkeypatch.setattr(feeds, "MAX_EVENTS", 1)
+    assert "20990102" in feed(token).text  # 装不下时留将来的
+    monkeypatch.undo()
 
     # 按订阅人的权限给：别人看不到的条目不出现；库里看不到了，网址随即失效
     owner.req("PUT", f"/pages/{secret}/inherit", json={"inherit": False})

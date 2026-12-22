@@ -16,7 +16,7 @@ from ..render import parse_when
 from ..util import now
 
 router = APIRouter(prefix="/api")
-MAX_EVENTS = 5000  # 再多，日历应用自己也会拒收
+MAX_EVENTS = 5000  # 再多，日历应用自己也会拒收；超过时留日期靠后的，将来的安排比过去的要紧
 UNTITLED = {"zh": "未命名", "ja": "無題"}
 
 
@@ -109,7 +109,7 @@ def calendar(token: str, request: Request, db: Db):
     since = (datetime.now(timezone.utc) - timedelta(days=settings.get(db, "calendar_past_days"))).strftime("%Y-%m-%d")
     rows = db.execute(select(Page.id, Page.title, Page.updated_at, Page.inherit, start, end)
                       .where(Page.db_id == did, Page.trashed_at.is_(None), Page.archived_at.is_(None), Page.is_template.is_(False), func.coalesce(end, start) >= since)
-                      .order_by(start, Page.id).limit(MAX_EVENTS)).all()
+                      .order_by(start.desc(), Page.id).limit(MAX_EVENTS)).all()
     guard = a.guarded(did) and a.role(did) < EDIT
     check = [r[0] for r in rows if guard or r[3] is False]
     a.preload(check)
