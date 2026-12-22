@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 表格布局：虚拟滚动、冻结列、类电子表格的选区 / 复制粘贴 / 填充 / 键盘导航、分组、子项、列统计。 */
 import { Check, ChevronDown, ChevronRight, EyeOff, MoreHorizontal, Plus } from '@lucide/vue'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { posSequence } from '@/lib/ids'
 import { clamp, mod } from '@/lib/util'
@@ -96,8 +96,9 @@ function headDown(e: PointerEvent, p: Prop, i: number) {
   addEventListener('pointermove', move)
   addEventListener('pointerup', up)
 }
+const AiFill = defineAsyncComponent(() => import('@/ai/AiFill.vue')), filling = ref<Prop | null>(null)
 const editProp = ref<{ p: Prop; el: Element; fresh?: boolean } | null>(null)
-const colMenu = (el: Element, p: Prop, i: number) => openMenu(el, () => columnMenu(db, db.d.props.get(p.id) ?? p, i, { edit: () => { editProp.value = { p, el } }, filter: () => emit('filter', p) }), { width: 220 })
+const colMenu = (el: Element, p: Prop, i: number) => openMenu(el, () => columnMenu(db, db.d.props.get(p.id) ?? p, i, { edit: () => { editProp.value = { p, el } }, filter: () => emit('filter', p), fill: () => { filling.value = p } }), { width: 220 })
 const addCol = (e: MouseEvent) => openMenu(e, ADDABLE.map((x): MenuItem => ({ icon: PROP_ICONS[x], label: propLabel(x), run: () => { const id = db.addProp(x); void nextTick(() => { if (body.value && inline) body.value.scrollLeft = 1e6; else if (outer.value) outer.value.scrollLeft = 1e6; void nextTick(() => { const el = root.value?.querySelector(`[data-h="${id}"]`); if (el) editProp.value = { p: db.d.props.get(id)!, el, fresh: true } }) }) } })), { search: t('选择属性类型'), width: 230 })
 
 // ── 行：分组与子项拍平成一维 ─────────────────────────────
@@ -546,6 +547,7 @@ defineExpose({ insertRow: () => insertRow({ top: !c.value.sorts?.length, group: 
     <LinkMenu v-if="editing && linkable && catcher" :input="catcher" :draft="draft" :self="active?.item.row?.id" />
     <i v-if="colDrag" class="cl" :style="{ left: colDrag.x + 'px' }" />
     <Popover v-if="pop" :key="pop.item.key + pop.p.id" :anchor="pop.el" :width="pop.p.type === 'date' || pop.p.type === 'formula' ? 'auto' : 300" @close="closePop()"><FormulaEditor v-if="pop.p.type === 'formula'" :prop="pop.p" :row="pop.item.row" @close="closePop()" /><ValueEditor v-else :prop="db.d.props.get(pop.p.id) ?? pop.p" :value="rawOf(rec.get(pop.item.row!.id) ?? pop.item.row!, pop.p)" :row-id="pop.item.row!.id" :initial="pop.initial" @change="setPop" @done="closePop()" /></Popover>
+    <AiFill v-if="filling" :prop="filling" @close="filling = null" />
     <Popover v-if="editProp" :anchor="editProp.el" :width="296" @close="editProp = null"><PropPanel :prop="editProp.p" :focus-name="editProp.fresh" @close="editProp = null" /></Popover>
     <BatchBar v-if="picked.size" :ids="[...picked]" @clear="picked = new Set()" />
   </div>

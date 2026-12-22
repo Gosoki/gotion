@@ -1,5 +1,5 @@
 /** 命令面板里可执行的全部动作。新增功能时在这里登记一条，键盘用户就能用到。 */
-import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, FileText, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
+import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, FileText, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
 import { VIEW_ICONS } from '@/database/icons'
 import { LOCALES, t } from '@/lib/i18n'
 import { download, keyLabel } from '@/lib/util'
@@ -49,6 +49,7 @@ export function commands(): Command[] {
     { id: 'tpl', icon: LayoutTemplate, label: t('从模板新建…'), words: 'template', run: () => { panels.templates = {} } },
     { id: 'import', icon: Upload, label: t('导入…'), words: 'import csv markdown notion', run: () => { panels.importer = {} } },
   ])
+  if (session.ai) add(t('常用操作'), [{ id: 'ask', icon: Sparkles, label: t('问 AI'), words: 'ask ai question wen 質問', run: () => { panels.ask = '' } }])
   add(t('前往'), [
     { id: 'home', icon: Home, label: t('首页'), words: 'home', run: () => router.push('/') },
     { id: 'inbox', icon: Inbox, label: t('收件箱'), hint: keyLabel('alt+i'), words: 'inbox notification', run: () => { panels.inbox = true } },

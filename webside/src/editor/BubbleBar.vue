@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /** 选中文字后的浮动工具栏。 */
 import type { Editor } from '@tiptap/core'
-import { Bold, ChevronDown, Code, Ellipsis, Italic, Link2, MessageSquarePlus, Sigma, Strikethrough, Underline, X, Check, ExternalLink } from '@lucide/vue'
+import { Bold, ChevronDown, Code, Ellipsis, Italic, Link2, MessageSquarePlus, Sigma, Sparkles, Strikethrough, Underline, X, Check, ExternalLink } from '@lucide/vue'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { isUrl } from '@/lib/links'
 import { fuzzy, keyLabel } from '@/lib/util'
 import { listed, rec } from '@/store/records'
+import { session } from '@/store/session'
 import { menu, openMenu, type MenuItem } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -16,7 +17,7 @@ import { COLORS } from './schema'
 import { colorName, turnKinds } from './slash'
 
 const p = defineProps<{ editor: Editor; canComment: boolean }>()
-const emit = defineEmits<{ comment: []; menu: [el: Element] }>()
+const emit = defineEmits<{ ai: []; comment: []; menu: [el: Element] }>()
 const el = ref<HTMLElement | null>(null), show = ref(false), pos = ref({ x: 0, y: 0 }), tick = ref(0), linking = ref(false), href = ref('')
 let down = false
 const active = (n: string, a?: any) => { void tick.value; return p.editor.isActive(n, a) }
@@ -101,6 +102,7 @@ defineExpose({ openLink, last })
       </div>
       <template v-else>
         <template v-if="editor.isEditable">
+          <template v-if="session.ai"><button v-tip:top="t('用 AI 改写') + '|' + keyLabel('mod+j')" class="tx" @click="emit('ai'); show = false"><Sparkles :size="15" />AI</button><i /></template>
           <button class="tx" @click="turnMenu">{{ kind.label }}<ChevronDown :size="13" /></button><i />
           <button v-tip:top="t('粗体') + '|' + keyLabel('mod+b')" :class="{ on: active('bold') }" @click="mark('bold')"><Bold :size="16" /></button>
           <button v-tip:top="t('斜体') + '|' + keyLabel('mod+i')" :class="{ on: active('italic') }" @click="mark('italic')"><Italic :size="16" /></button>

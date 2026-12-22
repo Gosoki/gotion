@@ -8,14 +8,14 @@ import { redo as globalRedo, undo as globalUndo } from '@/store/tx'
 import { BlockSelection, blockAt, currentRange, deleteBlocks, duplicateBlocks, isItem, isList, moveBlocks, selectRange, setBlockAttr, turnInto, nodesIn } from './blocks'
 import { isOpen, setOpen } from './toggles'
 
-export interface KeyOptions { onTitle: () => void; onLink: () => void; onComment: () => void; onMenu: () => void; lastColor: () => { mark: 'color' | 'highlight'; color: string } | null }
+export interface KeyOptions { onTitle: () => void; onLink: () => void; onComment: () => void; onMenu: () => void; onAi: () => void; lastColor: () => { mark: 'color' | 'highlight'; color: string } | null }
 const run = (e: Editor, tr: any) => { if (!tr) return false; e.view.dispatch(tr); return true }
 const inTable = (e: Editor) => e.isActive('table')
 
 export const Keys = Extension.create<KeyOptions>({
   name: 'gotionKeys',
   priority: 900,
-  addOptions: () => ({ onTitle() {}, onLink() {}, onComment() {}, onMenu() {}, lastColor: () => null }),
+  addOptions: () => ({ onTitle() {}, onLink() {}, onComment() {}, onMenu() {}, onAi() {}, lastColor: () => null }),
   addKeyboardShortcuts() {
     const e = this.editor, o = this.options
     const range = () => currentRange(e.state)
@@ -61,6 +61,7 @@ export const Keys = Extension.create<KeyOptions>({
       'Mod-k': () => { if (e.state.selection.empty && !e.isActive('link')) return false; o.onLink(); return true },
       'Mod-Shift-m': () => { o.onComment(); return true },
       'Mod-/': () => { const r = range(); if (!r) return false; run(e, selectRange(e.state.tr, r)); o.onMenu(); return true },
+      'Mod-j': () => { o.onAi(); return true },
       'Mod-Shift-h': () => { const c = o.lastColor(); return !!c && e.commands.toggleMark(c.mark, { color: c.color }) },
       'Mod-Shift-e': () => { const { from, to, empty } = e.state.selection; if (empty) return false; return e.commands.insertContentAt({ from, to }, { type: 'mathInline', attrs: { latex: e.state.doc.textBetween(from, to, ' ') } }) },
       'Mod-Alt-t': () => {  // 有展开的就全部收起，否则全部展开

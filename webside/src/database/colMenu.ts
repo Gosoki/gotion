@@ -1,7 +1,8 @@
 /** 列头菜单。 */
-import { ArrowDown, ArrowLeftToLine, ArrowRightToLine, ArrowUp, Copy, EyeOff, Group as GroupIcon, ListFilter, Pin, PinOff, Repeat, Settings2, Sigma, Trash2, WrapText } from '@lucide/vue'
+import { ArrowDown, ArrowLeftToLine, ArrowRightToLine, ArrowUp, Copy, EyeOff, Group as GroupIcon, ListFilter, Pin, PinOff, Repeat, Settings2, Sigma, Sparkles, Trash2, WrapText } from '@lucide/vue'
 import { t } from '@/lib/i18n'
 import { posBetween, shortId } from '@/lib/ids'
+import { session } from '@/store/session'
 import { commit } from '@/store/tx'
 import { toast, type MenuItem } from '@/store/ui'
 import type { Prop, PropType } from '@/types'
@@ -11,7 +12,8 @@ import { PROP_ICONS } from './icons'
 
 export const calcMenu = (db: DbCtx, p: Prop): MenuItem[] => [{ label: t('不计算'), checked: !db.config.value.calc?.[p.id], run: () => { const { [p.id]: _, ...r } = db.config.value.calc ?? {}; db.set({ calc: r }) } }, { divider: true }, ...calcOptions(p).map((f): MenuItem => ({ label: calcLabel(f), checked: db.config.value.calc?.[p.id] === f, run: () => db.set({ calc: { ...db.config.value.calc, [p.id]: f } }) }))]
 
-export function columnMenu(db: DbCtx, p: Prop, index: number, o: { edit: () => void; filter: () => void }): MenuItem[] {
+const AI_FILL = new Set<PropType>(['text', 'number', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone'])
+export function columnMenu(db: DbCtx, p: Prop, index: number, o: { edit: () => void; filter: () => void; fill: () => void }): MenuItem[] {
   const c = db.config.value, s = db.structural.value, sort = c.sorts?.find((x) => x.prop === p.id), isTitle = p.type === 'title', frozen = (c.freeze ?? 1) === index + 1
   const setSort = (dir: 'asc' | 'desc') => db.set({ sorts: sort?.dir === dir ? c.sorts!.filter((x) => x.prop !== p.id) : [...(c.sorts ?? []).filter((x) => x.prop !== p.id), { prop: p.id, dir }] }, t('调整排序'))
   const insert = (side: 'before' | 'after'): MenuItem[] => ADDABLE.map((x: PropType) => ({ icon: PROP_ICONS[x], label: propLabel(x), run: () => { db.addProp(x, { [side]: p.id }) } }))
@@ -26,6 +28,7 @@ export function columnMenu(db: DbCtx, p: Prop, index: number, o: { edit: () => v
       ...(GROUPABLE.includes(p.type) ? [{ icon: GroupIcon, label: t('按此分组'), checked: c.group?.prop === p.id, run: () => db.set({ group: c.group?.prop === p.id ? undefined : { prop: p.id } }) }] : []),
       { icon: Sigma, label: t('底部统计'), children: () => calcMenu(db, p) },
     ]),
+    ...(session.ai && db.writable.value && AI_FILL.has(p.type) ? [{ icon: Sparkles, label: t('用 AI 填写…'), run: o.fill }] : []),
     { divider: true },
     { icon: frozen ? PinOff : Pin, label: frozen && index ? t('取消冻结') : t('冻结到此列'), disabled: frozen && !index, run: () => db.set({ freeze: frozen ? undefined : index + 1 }) },
     { icon: WrapText, label: t('自动换行'), toggle: true, checked: c.wraps?.[p.id] ?? !!c.wrap, run: () => { const x = db.config.value, on = !(x.wraps?.[p.id] ?? !!x.wrap), { [p.id]: _, ...rest } = x.wraps ?? {}, wraps = on === !!x.wrap ? rest : { ...rest, [p.id]: on }; db.set({ wraps: Object.keys(wraps).length ? wraps : undefined }) } },

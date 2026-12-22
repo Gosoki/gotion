@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 搜索与命令合一：输入即搜页面标题（本地瞬时）与全文（服务端），输入 > 只看命令。 */
-import { Archive, ArrowUpDown, CalendarDays, CornerDownLeft, FilePlus2, FileType, Search, Type, User, X } from '@lucide/vue'
+import { Archive, ArrowUpDown, CalendarDays, CornerDownLeft, FilePlus2, FileType, Search, Sparkles, Type, User, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { get } from '@/lib/api'
 import { ago } from '@/lib/dates'
@@ -9,7 +9,8 @@ import { debounce, fuzzy, keyLabel, mod } from '@/lib/util'
 import { commands, type Command } from '@/store/commands'
 import { currentPageId, openPage } from '@/store/nav'
 import { ancestors, listed, member, rec, ws } from '@/store/records'
-import { isMobile, openMenu } from '@/store/ui'
+import { session } from '@/store/session'
+import { isMobile, openMenu, panels } from '@/store/ui'
 import { can, createPage, pageTitle } from '@/store/workspace'
 import Dialog from '@/ui/Dialog.vue'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -19,7 +20,7 @@ import PagePreview from '@/ui/PagePreview.vue'
 const p = defineProps<{ commands: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 interface Hit { id: string; title: string; icon?: string; kind?: string; path: string; snippet?: string; at?: number }
-type Row = { key: string; group?: string } & ({ hit: Hit } | { cmd: Command } | { create: string })
+type Row = { key: string; group?: string } & ({ hit: Hit } | { cmd: Command } | { create: string } | { ask: string })
 const q = ref(p.commands ? '>' : ''), at = ref(0), busy = ref(false), remote = shallowRef<any[]>([]), list = ref<HTMLElement | null>(null), input = ref<HTMLInputElement | null>(null)
 const f = reactive<{ title_only: boolean; archived: boolean; kind: string; created_by: string; days: number; sort: string }>({ title_only: false, archived: false, kind: '', created_by: '', days: 0, sort: 'best' })
 const filtered = computed(() => f.title_only || f.archived || f.kind || f.created_by || f.days || f.sort !== 'best')
@@ -57,6 +58,7 @@ const rows = computed<Row[]>(() => {
   }
   for (const r of remote.value) if (!seen.has(r.id)) out.push({ key: r.id, hit: { id: r.id, title: r.title || t('无标题'), icon: r.icon, kind: r.kind, path: r.path.map((x: any) => x.title || t('无标题')).join(' / '), snippet: r.snippet, at: r.updated_at }, group: t('页面') })
   if (!filtered.value) {
+    if (s && session.ai) out.push({ key: '?', ask: s, group: 'AI' })
     for (const { c } of cmds(5)) out.push({ key: c.id, cmd: c, group: t('命令') })
     if (s) out.push({ key: '+', create: s, group: t('新建') })
   }
@@ -70,6 +72,7 @@ function go(r: Row | undefined, e?: MouseEvent | KeyboardEvent) {
   if (!r) return
   emit('close')
   if ('cmd' in r) void nextTick(() => r.cmd.run())
+  else if ('ask' in r) panels.ask = r.ask
   else if ('create' in r) openPage(createPage({ title: r.create, ...(e?.shiftKey && currentPageId.value && can(currentPageId.value, 'edit') ? { parent_id: currentPageId.value } : {}) }))
   else openPage(r.hit.id, e && mod(e) ? 'tab' : e?.altKey ? 'side' : 'full')
 }
@@ -109,6 +112,7 @@ const sorts = () => [{ id: 'best', n: t('最相关') }, { id: 'updated', n: t('�
             <button :id="'pr-' + i" role="option" :aria-selected="at === i" class="r" :class="{ on: at === i }" @pointermove="at = i" @click="go(r, $event)">
               <template v-if="'hit' in r"><PageIcon :icon="r.hit.icon" :kind="r.hit.kind" :size="19" /><span class="grow"><span class="ti"><b class="ellipsis">{{ r.hit.title }}</b><VerifiedBadge :of="rec.get(r.hit.id)?.settings" :size="14" /><small v-if="r.hit.path" class="ellipsis">{{ r.hit.path }}</small></span><span v-if="r.hit.snippet" class="sn"><template v-for="(m, j) in marks(r.hit.snippet)" :key="j"><mark v-if="j % 2">{{ m }}</mark><template v-else>{{ m }}</template></template></span></span><small v-if="r.hit.at && at !== i">{{ ago(r.hit.at) }}</small><CornerDownLeft v-else :size="14" class="dimmer" /></template>
               <template v-else-if="'cmd' in r"><component :is="r.cmd.icon" :size="17" class="ci" /><span class="grow ellipsis">{{ r.cmd.label }}</span><span class="kbd">{{ r.cmd.hint }}</span></template>
+              <template v-else-if="'ask' in r"><Sparkles :size="17" class="ci" /><span class="grow ellipsis">{{ t('问 AI：{q}', { q: r.ask }) }}</span></template>
               <template v-else><FilePlus2 :size="17" class="ci" /><span class="grow ellipsis">{{ t('新建页面「{name}」', { name: r.create }) }}</span></template>
             </button>
           </template>

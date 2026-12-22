@@ -178,6 +178,7 @@ mark { color: inherit; border-radius: 3px; padding: .08em 0; }
 /* 建议编辑 */
 .doc .sug-ins { text-decoration: underline; text-decoration-color: var(--c-green); text-decoration-thickness: 1.5px; text-underline-offset: 3px; background: color-mix(in srgb, var(--c-green) 11%, transparent); color: inherit; border-radius: 2px; }
 .doc .sug-del { text-decoration: line-through; text-decoration-color: var(--c-red); color: var(--fg-3); background: color-mix(in srgb, var(--c-red) 9%, transparent); border-radius: 2px; }
+::highlight(gotion-ai) { background-color: var(--select); }
 .doc .dif-fmt { background: color-mix(in srgb, var(--c-blue) 12%, transparent); border-radius: 2px; }
 .doc .dif-b-fmt { position: relative; }
 .doc .dif-b-fmt::after { content: ""; position: absolute; left: -10px; top: 3px; bottom: 3px; width: 3px; border-radius: 2px; background: var(--c-blue); pointer-events: none; }

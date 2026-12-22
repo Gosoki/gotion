@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
-from .. import legacy, security, settings
+from .. import ai, legacy, security, settings
 from ..db import read_session, write_session
 from ..deps import CurUser, Db, OptUser
 from ..errors import ApiError, bad
@@ -40,6 +40,7 @@ def boot(db: Db, user: OptUser):
         out["user"] = me(user)
         out["workspaces"] = [{"id": w.id, "name": w.name, "icon": w.icon, "role": r} for w, r in rows]
         out["allow_workspace_create"] = user.is_admin or settings.get(db, "allow_workspace_create")
+        out["ai"] = ai.enabled(db)
         out["max_upload_mb"] = settings.get(db, "max_upload_mb")
     return out
 

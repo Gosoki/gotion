@@ -111,6 +111,11 @@ select.input { appearance: none; padding-right: 26px; background-image: url("dat
 @keyframes spin { to { transform: rotate(1turn); } }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
+/* AI 的回答 */
+.aimd { line-height: 1.65; overflow-wrap: anywhere; user-select: text; } .aimd > * + * { margin-top: 8px; } .aimd ul, .aimd ol { padding-left: 22px; } .aimd ul { list-style: disc; } .aimd ol { list-style: decimal; } .aimd li + li { margin-top: 3px; }
+.aimd h1, .aimd h2, .aimd h3, .aimd h4 { font-size: 15.5px; font-weight: 650; } .aimd a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; } .aimd code { font: .9em var(--mono); background: var(--bg-hover); border-radius: 4px; padding: 1px 5px; } .aimd pre { background: var(--bg-soft); border-radius: var(--r-2); padding: 10px 12px; overflow: auto; } .aimd pre code { background: none; padding: 0; }
+.aimd table { border-collapse: collapse; } .aimd td, .aimd th { border: 1px solid var(--line-2); padding: 4px 9px; } .aimd blockquote { border-left: 3px solid var(--line-2); padding-left: 12px; color: var(--fg-2); } .aimd [data-type=taskItem] { list-style: none; margin-left: -20px; } .aimd [data-type=taskItem]::before { content: "☐ "; }
+
 /* ── 弹层 ─────────────────────────────────────────────── */
 .pop { position: fixed; z-index: 60; top: 0; left: 0; background: var(--bg-raise); border-radius: var(--r-3); box-shadow: var(--shadow-2); max-width: calc(100vw - 16px); display: flex; flex-direction: column; overflow: hidden; animation: pop .13s var(--ease); }
 @keyframes pop { from { opacity: 0; scale: .975; } }

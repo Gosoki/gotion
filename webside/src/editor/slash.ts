@@ -2,14 +2,15 @@
 import type { Editor } from '@tiptap/core'
 import { Selection } from '@tiptap/pm/state'
 import {
-  AppWindow, AudioLines, Bookmark, CalendarClock, ChevronRight, Code, Columns2, Columns3, Database, FileText, FileUp, Heading1, Heading2, Heading3, Heading4, Image, Link2, List, ListOrdered, ListTodo, ListTree, Minus, MousePointerClick, PanelTop, Quote, RefreshCw,
+  AppWindow, AudioLines, Bookmark, CalendarClock, ChevronRight, Code, Columns2, Columns3, Database, FileText, FileUp, Heading1, Heading2, Heading3, Heading4, Image, Link2, List, ListOrdered, ListTodo, ListTree, Minus, MousePointerClick, PanelTop, Quote, RefreshCw, Sparkles,
   Shapes, Sigma, Smile, StickyNote, Table, Text, Trash2, UserRound, Video, Copy, Radical, Route, Columns4,
 } from '@lucide/vue'
 import { colorName } from '@/lib/colors'
 import { t } from '@/lib/i18n'
 import { newId, shortId } from '@/lib/ids'
-import { pickFiles } from '@/lib/util'
+import { keyLabel, pickFiles } from '@/lib/util'
 import { openPage } from '@/store/nav'
+import { session } from '@/store/session'
 import { commit } from '@/store/tx'
 import { createPage, databaseOp, viewLabel } from '@/store/workspace'
 import { VIEW_ICONS } from '@/database/icons'
@@ -101,6 +102,7 @@ export function slashItems(ctx: EditorCtx): SlashItem[] {
   const views: ViewType[] = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'map', 'chart', 'dashboard', 'form', 'feed']
   const color = (k: 'color' | 'bg') => [null, ...COLORS].map((c) => I(`${k}-${c ?? 'default'}`, k === 'color' ? t('文字颜色') : t('背景颜色'), c ? colorName(c) : k === 'color' ? t('默认颜色') : t('默认背景'), Shapes, `${k === 'color' ? 'color yanse wenzi 文字色' : 'background beijing 背景色'} ${c ?? 'default'}`, (e) => { const r = currentRange(e.state); if (r) e.view.dispatch(setBlockAttr(e.state, r, k, c)) }, { color: c ? `var(--${k === 'color' ? 'c' : 'b'}-${c})` : 'var(--bg)' }))
   return [
+    ...(session.ai ? [I('ai', 'AI', t('用 AI 写'), Sparkles, 'ai write xiezuo gpt 書く', (e) => window.dispatchEvent(new CustomEvent('gotion:ai', { detail: e })), { hint: keyLabel('mod+j') })] : []),
     ...turnKinds(),
     I('page', base, t('页面'), FileText, 'page subpage yemian ziyemian ページ', (e) => newSubPage(e, ctx), { desc: t('在此页下新建子页面') }),
     I('divider', base, t('分割线'), Minus, 'divider hr line fengexian 区切り', (e) => insertBlock(e, { type: 'horizontalRule' }), { hint: '---' }),

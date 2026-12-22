@@ -22,7 +22,17 @@ SPEC: dict[str, tuple] = {
     "map_attribution": (str, "© OpenStreetMap contributors", None, 200),
     "map_link": (str, "https://www.google.com/maps/search/?api=1&query={lat},{lng}", None, 500),  # 「在地图中打开」
     "map_geocoder": (str, "https://nominatim.openstreetmap.org", True, 300),  # 地名查坐标（Nominatim 接口），留空 = 关闭
+    # AI：OpenAI 兼容接口（如 Ollama 的 http://localhost:11434/v1）。地址和模型都填了才启用，内容只发到这个地址
+    "ai_url": (str, "", True, 300),
+    "ai_model": (str, "", True, 200),
+    "ai_key": (str, "", True, 500),
+    "ai_prompt": (str, "", True, 2000),                    # 附加在每次请求前面的要求，如语气、术语
+    "ai_context_chars": (int, 12_000, 1000, 400_000),      # 一次最多给模型看多少字，小模型要调低
+    "ai_max_tokens": (int, 2000, 100, 32_000),             # 一次最多写多长
+    "ai_hourly_max": (int, 200, 0, 100_000),               # 每人每小时次数，0 = 不限
 }
+PLAIN = {"map_attribution", "ai_model", "ai_key", "ai_prompt"}  # 不是网址的文字项
+SECRET, MASK = {"ai_key"}, "••••••••"  # 只能改、不能读回来
 
 
 def get(db, key: str):
@@ -32,13 +42,15 @@ def get(db, key: str):
 
 def get_all(db) -> dict:
     stored = {s.key: s.value for s in db.scalars(select(Setting))}
-    return {k: stored.get(k, spec[1]) for k, spec in SPEC.items()}
+    return {k: MASK if k in SECRET and stored.get(k) else stored.get(k, spec[1]) for k, spec in SPEC.items()}
 
 
 def update(db, patch: dict) -> dict:
     for k, v in patch.items():
         if k not in SPEC:
             raise ValueError(f"unknown setting: {k}")
+        if k in SECRET and v == MASK:
+            continue
         typ, _, lo, hi = SPEC[k]
         if typ is bool:
             if not isinstance(v, bool):
@@ -49,7 +61,7 @@ def update(db, patch: dict) -> dict:
             v = v.strip()[:hi]
             if not v and not lo:
                 v = SPEC[k][1]  # 清空 = 恢复默认；lo 为 True 的允许留空
-            if v and k != "map_attribution" and not v.startswith(("https://", "http://")):
+            if v and k not in PLAIN and not v.startswith(("https://", "http://")):
                 raise ValueError(f"{k} must be a URL")
         else:
             if isinstance(v, bool) or not isinstance(v, (int, float)):

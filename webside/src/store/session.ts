@@ -15,6 +15,8 @@ export const session = reactive({
   allowWorkspaceCreate: true,
   maxUploadMb: 200,
   map: { tiles: '', attribution: '', link: '', search: false },
+  /** 管理员配置了模型服务才有 */
+  ai: false,
   offline: false,
 })
 
@@ -44,6 +46,7 @@ function applyBoot(b: any) {
   session.hasLegacy = b.has_legacy
   session.allowWorkspaceCreate = b.allow_workspace_create ?? true
   session.maxUploadMb = b.max_upload_mb ?? 200
+  session.ai = !!b.ai
   if (b.map) session.map = b.map
   const s = b.user?.settings ?? {}
   const tz = -new Date().getTimezoneOffset()

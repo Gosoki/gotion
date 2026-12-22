@@ -20,6 +20,7 @@ const InboxPanel = defineAsyncComponent(() => import('./InboxPanel.vue'))
 const TrashPanel = defineAsyncComponent(() => import('./TrashPanel.vue'))
 const MoveDialog = defineAsyncComponent(() => import('./MoveDialog.vue'))
 const SettingsDialog = defineAsyncComponent(() => import('./SettingsDialog.vue'))
+const AskDialog = defineAsyncComponent(() => import('@/ai/AskDialog.vue'))
 const TemplatesDialog = defineAsyncComponent(() => import('./TemplatesDialog.vue'))
 const ImportDialog = defineAsyncComponent(() => import('./ImportDialog.vue'))
 const HistoryDialog = defineAsyncComponent(() => import('./HistoryDialog.vue'))
@@ -95,6 +96,7 @@ watch(unread, (n) => { if ('setAppBadge' in navigator) void (n ? navigator.setAp
     <CommandPalette v-if="panels.palette" :commands="panels.palette === 'commands'" @close="panels.palette = false" />
     <MoveDialog v-if="panels.move" :ids="panels.move" @close="panels.move = null" />
     <SettingsDialog v-if="panels.settings" @close="panels.settings = ''" />
+    <AskDialog v-if="panels.ask !== null" :first="panels.ask" @close="panels.ask = null" />
     <TemplatesDialog v-if="panels.templates" :place="panels.templates" @close="panels.templates = null" />
     <ImportDialog v-if="panels.importer" :place="panels.importer" @close="panels.importer = null" />
     <HistoryDialog v-if="panels.history" :id="panels.history" @close="panels.history = null" />

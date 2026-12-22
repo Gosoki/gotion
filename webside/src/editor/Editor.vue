@@ -11,7 +11,7 @@ import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, yCursorPlugin, ySyncPluginKey, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import * as Y from 'yjs'
 import { shortId } from '@/lib/ids'
 import { releaseKeys, typeInto } from '@/lib/typeahead'
@@ -21,6 +21,7 @@ import { debounce } from '@/lib/util'
 import { activeThread, discussionsOf, draft, useDiscussions } from '@/store/discussions'
 import { openPage, clickMode, publicView, type OpenMode } from '@/store/nav'
 import { outlines, viewers, words, type Heading } from '@/store/presence'
+import { rec } from '@/store/records'
 import { session } from '@/store/session'
 import { isMobile, openMenu, type Anchor } from '@/store/ui'
 import { can } from '@/store/workspace'
@@ -50,6 +51,7 @@ import { insertFiles } from './uploads'
 import { nodeViews } from './views'
 import '@/styles/editor.css'
 
+const AiPanel = defineAsyncComponent(() => import('@/ai/AiPanel.vue'))
 const p = withDefaults(defineProps<{ id: string; pageId?: string; editable?: boolean; nested?: boolean; spellcheck?: boolean; state?: Uint8Array; /** 与这个更早的状态对比，标出改动 */ base?: Uint8Array; placeholder?: string }>(), { editable: true })
 const emit = defineEmits<{ empty: [v: boolean]; refs: [s: Set<string>]; thread: [id: string]; title: []; compose: []; diff: [d: { added: number; removed: number }] }>()
 const pid = p.pageId ?? p.id
@@ -174,7 +176,7 @@ function create() {
       ...(p.base ? [DiffMarks] : []),
       ...(live ? [
         Suggest, UndoSteps, Suggesting.configure({ on: () => suggesting.has(pid) && editable.value }),
-        Keys.configure({ onTitle: () => emit('title'), onLink: () => bubble.value?.openLink(), onComment: comment, onMenu: () => showBlockMenu(), lastColor: () => bubble.value?.last ?? null }),
+        Keys.configure({ onTitle: () => emit('title'), onLink: () => bubble.value?.openLink(), onComment: comment, onMenu: () => showBlockMenu(), onAi: openAi, lastColor: () => bubble.value?.last ?? null }),
         Extension.create({ name: 'cursors', addProseMirrorPlugins: () => [yCursorPlugin(handle!.awareness, { cursorBuilder: cursorEl, selectionBuilder: (u: any) => ({ style: `background-color:color-mix(in srgb, ${u.color} 22%, transparent)` }) })] }),
       ] : []),
     ],
@@ -327,10 +329,14 @@ function startLasso(ev: PointerEvent) {
   addEventListener('pointermove', move)
   addEventListener('pointerup', up)
 }
-onMounted(() => { addEventListener('gotion:emoji', onEmoji); if (live && !p.nested) scroller.value?.addEventListener('pointerdown', startLasso) })
+const ai = ref(false), aiTitle = computed(() => rec.get(pid)?.title ?? '')
+function openAi() { if (session.ai && editable.value) ai.value = true }
+const onAi = (ev: Event) => { if ((ev as CustomEvent).detail === editor.value) openAi() }
+onMounted(() => { addEventListener('gotion:emoji', onEmoji); addEventListener('gotion:ai', onAi); if (live && !p.nested) scroller.value?.addEventListener('pointerdown', startLasso) })
 onBeforeUnmount(() => {
   gone = true
   removeEventListener('gotion:emoji', onEmoji)
+  removeEventListener('gotion:ai', onAi)
   scroller.value?.removeEventListener('pointerdown', startLasso)
   analyse.cancel()
   if (handle) { handle.awareness.off('change', present); if (!p.nested) viewers.delete(pid) }
@@ -346,8 +352,9 @@ onBeforeUnmount(() => {
       <template v-if="live">
         <BlockHandle v-if="editable && !isMobile" :editor="editor" @menu="showBlockMenu" />
         <Suggestions v-if="live" :editor="editor" :page-id="pid" :root="root" :bar="!nested" />
-        <BubbleBar v-if="editable || canComment" ref="bubble" :editor="editor" :can-comment="canComment" @comment="comment" @menu="showBlockMenu" />
+        <BubbleBar v-if="editable || canComment" ref="bubble" :editor="editor" :can-comment="canComment" @ai="openAi" @comment="comment" @menu="showBlockMenu" />
         <template v-if="editable">
+          <AiPanel v-if="ai" :editor="editor" :title="aiTitle" @close="ai = false" />
           <SuggestMenu :editor="editor" />
           <TableTools :editor="editor" />
           <PasteMenu v-if="pasted" :editor="editor" v-bind="pasted" @close="pasted = null" />

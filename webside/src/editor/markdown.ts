@@ -6,21 +6,26 @@ import { formatDate } from '@/lib/dates'
 import { pageUrl } from '@/store/nav'
 
 const md = new MarkdownIt({ html: true, linkify: true, breaks: true })
+/** 模型写的内容不可信：不认 HTML，也不加载图片（图片网址可以把内容带出去） */
+const plain = new MarkdownIt({ linkify: true, breaks: true })
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
 
 /** 文本里是否有值得按 Markdown 解析的结构 */
 export const looksMarkdown = (s: string) => /^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s|```|\|.+\||\$\$|- \[[ x]\]|---\s*$)/m.test(s) || /\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\s]+\)|`[^`\n]+`|~~[^~\n]+~~/.test(s)
 
-export function mdToHtml(src: string): string {
+const noImage = (s: string) => s.replace(/!\[/g, '[')
+export const mdPreview = (src: string) => mdToHtml(noImage(src), plain).replace(/<a href="(?!\/|#)/g, '<a target="_blank" rel="noopener noreferrer" href="')
+export const aiToHtml = (src: string) => mdToHtml(noImage(src), plain)
+export function mdToHtml(src: string, engine = md): string {
   const math: string[] = []
   const keep = (tag: string) => { math.push(tag); return `\u0002${math.length - 1}\u0003` }
   // 代码块之外才处理公式
   const text = src.replace(/\r\n?/g, '\n').split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((seg, i) => (i % 2 ? seg : seg
     .replace(/\$\$([\s\S]+?)\$\$/g, (_, x) => `\n\n${keep(`<div data-type="mathBlock" data-latex="${esc(x.trim())}"></div>`)}\n\n`)
     .replace(/(^|[^\\$\w])\$([^\s$][^$\n]*?)\$(?!\d)/g, (_, p, x) => p + keep(`<span data-type="mathInline" data-latex="${esc(x)}"></span>`))
-    .replace(/==([^=\n]+)==/g, '<mark>$1</mark>'))).join('')
+    .replace(/==([^=\n]+)==/g, (_, x) => keep('<mark>') + x + keep('</mark>')))).join('')
   const box = document.createElement('div')
-  box.innerHTML = safe(md.render(text)).replace(/<p>\s*\u0002(\d+)\u0003\s*<\/p>/g, (_, i) => math[+i]!).replace(/\u0002(\d+)\u0003/g, (_, i) => math[+i]!)
+  box.innerHTML = safe(engine.render(text)).replace(/<p>\s*\u0002(\d+)\u0003\s*<\/p>/g, (_, i) => math[+i]!).replace(/\u0002(\d+)\u0003/g, (_, i) => math[+i]!)
   for (const li of box.querySelectorAll('li')) {
     const first = li.firstElementChild?.tagName === 'P' ? li.firstElementChild : li, tx = first.firstChild
     const m = tx?.nodeType === 3 ? /^\s*\[([ xX])\]\s*/.exec(tx.textContent ?? '') : null
