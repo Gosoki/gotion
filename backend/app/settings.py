@@ -40,7 +40,7 @@ SPEC: dict[str, tuple] = {
     "ai_context_chars": (int, 12_000, 1000, 400_000),      # 一次最多给模型看多少字，小模型要调低
     "ai_max_tokens": (int, 2000, 100, 32_000),             # 一次最多写多长
     "ai_hourly_max": (int, 200, 0, 100_000),               # 每人每小时次数，0 = 不限
-    # 语音转文字：OpenAI 兼容的 /audio/transcriptions 接口（如本机的 speaches、whisper.cpp），留空 = 关闭
+    # 语音转文字：OpenAI 兼容的 /audio/transcriptions 接口（如本机的 speaches），留空 = 关闭
     "stt_url": (str, "", True, 300),
     "stt_model": (str, "", True, 200),
     "stt_key": (str, "", True, 500),

@@ -5,6 +5,8 @@ import { router } from './router'
 import { vTip } from './ui/floating'
 import './styles/base.css'
 
+// iPhone / iPad 点进小于 16px 的输入框会把整页放大，离开后也不还原。限制的只是自动放大，双指缩放照常
+if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) document.querySelector<HTMLMetaElement>('meta[name=viewport]')!.content += ', maximum-scale=1'
 // 输入法选字时按的回车、方向键不是给界面的。Safari 在组字结束后才发回车，只能靠 229 认出来。正文编辑器自己会处理
 addEventListener('keydown', (e) => { if ((e.isComposing || e.keyCode === 229) && !(e.target as Element).closest?.('.ProseMirror')) e.stopImmediatePropagation() }, true)
 
