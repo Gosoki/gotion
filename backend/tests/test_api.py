@@ -177,6 +177,25 @@ def test_publish(owner):
     assert anon.get(f"/api/pages/{p}").status_code == 404
 
 
+def test_publish_unseen(owner):
+    """发布的页面用到了没公开的表：正文引用、合集、仪表盘都要说出来，只提到名字的不算。"""
+    put, root = (lambda t: {"type": "database", "attrs": {"databaseId": t}}), new_id()
+    a, b, c, d, e = (owner.database(t) for t in ("引用甲", "引用乙", "合并丙", "组件丁", "只提到戊"))
+    owner.page("发布的根", id=root, content={"type": "doc", "content": [put(a), {"type": "paragraph", "content": [{"type": "mention", "attrs": {"kind": "page", "id": e}}]}]})
+    mix = owner.database("里面的合集", parent_id=root, settings={"sources": [{"db": c}]})
+    owner.tx({"op": "page.create", "id": new_id(), "db_id": mix, "title": "一条", "content": {"type": "doc", "content": [put(b)]}},
+             {"op": "view.create", "id": new_id(), "database_id": mix, "name": "盘", "type": "dashboard", "config": {"widgets": [{"id": new_id(), "db": d, "w": 6, "h": 300}, {"id": new_id(), "db": mix, "w": 6, "h": 300}]}})
+    unseen = lambda: {x["title"] for x in owner.get(f"/pages/{root}/share")["unseen"]}  # noqa: E731
+    assert unseen() == set()  # 没发布，不用算
+    owner.req("PUT", f"/pages/{root}/publish", json={"enabled": True})
+    assert unseen() == {"引用甲", "引用乙", "合并丙", "组件丁"} and all(x["full"] for x in owner.get(f"/pages/{root}/share")["unseen"])
+    for i in (a, c):
+        owner.req("PUT", f"/pages/{i}/share", json={"principal": "public", "role": "view"})
+    assert unseen() == {"引用乙", "组件丁"}
+    owner.req("PUT", f"/pages/{mix}/inherit", json={"inherit": False})  # 这张合集不再对访客开放，里面用到什么就不相干了
+    assert unseen() == set()
+
+
 def test_publish_expiry(owner):
     p, anon = owner.page("限时"), TestClient(app)
     owner.req("PUT", f"/pages/{p}/publish", json={"enabled": True, "slug": "limited", "expires_at": now() + 60_000})

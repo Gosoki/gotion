@@ -1330,7 +1330,7 @@ test('合集：几张表放在一起看，改动写回原来的表', async ({ pa
   await guest.page.goto(site)
   await expect(guest.page.locator('h1')).toContainText('全部')
   await expect(guest.page.locator('.tr')).toHaveCount(0)
-  await expect(page.locator('.pop .warn')).toContainText('「工作」、「生活」没有公开')
+  await expect(page.locator('.pop .warn')).toContainText('「工作」、「生活」没有公开，访客看不到')
   await page.locator('.pop').getByRole('button', { name: '一起公开' }).click()
   await expect(page.locator('.pop .warn')).toHaveCount(0)
   await guest.page.reload()
@@ -1345,6 +1345,41 @@ test('合集：几张表放在一起看，改动写回原来的表', async ({ pa
   await page.locator('.vp').getByRole('button', { name: /合并别的表/ }).click()
   await page.getByRole('button', { name: '不再合并「生活」' }).click()
   await expect(main.locator('.tr')).toHaveCount(3)
+})
+
+test('发布的页面引用了没公开的表：两边都说清楚，一起公开后访客看得到', async ({ page, browser }) => {
+  await signUp(page, 'openhouse')
+  const id = await page.evaluate(async () => {
+    const h = { 'content-type': 'application/json', 'x-gotion': '1' }, ws = (await (await fetch('/api/boot')).json()).workspaces[0].id, id = (n: number) => String(n).padStart(32, 'd')
+    const r = await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [
+      { op: 'page.create', id: id(1), kind: 'database', title: '日程', properties: [{ id: 'title', name: '名称', type: 'title' }], views: [{ id: id(51), name: '表格', type: 'table', config: {} }] }, { op: 'page.create', id: id(11), db_id: id(1), title: '开幕式' },
+      { op: 'page.create', id: id(2), title: '活动说明', content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '欢迎参加' }] }, { type: 'database', attrs: { databaseId: id(1) } }] } },
+      { op: 'page.create', id: id(3), parent_id: id(2), kind: 'database', title: '总览', properties: [{ id: 'title', name: '名称', type: 'title' }], views: [{ id: id(53), name: '盘', type: 'dashboard', config: { widgets: [{ id: id(63), db: id(1), w: 12, h: 300 }] } }] }, { op: 'view.create', id: id(54), database_id: id(1), host_id: id(63), name: '组件', type: 'table', config: {} }] }) })
+    if (!r.ok) throw new Error(await r.text())
+    return id(2)
+  })
+  await page.goto('/p/' + id)
+  await expect(page.locator('#main .tr')).toHaveCount(1)
+  await page.getByRole('button', { name: '分享', exact: true }).click()
+  const pop = page.locator('.pop')
+  await pop.locator('.tabs').getByText('发布').click()
+  await pop.locator('.btn.primary').click()
+  await expect(pop.locator('.warn')).toContainText('这里用到的「日程」没有公开')
+  const guest = await second(browser)
+  await guest.page.goto((await pop.getByRole('link', { name: '打开网站' }).getAttribute('href'))!)
+  await expect(guest.page.getByText('欢迎参加')).toBeVisible()
+  await expect(guest.page.getByText('数据库已删除，或你没有访问权限')).toBeVisible()
+  const site = guest.page.url()
+  await guest.page.goto(site.replace(/\/+$/, '') + '/' + 'd'.repeat(31) + '3')
+  await expect(guest.page.getByText('数据库已删除，或你没有访问权限')).toBeVisible()  // 仪表盘里的组件
+  await expect(guest.page.locator('.toast')).toHaveCount(0)
+  await pop.getByRole('button', { name: '一起公开' }).click()
+  await expect(pop.locator('.warn')).toHaveCount(0)
+  await guest.page.reload()
+  await expect(guest.page.locator('.tr')).toContainText('开幕式')
+  await guest.page.goto(site)
+  await expect(guest.page.locator('.tr')).toContainText('开幕式')
+  await guest.close()
 })
 
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {

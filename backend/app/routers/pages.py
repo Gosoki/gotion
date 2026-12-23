@@ -3,7 +3,7 @@ import re
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 
 from .. import audit, derive, events, fts, graph, security, serialize, ydoc
 from ..db import write_session
@@ -13,7 +13,7 @@ from ..errors import ApiError, bad, forbidden, not_found
 from ..models import (Activity, DbProperty, DbView, Discussion, Doc, Favorite, GroupMember, Member, Notification, Page, PageLink, PagePermission, PageText, PageVersion, Publish, Reminder, Subscription, TeamspaceMember, User, Visit)
 from ..notify import activity, notify
 from ..ops import Tx, run_tx
-from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks
+from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks, descendants_cte
 from ..util import fast, new_id, now, phrase, pos_between, valid_id
 from ..values import LINK, link_ids
 from .comments import open_counts
@@ -130,6 +130,34 @@ def grant(db, page_id: str, principal: str, role: str | None, by: str) -> None:
     db.flush()
 
 
+def _unseen(db, a: Access, pid: str) -> list[dict]:
+    """发布出去的这一页和它的子页面里，用到了哪些访客看不到的表：正文里引用的、合集合并的、仪表盘组件用的。"""
+    guest, sub = Access(db, None), descendants_cte([pid])
+    inside = select(sub.c.id)
+    here = {i: s or {} for i, s in db.execute(select(Page.id, Page.settings).where(Page.id.in_(inside), Page.kind == "database", Page.trashed_at.is_(None)))}
+    guest.preload(here)
+    dbs = [i for i in here if guest.role(i) >= VIEW]
+    used = {x["db"] for i in dbs for x in here[i].get("sources") or () if isinstance(x, dict) and isinstance(x.get("db"), str)}
+    for part in chunks(dbs):
+        for cfg in db.scalars(select(DbView.config).where(DbView.database_id.in_(part), DbView.host_id.is_(None), DbView.type == "dashboard")):
+            used |= {w["db"] for w in (cfg or {}).get("widgets") or () if isinstance(w, dict) and isinstance(w.get("db"), str)}
+    links: dict[str, set[str]] = {}
+    for s, target in db.execute(select(PageLink.source_id, PageLink.target_id).join(Page, Page.id == PageLink.target_id).where(PageLink.source_id.in_(inside), PageLink.kind == "page", Page.kind == "database")):
+        links.setdefault(target, set()).add(s)
+    guest.preload(used | links.keys())
+    docs: dict[str, set[str]] = {}
+    for target, l in links.items():
+        if guest.role(target) < VIEW and target not in used:
+            for s in l:
+                docs.setdefault(s, set()).add(target)
+    guest.preload(docs)
+    for s, l in docs.items():  # 只是提到名字的不算，要真的把表放在正文里
+        if guest.role(s) >= VIEW and not guest.trashed(s) and l - used:
+            used |= {n["attrs"]["databaseId"] for n in ydoc.walk(ydoc.to_json(ydoc.load_state(db, s))) if n.get("type") == "database" and n["attrs"].get("databaseId") in l}
+    out = [i for i in used if guest.role(i) < VIEW and a.role(i) >= VIEW and not a.trashed(i)]
+    return [{"id": i, "title": t, "full": a.role(i) >= FULL} for i, t in db.execute(select(Page.id, Page.title).where(Page.id.in_(out)).order_by(Page.title, Page.id))]
+
+
 @router.get("/pages/{pid}/share")
 def share_info(pid: str, db: Db, user: CurUser):
     a = Access(db, user.id)
@@ -149,7 +177,8 @@ def share_info(pid: str, db: Db, user: CurUser):
     return {"role": ROLE_NAMES[role], "inherit": p.inherit, "has_parent": bool(p.parent_id or p.teamspace_id), "permissions": [{"principal": x, "role": r} for x, r in own],
             "inherited": [{"principal": k, **v} for k, v in inherited.items()],
             "base": ({"teamspace_id": root.teamspace_id} if root.teamspace_id else {"owner_id": root.owner_id}) if inherit and not cur else None,
-            "publish": {"slug": pub.slug, "indexable": pub.indexable, "allow_duplicate": pub.allow_duplicate, "expires_at": pub.expires_at} if pub else None}
+            "publish": {"slug": pub.slug, "indexable": pub.indexable, "allow_duplicate": pub.allow_duplicate, "expires_at": pub.expires_at} if pub else None,
+            "unseen": _unseen(db, a, pid) if pub else []}
 
 
 class ShareBody(BaseModel):

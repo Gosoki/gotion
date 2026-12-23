@@ -11,7 +11,6 @@ import { loadDetail, patchDetail } from '@/store/details'
 import { pageUrl } from '@/store/nav'
 import { dbState, liveProps, member, rec, ws } from '@/store/records'
 import { session } from '@/store/session'
-import { sourcesOf } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { openMenu, toast, toastError } from '@/store/ui'
 import { can, loadDatabase, pageTitle, refreshBoot } from '@/store/workspace'
@@ -22,10 +21,10 @@ import Popover from '@/ui/Popover.vue'
 
 const p = defineProps<{ id: string; anchor: Element }>()
 const emit = defineEmits<{ close: [] }>()
-interface Info { role: Role; inherit: boolean; has_parent: boolean; permissions: { principal: string; role: Role }[]; inherited: { principal: string; role: Role; from: string }[]; base: { teamspace_id?: string; owner_id?: string } | null; publish: { slug: string; indexable: boolean; allow_duplicate: boolean; expires_at: number | null } | null }
+interface Info { role: Role; inherit: boolean; has_parent: boolean; permissions: { principal: string; role: Role }[]; inherited: { principal: string; role: Role; from: string }[]; base: { teamspace_id?: string; owner_id?: string } | null; publish: { slug: string; indexable: boolean; allow_duplicate: boolean; expires_at: number | null } | null; unseen: { id: string; title: string; full: boolean }[] }
 const info = ref<Info | null>(null), tab = ref<'share' | 'web'>('share'), q = ref(''), role = ref<Role>('full'), slug = ref('')
 const full = computed(() => can(p.id, 'full'))
-const load = async () => { try { info.value = await get(`/pages/${p.id}/share`); slug.value = info.value!.publish?.slug ?? ''; void checkSources() } catch (e) { toastError(e) } }
+const load = async () => { try { info.value = await get(`/pages/${p.id}/share`); slug.value = info.value!.publish?.slug ?? '' } catch (e) { toastError(e) } }
 onMounted(load)
 const run = async (f: () => Promise<unknown>) => { try { await f(); refreshBoot(); await load(); void loadDetail(p.id, false) } catch (e) { toastError(e); await load() } }
 const setRole = (principal: string, r: Role | null) => run(() => put(`/pages/${p.id}/share`, { principal, role: r }))
@@ -77,14 +76,9 @@ const addRule = (e: MouseEvent) => openMenu(e, [...people.value.map((x) => ({ la
 const site = computed(() => `${location.origin}/s/${info.value?.publish?.slug ?? ''}`)
 const publish = (x: Partial<NonNullable<Info['publish']>> & { enabled?: boolean } = {}) => run(async () => { const b = info.value!.publish; await put(`/pages/${p.id}/publish`, { enabled: true, slug: b?.slug, indexable: b?.indexable ?? false, allow_duplicate: b?.allow_duplicate ?? false, expires_at: b?.expires_at ?? null, ...x }); if (x.enabled === false) patchDetail(p.id, { publish: undefined }) })
 const expiry = (e: MouseEvent) => openMenu(e, ([[0, t('一直有效')], [1, t('1 天后')], [7, t('7 天后')], [30, t('30 天后')], [90, t('90 天后')]] as const).map(([d, label]) => ({ label, checked: !d && !info.value!.publish!.expires_at, run: () => publish({ expires_at: d ? Date.now() + d * DAY : null }) })))
-/** 发布了一张合集，但它合并的表没有公开：访客那边会少条目，得让发布的人知道 */
-const closed = ref<string[]>([]), names = computed(() => closed.value.map((i) => t('「{name}」', { name: pageTitle(rec.get(i)) })).join(t('、')))
-async function checkSources() {
-  if (!info.value?.publish) { closed.value = []; return }
-  const l = await Promise.all(sourcesOf(p.id).map(async (s) => { const i = await get(`/pages/${s.db}/share`).catch(() => null) as Info | null; return i && [...i.permissions, ...i.inherited].some((x) => x.principal === 'public') ? null : s.db }))
-  closed.value = l.filter((x) => x !== null)
-}
-const openSources = () => run(() => Promise.all(closed.value.map((i) => put(`/pages/${i}/share`, { principal: 'public', role: 'view' }))))
+/** 页面里用到、但没有公开的表：访客那边会少内容，得让发布的人知道 */
+const closed = computed(() => info.value?.unseen ?? []), names = computed(() => closed.value.map((x) => t('「{name}」', { name: x.title || t('无标题') })).join(t('、')))
+const openSources = () => run(() => Promise.all(closed.value.map((x) => put(`/pages/${x.id}/share`, { principal: 'public', role: 'view' }))))
 const copySite = async () => { await copyText(site.value); toast(t('链接已复制')) }
 </script>
 
@@ -120,7 +114,7 @@ const copySite = async () => { await copyText(site.value); toast(t('链接已复
         <button role="switch" :aria-checked="!!(info.publish.indexable)" class="li" :disabled="!full" @click="publish({ indexable: !info.publish.indexable })"><span class="grow"><b>{{ t('允许搜索引擎收录') }}</b></span><i class="switch" :class="{ on: info.publish.indexable }" /></button>
         <div class="li"><span class="grow"><b>{{ t('自动取消发布') }}</b></span><button class="r" :disabled="!full" @click="expiry">{{ info.publish.expires_at ? formatStamp(info.publish.expires_at) : t('一直有效') }}<ChevronDown v-if="full" :size="14" /></button></div>
         <button role="switch" :aria-checked="!!(info.publish.allow_duplicate)" class="li" :disabled="!full" @click="publish({ allow_duplicate: !info.publish.allow_duplicate })"><span class="grow"><b>{{ t('允许访客复制到自己的工作区') }}</b></span><i class="switch" :class="{ on: info.publish.allow_duplicate }" /></button>
-        <div v-if="closed.length" class="warn"><span class="grow">{{ t('{names}没有公开，访客看不到从那里合并进来的条目。', { names }) }}</span><button v-if="full && closed.every((i) => can(i, 'full'))" class="btn sm" :title="t('知道链接的任何人都能查看{names}', { names })" @click="openSources">{{ t('一起公开') }}</button></div>
+        <div v-if="closed.length" class="warn"><span class="grow">{{ t('这里用到的{names}没有公开，访客看不到其中的内容。', { names }) }}</span><button v-if="full && closed.every((x) => x.full)" class="btn sm" :title="t('知道链接的任何人都能查看{names}', { names })" @click="openSources">{{ t('一起公开') }}</button></div>
         <footer><button class="btn sm" @click="copySite"><Link2 :size="14" />{{ t('复制链接') }}</button><a class="btn sm" :href="site" target="_blank"><ExternalLink :size="14" />{{ t('打开网站') }}</a><span class="grow" /><button v-if="full" class="btn sm danger" @click="publish({ enabled: false })">{{ t('取消发布') }}</button></footer>
       </template>
       <template v-else>
