@@ -3,7 +3,7 @@ import re
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, literal, or_, select
 
 from .. import audit, derive, events, fts, graph, security, serialize, ydoc
 from ..db import write_session
@@ -336,8 +336,22 @@ def public_page(slug: str, db: Db):
     pub = db.scalars(select(Publish).where(Publish.slug == slug.lower())).first()
     if pub is None:
         raise not_found()
-    Access(db, None).require_live(pub.page_id)
-    return {"page_id": pub.page_id, "allow_duplicate": pub.allow_duplicate}
+    a = Access(db, None)
+    a.require_live(pub.page_id)
+    return {"page_id": pub.page_id, "allow_duplicate": pub.allow_duplicate, "tree": site_tree(db, a, pub.page_id)}
+
+
+SITE_PAGES = 1000
+
+
+def site_tree(db, a: Access, root: str) -> list[dict]:
+    """网站的目录：根页面和下面的各级子页面，访客看不到的不列。数据库的条目不算，那是表格自己的内容。"""
+    live = (Page.trashed_at.is_(None), Page.archived_at.is_(None))
+    down = select(Page.id, literal(0).label("depth")).where(Page.id == root).cte("site", recursive=True)
+    down = down.union_all(select(Page.id, down.c.depth + 1).join(down, Page.parent_id == down.c.id).where(down.c.depth < 50, Page.db_id.is_(None), *live))
+    rows = db.execute(select(Page.id, Page.parent_id, Page.title, Page.icon, Page.kind).join(down, down.c.id == Page.id).order_by(down.c.depth, Page.position).limit(SITE_PAGES)).all()
+    a.preload([r.id for r in rows])
+    return [{"id": r.id, "parent_id": None if r.id == root else r.parent_id, "title": r.title, "icon": r.icon, "kind": r.kind} for r in rows if a.role(r.id) >= VIEW]
 
 
 class CopyTo(BaseModel):
