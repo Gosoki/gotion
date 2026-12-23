@@ -16,8 +16,8 @@ from .. import audit, derive, files, markdown_in, render, settings, tabular, ydo
 from ..db import read_session, write_session
 from ..deps import ClientId, CurUser, Db
 from ..derive import backlink_map
-from ..errors import bad
-from ..models import DbProperty, Doc, Member, Page, User
+from ..errors import ApiError, bad
+from ..models import DbProperty, Doc, Member, Page, User, Workspace
 from ..models import File as FileRow
 from ..ops import Tx
 from ..perms import EDIT, VIEW, Access, chunks, descendants_cte
@@ -175,12 +175,18 @@ def _zip_response(name: str, build) -> FileResponse:
     return FileResponse(tmp.name, media_type="application/zip", filename=f"{name}.zip", background=BackgroundTask(os.unlink, tmp.name))
 
 
+def _may_export(db, a: Access, ws_id: str) -> None:
+    if (db.get(Workspace, ws_id).settings or {}).get("no_export") and a.member_role(ws_id) not in ("owner", "admin"):
+        raise ApiError(403, "export_disabled")
+
+
 @router.get("/pages/{pid}/export")
 def export_page(pid: str, db: Db, user: CurUser, format: str = "md", subpages: bool = False):
     if format not in ("md", "html", "csv"):
         raise bad("invalid_value")
     a = Access(db, user.id)
     a.require(pid, VIEW)
+    _may_export(db, a, a.node(pid).workspace_id)
     with write_session() as w:
         audit.log_page(w, a, user.id, "page.export", pid, format=format)
     e = Exporter(db, user.id, db.get(Page, pid), format, subpages)
@@ -195,7 +201,9 @@ def page_markdown(pid: str, db: Db, user: CurUser):
 
 @router.get("/pages/{pid}/print", response_class=HTMLResponse)
 def page_html(pid: str, db: Db, user: CurUser):
-    Access(db, user.id).require(pid, VIEW)
+    a = Access(db, user.id)
+    a.require(pid, VIEW)
+    _may_export(db, a, a.node(pid).workspace_id)
     e = Exporter(db, user.id, db.get(Page, pid), "html", False)
     p = e.root
     return render.html_page(p.title, p.icon, render.to_html(e.body(p), render.Ctx(e.titles, e.users)))
@@ -205,6 +213,7 @@ def page_html(pid: str, db: Db, user: CurUser):
 def export_workspace(ws_id: str, db: Db, user: CurUser, format: str = "md"):
     a = Access(db, user.id)
     a.require_member(ws_id, "owner", "admin", "member")
+    _may_export(db, a, ws_id)
     with write_session() as w:
         audit.log(w, ws_id, user.id, "workspace.export", format=format)
     roots = [p for p in db.scalars(select(Page).where(Page.workspace_id == ws_id, Page.parent_id.is_(None), Page.trashed_at.is_(None)).order_by(Page.position)) if a.role(p.id) >= VIEW]

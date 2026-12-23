@@ -671,3 +671,15 @@ def test_database_activity(owner):
     assert next(x for x in log(ann)["items"] if x["page_id"] == a)["trashed"]
     owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "view"})
     ann.req("GET", f"/databases/{d}/activity", 403)
+
+
+def test_export_lock(owner):
+    """限制导出后，只有管理员能导出；开关留有记录。"""
+    ann, p = owner.invite("export-ann"), owner.page("机密", teamspace_id=owner.boot()["teamspaces"][0]["id"])
+    paths = [f"/pages/{p}/export?format=md", f"/pages/{p}/print", f"/workspaces/{owner.ws}/export"]
+    get = lambda u, x: u.http.get(f"/api{x}").status_code  # noqa: E731
+    assert [get(ann, x) for x in paths] == [200] * 3
+    ann.req("PATCH", f"/workspaces/{owner.ws}", 403, json={"settings": {"no_export": True}})
+    owner.req("PATCH", f"/workspaces/{owner.ws}", json={"settings": {"no_export": True}})
+    assert [get(ann, x) for x in paths] == [403] * 3 and [get(owner, x) for x in paths] == [200] * 3
+    assert "workspace.no_export" in str(owner.get(f"/workspaces/{owner.ws}/audit"))

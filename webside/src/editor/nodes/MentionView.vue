@@ -6,6 +6,7 @@ import { diffDays, formatDate, parseDate, type DateValue } from '@/lib/dates'
 import { t } from '@/lib/i18n'
 import { clickMode, openPage } from '@/store/nav'
 import { member } from '@/store/records'
+import { panels } from '@/store/ui'
 import { page, pageTitle } from '@/store/workspace'
 import DatePicker from '@/ui/DatePicker.vue'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -24,7 +25,7 @@ const setDate = (v: DateValue | null) => (v ? p.updateAttributes({ start: v.star
   <NodeViewWrapper as="span" class="mention" :class="[a.kind, { sel: selected, due: a.kind === 'date' && a.remind }]" contenteditable="false">
     <a v-if="a.kind === 'page'" :href="`/p/${a.id}`" data-own-link @click.prevent="pg && openPage(a.id, clickMode($event, ctx.openMode.value))" @pointerenter="hoverCard(a.id, $event)" @pointerleave="hoverCard('')"><PageIcon :icon="pg?.icon" :kind="pg?.kind" :size="17" /><span>{{ pg === null ? t('无权访问的页面') : pg ? pageTitle(pg) : '…' }}</span></a>
     <img v-else-if="a.kind === 'emoji'" :src="a.id" :alt="`:${a.label}:`" :title="`:${a.label}:`" draggable="false">
-    <span v-else-if="a.kind === 'user'">@{{ member(a.id)?.name ?? a.label }}</span>
+    <span v-else-if="a.kind === 'user'" role="button" @click="panels.person = { id: a.id, at: $event.currentTarget as Element }">@{{ member(a.id)?.name ?? a.label }}</span>
     <button v-else :disabled="!editor.isEditable" @click="at = $event.currentTarget as Element">@{{ formatDate(date, near ? 'relative' : 'auto') }}<AlarmClock v-if="a.remind" :size="13" /></button>
     <Popover v-if="at" :anchor="at" @close="at = null"><DatePicker :model-value="date" @update:model-value="setDate" @done="at = null" /></Popover>
   </NodeViewWrapper>

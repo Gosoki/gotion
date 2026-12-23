@@ -11,7 +11,7 @@ export class ApiError extends Error {
 
 function errorText(code: string, detail: string, extra: Record<string, any>): string {
   const map: Record<string, string> = {
-    network: t('网络连接失败'), unauthorized: t('登录已过期，请重新登录'), forbidden: t('没有权限执行此操作'), not_found: t('内容不存在或没有访问权限'),
+    network: t('网络连接失败'), unauthorized: t('登录已过期，请重新登录'), forbidden: t('没有权限执行此操作'), export_disabled: t('管理员关闭了导出'), not_found: t('内容不存在或没有访问权限'),
     bad_credentials: t('邮箱或密码不正确'), email_taken: t('这个邮箱已经注册过'), invalid_email: t('邮箱格式不正确'), name_required: t('请填写名称'),
     password_too_short: t('密码至少需要 8 位'), wrong_password: t('当前密码不正确'), bad_totp: t('验证码不正确'), signup_closed: t('管理员已关闭注册'),
     too_many_attempts: t('尝试次数过多，请 {n} 分钟后再试', { n: Math.max(1, Math.ceil((extra.retry_after ?? 60) / 60)) }),

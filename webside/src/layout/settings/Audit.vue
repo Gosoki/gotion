@@ -50,6 +50,7 @@ function say(x: Entry): string {
     case 'page.export': return t('导出了{page}（{format}）', { page, format: d.format })
     case 'page.purge': return d.title ? t('彻底删除了「{title}」', { title: d.title }) : t('彻底删除了 {n} 个页面', { n: d.count })
     case 'workspace.rename': return t('把工作区从「{old}」改名为「{name}」', { old: d.old, name })
+    case 'workspace.no_export': return d.on ? t('把导出限制为只有管理员') : t('允许所有成员导出')
     case 'workspace.export': return t('导出了整个工作区（{format}）', { format: d.format })
     case 'token.create': return d.readonly ? t('创建了只读 API 令牌「{name}」', { name }) : t('创建了 API 令牌「{name}」', { name })
     case 'token.revoke': return t('撤销了 API 令牌「{name}」', { name })

@@ -11,7 +11,7 @@ import { dbState, dbViews } from '@/store/records'
 import { commit } from '@/store/tx'
 import { session } from '@/store/session'
 import { panels, prefs, toast } from '@/store/ui'
-import { can, viewLabel } from '@/store/workspace'
+import { can, canExport, viewLabel } from '@/store/workspace'
 import type { Op, ViewConfig, ViewType, Widget } from '@/types'
 import CalendarFeed from './CalendarFeed.vue'
 import { defaultConfig, useDb } from './ctx'
@@ -152,7 +152,7 @@ const canLock = computed(() => can(db.id, 'edit'))
       <label class="opt"><PanelRight :size="16" /><span>{{ t('条目默认打开方式') }}</span><select class="input sm" :value="s.open_in ?? 'side'" @change="setting({ open_in: val($event) })"><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
       <label class="opt"><PanelTop :size="16" /><span>{{ t('视图标签') }}</span><select class="input sm" :value="s.tabs ?? ''" @change="setting({ tabs: val($event) || null })"><option value="">{{ t('图标和文字') }}</option><option value="text">{{ t('仅文字') }}</option><option value="icon">{{ t('仅图标') }}</option></select></label>
       <button class="opt" @click="panels.importer = { parent_id: db.id }; emit('close')"><LayoutTemplate :size="16" /><span>{{ t('导入 CSV 到此数据库') }}</span></button>
-      <button class="opt" @click="download(`/api/pages/${db.id}/export?format=csv`)"><Copy :size="16" /><span>{{ t('导出 CSV') }}</span></button>
+      <button v-if="canExport()" class="opt" @click="download(`/api/pages/${db.id}/export?format=csv`)"><Copy :size="16" /><span>{{ t('导出 CSV') }}</span></button>
     </template>
   </div>
 </template>

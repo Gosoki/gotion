@@ -15,7 +15,7 @@ import { offline } from '@/store/socket'
 import { suggesting, toggleSuggesting } from '@/store/suggesting'
 import { canUndo, commit, saving, stuck, undo } from '@/store/tx'
 import { isMobile, openMenu, panels, prefs, toastError, type MenuItem } from '@/store/ui'
-import { can, pageTitle, toggleFavorite } from '@/store/workspace'
+import { can, canExport, pageTitle, toggleFavorite } from '@/store/workspace'
 import { pendingDocs } from '@/store/ydocs'
 import Avatar from '@/ui/Avatar.vue'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -70,7 +70,7 @@ function more(e: Event) {
       { icon: Eye, label: t('谁看过'), disabled: !can(p.id, 'content'), run: () => { panels.viewers = p.id } },
       { icon: Bell, label: t('通知'), children: ([['all', t('全部评论')], ['mentions', t('仅提及我')], ['off', t('不通知')]] as const).map(([k, label]) => ({ label, checked: detail.value?.subscription === k, run: () => { patchDetail(p.id, { subscription: k }); put(`/pages/${p.id}/subscription`, { level: k }).catch(toastError) } })) },
       { icon: Import, label: t('导入到此页…'), disabled: !edit, run: () => { panels.importer = { parent_id: p.id } } },
-      { icon: Download, label: t('导出'), children: [
+      { icon: Download, label: t('导出'), disabled: !canExport(), children: [
         { label: 'Markdown', desc: t('含子页面与附件'), run: () => download(`/api/pages/${p.id}/export?format=md&subpages=true`) }, { label: 'HTML', desc: t('含子页面与附件'), run: () => download(`/api/pages/${p.id}/export?format=html&subpages=true`) },
         ...(isDoc ? [] : [{ label: 'CSV', run: () => download(`/api/pages/${p.id}/export?format=csv`) }]), { icon: Printer, label: t('打印 / 存为 PDF'), run: () => window.open(`/api/pages/${p.id}/print`, '_blank') },
       ] },

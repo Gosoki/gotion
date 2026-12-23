@@ -268,3 +268,6 @@ export const sharedRoots = computed(() => {
   return out
 })
 export const currentWs = (): WsInfo | null => ws.info
+
+/** 工作区关掉导出后，只有管理员还能导出 */
+export const canExport = () => !ws.info?.settings?.no_export || ['owner', 'admin'].includes(ws.info.role)

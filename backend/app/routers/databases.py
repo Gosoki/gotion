@@ -289,7 +289,7 @@ def _visible(qs: list[tuple[dict, DbProperty]], vals: dict) -> list[tuple[dict, 
 def form_get(vid: str, db: Db, user: OptUser):
     v, p = _form(db, vid, user)
     c = v.config or {}
-    return {"id": v.id, "title": c.get("title") or v.name or p.title, "description": c.get("description") or "", "icon": p.icon, "cover": p.cover, "submit_label": c.get("submit_label"), "done_message": c.get("done_message"), "record_user": bool(c.get("record_user")),
+    return {"id": v.id, "title": c.get("title") or v.name or p.title, "description": c.get("description") or "", "icon": p.icon, "cover": p.cover, "submit_label": c.get("submit_label"), "submit_color": c.get("submit_color"), "done_message": c.get("done_message"), "record_user": bool(c.get("record_user")),
             "questions": [{"id": s.id, "type": s.type, "name": x.get("label") or s.name, "description": x.get("description") or s.description or "", "required": bool(x.get("required")), "long": bool(x.get("long")), "when": x.get("when"),
                            "options": (s.config or {}).get("options", [])} for x, s in _questions(db, v)]}
 

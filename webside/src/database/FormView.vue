@@ -3,6 +3,7 @@
 import { ExternalLink, Eye, EyeOff, Globe, GripVertical, Link2, PencilLine, Plus, X } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { t } from '@/lib/i18n'
+import { COLORS, colorName } from '@/lib/colors'
 import { copyText } from '@/lib/util'
 import { openMenu, toast } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
@@ -60,7 +61,7 @@ defineExpose({ insertRow: () => db.create({ open: true }) })
           <button role="switch" :aria-checked="!!c.record_user" class="sw" @click="db.set({ record_user: c.record_user ? undefined : true })"><i class="switch" :class="{ on: c.record_user }" />{{ t('记录是谁填的') }}</button>
           <small class="dim">{{ t('打开后，登录成员提交的条目，创建者记为提交的人；没登录的人提交的，算在表单创建者名下') }}</small>
         </div>
-        <div class="foot"><label class="field"><span class="label">{{ t('提交按钮') }}</span><input class="input sm" :value="c.submit_label" :placeholder="t('提交')" @change="db.set({ submit_label: val($event) || undefined })"></label><label class="field"><span class="label">{{ t('提交后显示') }}</span><input class="input sm" :value="c.done_message" :placeholder="t('已收到，谢谢！')" @change="db.set({ done_message: val($event) || undefined })"></label></div>
+        <div class="foot"><label class="field"><span class="label">{{ t('提交按钮') }}</span><input class="input sm" :value="c.submit_label" :placeholder="t('提交')" @change="db.set({ submit_label: val($event) || undefined })"></label><label class="field"><span class="label">{{ t('按钮颜色') }}</span><select class="input sm" :value="c.submit_color ?? ''" @change="db.set({ submit_color: val($event) || undefined })"><option value="">{{ t('默认') }}</option><option v-for="x in COLORS" :key="x" :value="x">{{ colorName(x) }}</option></select></label><label class="field"><span class="label">{{ t('提交后显示') }}</span><input class="input sm" :value="c.done_message" :placeholder="t('已收到，谢谢！')" @change="db.set({ done_message: val($event) || undefined })"></label></div>
       </template>
     </div>
   </div>

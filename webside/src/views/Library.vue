@@ -21,7 +21,8 @@ import PageIcon from '@/ui/PageIcon.vue'
 
 document.title = `${t('所有页面')} · Gotion`
 const route = useRoute(), router = useRouter()
-const place = computed({ get: () => String(route.query.in ?? 'all'), set: (v) => { void router.replace({ query: v === 'all' ? {} : { in: v } }) } })
+const place = computed({ get: () => String(route.query.in ?? 'all'), set: (v) => { void router.replace({ query: { ...route.query, in: v === 'all' ? undefined : v } }) } })
+const who = computed({ get: () => String(route.query.who ?? ''), set: (v) => { void router.replace({ query: { ...route.query, who: v || undefined } }) } })
 const q = ref(''), kind = ref(''), sort = ref<'at' | 'edited' | 'title' | 'where' | 'by'>('edited'), down = ref(true)
 const recent = computed(() => new Map(ws.recents.map((r) => [r.page_id, r.visited_at]))), favs = computed(() => new Set(ws.favorites.map((f) => f.page_id))), mine = session.user!.id
 const shared = computed(() => new Set(sharedRoots.value.map((p) => p.id)))
@@ -36,7 +37,7 @@ const all = computed<Row[]>(() => [...treeIds].flatMap((id) => {
 }))
 const inPlace = ({ p, root }: Row, k: string) => (k === 'recent' ? recent.value.has(p.id) : k === 'fav' ? favs.value.has(p.id) : k === 'by' ? p.created_by === mine : k === 'shared' ? shared.value.has(root.id) : k === 'me' ? root.owner_id === mine : k.startsWith('ts:') ? root.teamspace_id === k.slice(3) && !shared.value.has(root.id) : true)
 const rows = computed(() => {
-  const s = q.value.trim(), k = place.value, l = all.value.filter((x) => inPlace(x, k) && (!kind.value || x.p.kind === kind.value) && (!s || fuzzy(s, pageTitle(x.p)) >= 0)), sign = down.value ? -1 : 1
+  const s = q.value.trim(), k = place.value, l = all.value.filter((x) => inPlace(x, k) && (!who.value || x.p.created_by === who.value || x.p.updated_by === who.value) && (!kind.value || x.p.kind === kind.value) && (!s || fuzzy(s, pageTitle(x.p)) >= 0)), sign = down.value ? -1 : 1
   const name = (x: Row) => pageTitle(x.p), by = (x: Row) => member(x.p.created_by)?.name ?? ''
   return l.sort((a, b) => sign * (sort.value === 'edited' ? a.p.updated_at - b.p.updated_at : sort.value === 'at' ? (recent.value.get(a.p.id) ?? 0) - (recent.value.get(b.p.id) ?? 0) : sort.value === 'title' ? name(a).localeCompare(name(b), undefined, { numeric: true }) : sort.value === 'where' ? a.where.localeCompare(b.where) : by(a).localeCompare(by(b))))
 })
@@ -46,7 +47,7 @@ const heads = computed(() => [['title', t('名称')], ['where', t('位置')], ['
 
 // ── 多选 ─────────────────────────────────────────────────
 const { picked, pick, clear } = useRowPick(() => rows.value.map((x) => x.p.id))
-watch([place, kind, q], clear)
+watch([place, kind, q, who], clear)
 const ids = computed(() => rows.value.map((x) => x.p.id).filter((x) => picked.value.has(x)))
 const every = computed(() => !!rows.value.length && ids.value.length === rows.value.length)
 const editable = computed(() => ids.value.every((x) => can(x, 'edit'))), movable = computed(() => ids.value.every((x) => can(x, 'full')))
@@ -64,7 +65,7 @@ const v = useVirtual({ count: () => rows.value.length, key: (i) => rows.value[i]
     <main>
       <h1>{{ t('所有页面') }}</h1>
       <div class="chips" role="tablist"><button v-for="[k, name] in places" :key="k" role="tab" :aria-selected="place === k" :class="{ on: place === k }" @click="place = k">{{ name }}</button></div>
-      <div class="bar"><label class="find"><Search :size="15" class="dimmer" /><input v-model="q" class="input" :placeholder="t('按名称查找…')" :aria-label="t('按名称查找…')"></label><select v-model="kind" class="input sm" :aria-label="t('类型')"><option value="">{{ t('页面和数据库') }}</option><option value="page">{{ t('只看页面') }}</option><option value="database">{{ t('只看数据库') }}</option></select><span class="n dimmer">{{ t('{n} 项', { n: rows.length }) }}</span></div>
+      <div class="bar"><label class="find"><Search :size="15" class="dimmer" /><input v-model="q" class="input" :placeholder="t('按名称查找…')" :aria-label="t('按名称查找…')"></label><select v-model="kind" class="input sm" :aria-label="t('类型')"><option value="">{{ t('页面和数据库') }}</option><option value="page">{{ t('只看页面') }}</option><option value="database">{{ t('只看数据库') }}</option></select><select v-if="ws.members.length > 1 || who" v-model="who" class="input sm" :aria-label="t('谁建的或改的')"><option value="">{{ t('不限成员') }}</option><option v-for="m in ws.members" :key="m.id" :value="m.id">{{ m.name }}</option></select><span class="n dimmer">{{ t('{n} 项', { n: rows.length }) }}</span></div>
       <div class="r hd"><button class="check" :class="{ on: every, some: ids.length && !every }" role="checkbox" :aria-checked="every" :aria-label="t('全选')" @click="picked = new Set(every ? [] : rows.map((x) => x.p.id))"><Check v-if="every" :size="11" :stroke-width="3.2" /></button><button v-for="[k, name] in heads" :key="k" :class="['c-' + (k === 'at' ? 'edited' : k), { on: sort === k }]" @click="order(k)">{{ name }}<component :is="down ? ArrowDown : ArrowUp" v-if="sort === k" :size="12" /></button></div>
       <div ref="list" class="list" :style="{ height: v.total.value + 'px' }">
         <div v-for="(x, i) in rows.slice(v.range.value[0], v.range.value[1])" :key="x.p.id" class="r" :class="{ picked: picked.has(x.p.id) }" :data-page="x.p.id" :style="{ top: (v.range.value[0] + i) * H + 'px', height: H + 'px' }" draggable="true" @dragstart="dragPages(picked.has(x.p.id) ? tops() : [x.p.id], $event)" @click="picked.size ? pick(x.p.id, $event) : openPage(x.p.id, clickMode($event))" @contextmenu="openMenu($event, () => pageMenu(x.p.id))">

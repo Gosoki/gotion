@@ -5,6 +5,7 @@ import { hoverCard } from '@/editor/hovercard'
 import { emojiName } from '@/store/emojis'
 import { member, ws } from '@/store/records'
 import { clickMode, openPage } from '@/store/nav'
+import { panels } from '@/store/ui'
 import { page, pageTitle } from '@/store/workspace'
 import type { CommentSeg } from '@/types'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -23,7 +24,7 @@ const imgs = () => p.body.filter((s) => s.t === 'file' && s.mime?.startsWith('im
 <template>
   <div class="cb"><template v-for="(s, i) in body" :key="i">
     <template v-if="s.t === 'text'"><template v-for="(x, j) in parts(s.v ?? '')" :key="j"><a v-if="j % 2" :href="x" target="_blank" rel="noopener">{{ x }}</a><template v-for="(y, k) in words(x)" v-else :key="k"><img v-if="k % 2" class="ce" :src="y" :alt="emojiName(y)" :title="emojiName(y)"><template v-else>{{ y }}</template></template></template></template>
-    <b v-else-if="s.t === 'user'">@{{ member(s.id)?.name ?? s.v }}</b>
+    <b v-else-if="s.t === 'user'" role="button" style="cursor: pointer" @click.stop="panels.person = { id: s.id!, at: $event.currentTarget as Element }">@{{ member(s.id)?.name ?? s.v }}</b>
     <button v-else-if="s.t === 'page'" class="pg" @click="openPage(s.id!, clickMode($event))" @pointerenter="hoverCard(s.id!, $event)" @pointerleave="hoverCard('')"><PageIcon :icon="page(s.id)?.icon" :kind="page(s.id)?.kind" :size="14" />{{ page(s.id) ? pageTitle(page(s.id)) : s.v }}</button>
     <button v-else-if="s.mime?.startsWith('image/')" class="im" @click="lightbox = { src: s.url!, name: s.name ?? '', list: imgs() }"><img :src="s.url + '?w=480'" :alt="s.name" loading="lazy"></button>
     <a v-else class="fl" :href="s.url + '?download=1'"><Paperclip :size="13" />{{ s.name }}</a>

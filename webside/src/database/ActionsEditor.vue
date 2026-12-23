@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 动作列表：按钮属性与自动化共用。 */
-import { MessageSquareShare, Archive, Bell, CopyPlus, Ellipsis, ListChecks, PencilLine, Plus, Trash2, Webhook, X } from '@lucide/vue'
+import { MessageSquareShare, Archive, Bell, CopyPlus, Ellipsis, ListChecks, PartyPopper, PencilLine, Plus, Trash2, Webhook, X } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { dbs, liveProps, rec } from '@/store/records'
@@ -18,7 +18,7 @@ import { isEditable, parseNumber } from './values'
 import VarInput from './VarInput.vue'
 
 /** source：由什么触发。定时和 Webhook 没有「这一条」，只能新建或按条件改别的条目 */
-const p = withDefaults(defineProps<{ modelValue: any[]; databaseId: string; source?: 'row' | 'schedule' | 'webhook' }>(), { source: 'row' })
+const p = withDefaults(defineProps<{ modelValue: any[]; databaseId: string; button?: boolean; source?: 'row' | 'schedule' | 'webhook' }>(), { source: 'row' })
 const emit = defineEmits<{ 'update:modelValue': [v: any[]] }>()
 const picking = ref<{ i: number; el: Element } | null>(null), who = ref<{ i: number; el: Element } | null>(null)
 const here = computed(() => dbs.get(p.databaseId))
@@ -27,14 +27,14 @@ const propsOf = (a: any) => { const d = targetOf(a); return d ? liveProps(d).fil
 const keyOf = (a: any) => (a.type === 'create_row' ? 'props' : 'set')
 const filled = (a: any) => { const d = targetOf(a); return Object.keys(a[keyOf(a)] ?? {}).map((id) => d?.props.get(id)).filter((x): x is Prop => !!x) }
 const people = computed(() => (here.value ? liveProps(here.value).filter((x) => x.type === 'person') : []))
-const LABEL: Record<string, string> = { set_props: t('修改这一条'), create_row: t('新建条目'), edit_rows: t('批量修改条目'), archive: t('归档这一条'), trash: t('把这一条移到回收站'), notify: t('发送通知'), message: t('发到 Slack、Discord 等'), webhook: t('调用 Webhook') }
-const ICON: Record<string, any> = { set_props: PencilLine, create_row: CopyPlus, edit_rows: ListChecks, archive: Archive, trash: Trash2, notify: Bell, message: MessageSquareShare, webhook: Webhook }
+const LABEL: Record<string, string> = { set_props: t('修改这一条'), create_row: t('新建条目'), edit_rows: t('批量修改条目'), archive: t('归档这一条'), trash: t('把这一条移到回收站'), notify: t('发送通知'), message: t('发到 Slack、Discord 等'), webhook: t('调用 Webhook'), confetti: t('撒彩带') }
+const ICON: Record<string, any> = { set_props: PencilLine, create_row: CopyPlus, edit_rows: ListChecks, archive: Archive, trash: Trash2, notify: Bell, message: MessageSquareShare, webhook: Webhook, confetti: PartyPopper }
 const upd = (i: number, x: Record<string, any>) => emit('update:modelValue', p.modelValue.map((a, j) => (j === i ? { ...a, ...x } : a)))
 const setVal = (i: number, a: any, id: string, v: any) => upd(i, { [keyOf(a)]: { ...a[keyOf(a)], [id]: v } })
 const unset = (i: number, a: any, id: string) => { const { [id]: _, ...r } = a[keyOf(a)]; upd(i, { [keyOf(a)]: r }) }
 const addProp = (e: MouseEvent, i: number, a: any) => openMenu(e, propsOf(a).filter((x) => !(x.id in (a[keyOf(a)] ?? {}))).map((x) => ({ icon: PROP_ICONS[x.type], label: x.name, run: () => setVal(i, a, x.id, x.type === 'checkbox' ? true : null) })), { search: true })
-const kinds = computed(() => Object.keys(LABEL).filter((k) => p.source === 'row' || !['set_props', 'archive', 'trash'].includes(k)))
-const add = (e: MouseEvent) => openMenu(e, kinds.value.map((k) => ({ icon: ICON[k], label: LABEL[k], run: () => emit('update:modelValue', [...p.modelValue, { type: k, ...(k === 'set_props' || k === 'archive' || k === 'trash' ? (k === 'set_props' ? { set: {} } : {}) : k === 'edit_rows' ? { where: [], set: {} } : k === 'create_row' ? { props: {}, title: '' } : k === 'notify' ? { user_ids: [], message: '' } : k === 'message' ? { url: '', message: '' } : { url: '' }) }]) })))
+const kinds = computed(() => Object.keys(LABEL).filter((k) => (k !== 'confetti' || p.button) && (p.source === 'row' || !['set_props', 'archive', 'trash'].includes(k))))
+const add = (e: MouseEvent) => openMenu(e, kinds.value.map((k) => ({ icon: ICON[k], label: LABEL[k], run: () => emit('update:modelValue', [...p.modelValue, { type: k, ...(k === 'set_props' || k === 'archive' || k === 'trash' ? (k === 'set_props' ? { set: {} } : {}) : k === 'edit_rows' ? { where: [], set: {} } : k === 'create_row' ? { props: {}, title: '' } : k === 'notify' ? { user_ids: [], message: '' } : k === 'message' ? { url: '', message: '' } : k === 'confetti' ? {} : { url: '' }) }]) })))
 /** 变量：触发条目的标题和各属性；Webhook 则是收到的 JSON */
 const vars = computed(() => (p.source === 'webhook' ? ['body', 'body.title', 'body.text'] : p.source === 'schedule' ? [] : ['title', ...(here.value ? liveProps(here.value).filter((x) => !['title', 'formula', 'rollup', 'button', 'backlinks', 'files'].includes(x.type)).map((x) => x.name) : [])]))
 const TEXTY = ['title', 'text', 'url', 'email', 'phone']

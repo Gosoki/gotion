@@ -134,6 +134,8 @@ def ws_update(ws_id: str, body: WsPatch, user: CurUser):
         if "icon" in body.model_fields_set:
             w.icon = body.icon or None
         if body.settings is not None:
+            if "no_export" in body.settings and bool(body.settings["no_export"]) != bool((w.settings or {}).get("no_export")):
+                audit.log(db, ws_id, user.id, "workspace.no_export", on=bool(body.settings["no_export"]))
             w.settings = {k: v for k, v in {**(w.settings or {}), **body.settings}.items() if v is not None}
         events.emit(db, f"ws:{ws_id}", {"type": "workspace", "workspace": {"id": w.id, "name": w.name, "icon": w.icon, "settings": w.settings}})
     return {"ok": True}

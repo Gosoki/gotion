@@ -1,8 +1,8 @@
 /** 命令面板里可执行的全部动作。新增功能时在这里登记一条，键盘用户就能用到。 */
-import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
+import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
 import { VIEW_ICONS } from '@/database/icons'
 import { LOCALES, t } from '@/lib/i18n'
-import { download, keyLabel } from '@/lib/util'
+import { copyText, download, keyLabel } from '@/lib/util'
 import { router } from '@/router'
 import type { ViewType } from '@/types'
 import { activePageId, openPage } from './nav'
@@ -11,8 +11,8 @@ import { isFavorite, rec, ws } from './records'
 import { logout, session, setLanguage } from './session'
 import { suggesting, toggleSuggesting } from './suggesting'
 import { canRedo, canUndo, commit, redo, undo } from './tx'
-import { dark, panels, prefs, toastError } from './ui'
-import { can, createPage, databaseOp, duplicatePage, openWorkspace, pageTitle, toggleFavorite, viewLabel } from './workspace'
+import { dark, panels, prefs, toast, toastError } from './ui'
+import { can, canExport, createPage, databaseOp, duplicatePage, openWorkspace, pageTitle, toggleFavorite, viewLabel } from './workspace'
 
 export interface Command { id: string; icon: any; label: string; hint?: string; group: string; words?: string; run: () => unknown }
 export const ACCENTS = (): { id: string; name: string; color: string }[] => [
@@ -26,6 +26,7 @@ export function commands(): Command[] {
     const s = p.settings ?? {}, edit = can(id, 'edit'), set = (k: string, v: unknown) => void commit({ op: 'page.update', id, set: { settings: { [k]: v } } }, { label: t('更改页面设置') })
     add(t('当前页面') + ' · ' + pageTitle(p), [
       { id: 'link', icon: Link2, label: t('复制链接'), hint: keyLabel('mod+alt+l'), words: 'copy link url', run: () => copyLink(id) },
+      { id: 'copyid', icon: Hash, label: t('复制页面 ID'), words: 'copy id api', run: async () => { await copyText(id); toast(t('已复制')) } },
       { id: 'fav', icon: Star, label: isFavorite(id) ? t('取消收藏') : t('收藏'), words: 'favorite star', run: () => toggleFavorite(id) },
       edit && { id: 'rename', icon: PencilLine, label: t('重命名'), words: 'rename title', run: () => renamePage(id) },
       edit && { id: 'dup', icon: Copy, label: t('创建副本'), words: 'duplicate copy', run: () => { const n = duplicatePage(id); openPage(n) } },
@@ -34,10 +35,10 @@ export function commands(): Command[] {
       edit && { id: 'wide', icon: MoveHorizontal, label: s.full_width ? t('恢复标准宽度') : t('全宽显示'), words: 'full width wide', run: () => set('full_width', s.full_width ? null : true) },
       edit && p.kind === 'page' && { id: 'small', icon: ALargeSmall, label: s.small ? t('标准文字') : t('小号文字'), words: 'small text', run: () => set('small', s.small ? null : true) },
       can(id, 'content') && { id: 'history', icon: Clock, label: p.kind === 'page' ? t('历史版本') : t('改动记录'), words: 'history version changes gaidong', run: () => { panels.history = id } },
-      { id: 'md', icon: Download, label: t('导出 Markdown'), words: 'export markdown', run: () => download(`/api/pages/${id}/export?format=md&subpages=true`) },
+      canExport() && { id: 'md', icon: Download, label: t('导出 Markdown'), words: 'export markdown', run: () => download(`/api/pages/${id}/export?format=md&subpages=true`) },
       p.kind === 'page' && can(id, 'content') && { id: 'suggest', icon: PencilLine, label: suggesting.has(id) ? t('退出建议模式') : t('建议模式'), hint: keyLabel('mod+alt+s'), words: 'suggest edits track changes jianyi 提案', run: () => toggleSuggesting(id) },
       p.kind === 'page' && { id: 'present', icon: Presentation, label: t('演示'), hint: keyLabel('mod+alt+p'), words: 'present slides yanshi slideshow スライド', run: () => { panels.presenting = id } },
-      { id: 'print', icon: Printer, label: t('打印 / 存为 PDF'), words: 'print pdf', run: () => window.open(`/api/pages/${id}/print`, '_blank') },
+      canExport() && { id: 'print', icon: Printer, label: t('打印 / 存为 PDF'), words: 'print pdf', run: () => window.open(`/api/pages/${id}/print`, '_blank') },
       edit && { id: 'archive', icon: Archive, label: p.archived_at ? t('取消归档') : t('归档'), words: 'archive guidang', run: () => archive([id], !p.archived_at) },
       edit && { id: 'trash', icon: Trash2, label: t('移到回收站'), words: 'delete trash remove', run: () => trash([id]) },
     ])

@@ -775,6 +775,40 @@ test('子项：列表和时间线里也能展开，筛选可以只看上级；�
   await expect(card.locator('.ks button')).toHaveText(['厨房', '书房'])
 })
 
+test('成员卡片、表单按钮颜色、按钮撒彩带', async ({ page }) => {
+  await signUp(page, 'carder')
+  const id = await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!, id = (n: number) => `0199adadadad7000800000000000${n.toString().padStart(4, '0')}`
+    const me = (await (await fetch(`/api/workspaces/${ws}/boot`, { headers: h })).json()).members[0].id
+    await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [
+      { op: 'page.create', id: id(1), kind: 'database', title: '报名', properties: [{ id: 'title', name: '姓名', type: 'title' }, { id: 'go', name: '完成', type: 'button', config: { actions: [{ type: 'confetti' }] } }] },
+      { op: 'page.create', id: id(2), db_id: id(1), title: '第一位' },
+      { op: 'view.create', id: id(9), database_id: id(1), name: '报名表', type: 'form', config: { public: true, questions: [{ id: 'title' }] }, position: 'x' },
+      { op: 'page.create', id: id(3), title: '会议', content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { kind: 'user', id: me, label: 'carder' } }, { type: 'text', text: ' 来主持' }] }] } }] }) })
+    return id(1)
+  })
+  const of = (n: number) => id.slice(0, -4) + String(n).padStart(4, '0')
+  // 点 @ 的人：名字、最近编辑的页面，再到「所有页面」按这个人筛
+  await page.goto(`/p/${of(3)}`)
+  await page.locator('.mention.user span').first().click()
+  await expect(page.locator('.pop')).toContainText('carder')
+  await expect(page.locator('.pop')).toContainText('报名')
+  await page.getByRole('button', { name: '看这个人建过、改过的页面' }).click()
+  await expect(page).toHaveURL(/library\?who=/)
+  await expect(page.locator('.lib .list .r', { hasText: '会议' })).toBeVisible()
+  // 按钮撒彩带，撒完画布自己拿掉
+  await page.goto(`/p/${id}`)
+  await page.getByRole('button', { name: '完成' }).last().click()
+  await expect(page.locator('canvas.confetti')).toBeVisible()
+  await expect(page.locator('canvas.confetti')).toHaveCount(0)
+  // 表单按钮换颜色，公开页跟着变
+  await page.getByRole('tab', { name: '报名表' }).click()
+  await page.locator('label', { hasText: '按钮颜色' }).locator('select').selectOption('red')
+  await expect.poll(() => page.evaluate(async (v) => (await (await fetch(`/api/forms/${v}`)).json()).submit_color, of(9))).toBe('red')
+  await page.goto(`/f/${of(9)}`)
+  await expect(page.getByRole('button', { name: '提交' })).toHaveAttribute('style', /--c-red/)
+})
+
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {
   await signUp(page, 'robot')
   await page.locator('nav.side').getByRole('button', { name: '搜索' }).click()
