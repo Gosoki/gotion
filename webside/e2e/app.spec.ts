@@ -377,7 +377,7 @@ test('两步验证：开启后登录必须带验证码', async ({ page }) => {
 
 test('API 令牌：脚本写入的内容实时出现，撤销后失效', async ({ page, playwright, baseURL }) => {
   await signUp(page, 'scripter')
-  await settings(page, 'API 令牌')
+  await settings(page, 'API 与 AI 助手')
   await page.getByRole('button', { name: '创建令牌' }).click()
   const token = (await page.locator('.fresh code').textContent())!
   const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { authorization: `Bearer ${token}` } })
@@ -388,7 +388,7 @@ test('API 令牌：脚本写入的内容实时出现，撤销后失效', async (
   await expect(doc(page).locator('h1')).toHaveText('自动写入')
   await api.post(`/api/v1/pages/${(await made.json()).id}/content`, { data: { markdown: '又追加一段' } })
   await expect(doc(page)).toContainText('又追加一段')
-  await settings(page, 'API 令牌')
+  await settings(page, 'API 与 AI 助手')
   await page.locator('.dialog').getByRole('button', { name: '撤销令牌' }).click()
   await page.locator('.dialog').last().getByRole('button', { name: '撤销令牌' }).last().click()
   await expect.poll(async () => (await api.get('/api/v1/search?q=x')).status()).toBe(401)
@@ -966,6 +966,26 @@ test('关系图：看谁和谁相连，换中心、点开、新链接自动出�
   await page.locator('canvas').dblclick()
   await expect(page).toHaveURL(/peek=/)
   await expect(page.locator('.ProseMirror')).toContainText('原文')
+})
+
+test('AI 助手接入：照着页面上的地址和令牌就能连上，写进来的内容马上看得到', async ({ page, request }) => {
+  await signUp(page, 'mcp')
+  await openSettings(page, 'API')
+  await page.getByRole('button', { name: '创建令牌' }).click()
+  await expect(page.locator('.snip')).toContainText(/claude mcp add .*Bearer gtn_/)
+  await page.getByRole('tab', { name: '其他 AI 助手' }).click()
+  const conf = JSON.parse(await page.locator('.snip pre').innerText()).mcpServers.gotion
+  await page.keyboard.press('Escape')
+  const call = async (name: string, args: object) => {
+    const r = await request.post(conf.url, { headers: conf.headers, data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } })
+    return JSON.parse((await r.json()).result.content[0].text)
+  }
+  const db = await call('create_database', { title: '开销', columns: [{ name: '金额', type: 'number' }] })
+  await page.locator('nav.side').getByText('开销').click()  // 侧边栏里自己冒出来
+  await call('create_pages', { database: db.id, pages: [{ title: '午饭', properties: { 金额: 980 } }, { title: '电车', properties: { 金额: 420 } }] })
+  await expect(page.getByText('午饭')).toBeVisible()
+  await expect(page.getByText('980')).toBeVisible()
+  expect((await call('summarize_database', { id: db.id, numbers: ['金额'] })).groups[0].金额.sum).toBe(1400)
 })
 
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {

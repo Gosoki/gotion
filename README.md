@@ -213,6 +213,18 @@ cd backend && .venv/bin/python main.py reset 你的邮箱
 
 重设链接会同时关闭两步验证，并删掉这个账号的通行密钥。
 
+## 接给 AI 助手
+
+Gotion 自带 MCP 服务，Claude Code、Cursor 等支持 MCP 的助手可以直接查、写你的页面和数据表，Gotion 这边不需要配置任何模型。在「设置 → API」生成令牌，然后执行：
+
+```bash
+claude mcp add --transport http gotion http://localhost:8900/mcp --header "Authorization: Bearer <令牌>"
+```
+
+助手能搜索、按条件查表、分组汇总、顺着链接找、建页面和条目、改属性、写正文、建表加列。它的权限和令牌的主人一样，看不到隐藏的列；只读令牌只给查询类工具。它改过的内容和人改的一样留有改动记录和历史版本，删除只是移到回收站。
+
+只在内网能访问的 Gotion，要用装在自己电脑上的助手来连；claude.ai 网页版是从外网连过来的，连不到。
+
 ## API
 
 在「设置 → API」生成令牌，接口文档在 `/api/docs`。

@@ -51,6 +51,6 @@ export default defineConfig({
     port: Number(process.env.GOTION_WEB_PORT ?? 9700),
     strictPort: true,
     // 不改写 Host：后端靠 Origin 与 Host 一致来防跨站 WebSocket
-    proxy: { '/api': { target: backend, ws: true, changeOrigin: false } },
+    proxy: { '/api': { target: backend, ws: true, changeOrigin: false }, '/mcp': { target: backend, changeOrigin: false } },
   },
 })

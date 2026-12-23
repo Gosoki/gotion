@@ -180,6 +180,19 @@ def api_page_update(pid: str, body: PagePatch, t: WriteToken):
         return _page_out(db, tx.access, db.get(Page, pid))
 
 
+def write_body(db, pid: str, js: dict, replace: bool, user_id: str) -> None:
+    """接在后面或整篇换掉，正在编辑的人会实时看到。整篇换掉前先存一个历史版本。"""
+    db.get(Page, pid, with_for_update=True)
+    ydoc.ensure_doc(db, pid, pid)
+    if replace:
+        derive.derive(db, pid, user_id, force_version=True)
+    state = ydoc.load_state(db, pid)
+    data = ydoc.replace_content(state, js) if replace else ydoc.append_content(state, js["content"])
+    ydoc.append_update(db, pid, data, user_id)
+    events.emit(db, f"doc:{pid}", {"type": "doc", "kind": 2, "doc": pid, "data": data, "origin": None})
+    derive.derive(db, pid, user_id, force_version=replace)
+
+
 class MdIn(BaseModel):
     markdown: str = Field(max_length=2_000_000)
     mode: str = Field("append", pattern="^(append|replace)$")
@@ -189,12 +202,7 @@ class MdIn(BaseModel):
 def api_content(pid: str, body: MdIn, t: WriteToken):
     with write_session() as db:
         _access(db, t, pid, CONTENT)
-        ydoc.ensure_doc(db, pid, pid)
-        state, js = ydoc.load_state(db, pid), markdown_in.parse(body.markdown)
-        data = ydoc.append_content(state, js["content"]) if body.mode == "append" else ydoc.replace_content(state, js)
-        ydoc.append_update(db, pid, data, t.user_id)
-        events.emit(db, f"doc:{pid}", {"type": "doc", "kind": 2, "doc": pid, "data": data, "origin": None})
-        derive.derive(db, pid, t.user_id)
+        write_body(db, pid, markdown_in.parse(body.markdown), body.mode == "replace", t.user_id)
     return {"ok": True}
 
 

@@ -14,7 +14,7 @@ const VIEWS: Record<string, any> = {
 }
 const admin = computed(() => ['owner', 'admin'].includes(ws.info?.role ?? '')), guest = computed(() => ws.info?.role === 'guest')
 const nav = computed(() => [
-  { title: t('账号'), items: [{ id: 'account', icon: UserRound, label: t('我的账号') }, { id: 'preferences', icon: SlidersHorizontal, label: t('偏好') }, { id: 'tokens', icon: KeyRound, label: t('API 令牌') }] },
+  { title: t('账号'), items: [{ id: 'account', icon: UserRound, label: t('我的账号') }, { id: 'preferences', icon: SlidersHorizontal, label: t('偏好') }, { id: 'tokens', icon: KeyRound, label: t('API 与 AI 助手') }] },
   ...(guest.value ? [] : [{ title: t('工作区'), items: [...(admin.value ? [{ id: 'general', icon: Building2, label: t('常规') }] : []), { id: 'members', icon: Users, label: t('成员') }, { id: 'teamspaces', icon: UsersRound, label: t('团队空间') }, { id: 'emojis', icon: SmilePlus, label: t('自定义表情') }, ...(admin.value ? [{ id: 'audit', icon: History, label: t('操作记录') }] : [])] }]),
   ...(session.user?.is_admin ? [{ title: t('服务器'), items: [{ id: 'admin', icon: ServerCog, label: t('管理') }] }] : []),
 ])
