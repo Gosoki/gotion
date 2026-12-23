@@ -134,26 +134,35 @@ def _unseen(db, a: Access, pid: str) -> list[dict]:
     """发布出去的这一页和它的子页面里，用到了哪些访客看不到的表：正文里引用的、合集合并的、仪表盘组件用的。"""
     guest, sub = Access(db, None), descendants_cte([pid])
     inside = select(sub.c.id)
-    here = {i: s or {} for i, s in db.execute(select(Page.id, Page.settings).where(Page.id.in_(inside), Page.kind == "database", Page.trashed_at.is_(None)))}
-    guest.preload(here)
-    dbs = [i for i in here if guest.role(i) >= VIEW]
-    used = {x["db"] for i in dbs for x in here[i].get("sources") or () if isinstance(x, dict) and isinstance(x.get("db"), str)}
-    for part in chunks(dbs):
-        for cfg in db.scalars(select(DbView.config).where(DbView.database_id.in_(part), DbView.host_id.is_(None), DbView.type == "dashboard")):
-            used |= {w["db"] for w in (cfg or {}).get("widgets") or () if isinstance(w, dict) and isinstance(w.get("db"), str)}
+    merges = lambda settings: {x["db"] for x in (settings or {}).get("sources") or () if isinstance(x, dict) and isinstance(x.get("db"), str)}  # noqa: E731
+    tiles = lambda cfg: {w["db"] for w in (cfg or {}).get("widgets") or () if isinstance(w, dict) and isinstance(w.get("db"), str)}  # noqa: E731
+    here = {i: s for i, s in db.execute(select(Page.id, Page.settings).where(Page.id.in_(inside), Page.kind == "database", Page.trashed_at.is_(None)))}
+    # 正文里提到过的表。只是提到名字的不算，下面要看正文确认真的放了进来
     links: dict[str, set[str]] = {}
     for s, target in db.execute(select(PageLink.source_id, PageLink.target_id).join(Page, Page.id == PageLink.target_id).where(PageLink.source_id.in_(inside), PageLink.kind == "page", Page.kind == "database")):
         links.setdefault(target, set()).add(s)
-    guest.preload(used | links.keys())
-    docs: dict[str, set[str]] = {}
-    for target, l in links.items():
-        if guest.role(target) < VIEW and target not in used:
-            for s in l:
-                docs.setdefault(s, set()).add(target)
+    guest.preload(here.keys() | links.keys())
+    dbs = [i for i in here if guest.role(i) >= VIEW]
+    used = {x for i in dbs for x in merges(here[i])}
+    for part in chunks(dbs):
+        for cfg in db.scalars(select(DbView.config).where(DbView.database_id.in_(part), DbView.host_id.is_(None), DbView.type == "dashboard")):
+            used |= tiles(cfg)
+    more: dict[str, set[str]] = {}  # 放进正文后还会带出别的表：合集的来源、这个块自己的仪表盘
+    for part in chunks(links):
+        more |= {i: merges(s) for i, s in db.execute(select(Page.id, Page.settings).where(Page.id.in_(part)))}
+        for did, host, cfg in db.execute(select(DbView.database_id, DbView.host_id, DbView.config).where(DbView.database_id.in_(part), DbView.host_id.is_not(None), DbView.type == "dashboard")):
+            more[host] = more.get(host, set()) | tiles(cfg)
+            more[did].add(did)
+    docs = {s for target, l in links.items() if guest.role(target) < VIEW or more[target] for s in l}
     guest.preload(docs)
-    for s, l in docs.items():  # 只是提到名字的不算，要真的把表放在正文里
-        if guest.role(s) >= VIEW and not guest.trashed(s) and l - used:
-            used |= {n["attrs"]["databaseId"] for n in ydoc.walk(ydoc.to_json(ydoc.load_state(db, s))) if n.get("type") == "database" and n["attrs"].get("databaseId") in l}
+    for s in docs:
+        if guest.role(s) < VIEW or guest.trashed(s):
+            continue
+        for n in ydoc.walk(ydoc.to_json(ydoc.load_state(db, s))):
+            if n.get("type") == "database" and (did := n["attrs"].get("databaseId")) in links:
+                used |= {did} if guest.role(did) < VIEW else more[did] | more.get(n["attrs"].get("hostId"), set())
+    guest.preload(used)
+    a.preload(used)
     out = [i for i in used if guest.role(i) < VIEW and a.role(i) >= VIEW and not a.trashed(i)]
     return [{"id": i, "title": t, "full": a.role(i) >= FULL} for i, t in db.execute(select(Page.id, Page.title).where(Page.id.in_(out)).order_by(Page.title, Page.id))]
 

@@ -194,6 +194,12 @@ def test_publish_unseen(owner):
     assert unseen() == {"引用乙", "组件丁"}
     owner.req("PUT", f"/pages/{mix}/inherit", json={"inherit": False})  # 这张合集不再对访客开放，里面用到什么就不相干了
     assert unseen() == set()
+    # 从别处放进来的表本身公开，但它带出的表没有：块自己的仪表盘、合集的来源
+    host, far = new_id(), owner.database("别处的合集", settings={"sources": [{"db": e}]})
+    owner.req("PUT", f"/pages/{far}/share", json={"principal": "public", "role": "view"})
+    owner.page("放两张", parent_id=root, content={"type": "doc", "content": [put(far), {"type": "database", "attrs": {"databaseId": a, "hostId": host}}]})
+    owner.tx({"op": "view.create", "id": new_id(), "database_id": a, "host_id": host, "name": "盘", "type": "dashboard", "config": {"widgets": [{"id": new_id(), "db": d, "w": 6, "h": 300}]}})
+    assert unseen() == {"只提到戊", "组件丁"}
 
 
 def test_publish_expiry(owner):
