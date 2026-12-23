@@ -4,6 +4,7 @@
  */
 import { computed, type ComputedRef } from 'vue'
 import type { Op, Option, Page, Prop, PropType } from '@/types'
+import { posSequence } from '@/lib/ids'
 import { dbRows, dbs, dbState, liveProps, rec, type DbState } from './records'
 
 export interface Source { db: string; /** 手动指定的对应：本表的列 id → 那张表的列 id；空字符串表示不对应 */ map?: Record<string, string> }
@@ -46,17 +47,62 @@ export function pairOf(here: string, there: string): Pair {
   return c.value
 }
 
-const seen = new WeakMap<Page, { pair: Pair; at: number; row: Page }>()
+// ── 手动顺序 ─────────────────────────────────────────────
+// 默认自己的条目在前，再按表的先后（排序键前面加 ~表序号）。拖过的条目把位置记在合集的设置里，一条一个键，不动它原来的表。
+const AT = 'at:', spotsOf = new WeakMap<object, Map<string, string>>(), NOSPOT = new Map<string, string>()
+function spotted(here: string): Map<string, string> {
+  const s = rec.get(here)?.settings
+  if (!s) return NOSPOT
+  let m = spotsOf.get(s)
+  if (!m) spotsOf.set(s, (m = new Map(Object.entries(s).filter(([k, v]) => k.startsWith(AT) && typeof v === 'string').map(([k, v]) => [k.slice(AT.length), v as string]))))
+  return m
+}
+const cut = (p: string) => (p[0] === '~' ? [p.slice(0, 3), p.slice(3)] as const : ['', p] as const)
+/** 合集里两条之间的 n 个位置。普通的表和 posSequence 一样。 */
+export function spots(n: number, lo: string | null, hi: string | null): string[] {
+  if (lo === null) { const [tag, b] = hi === null ? ['', null] : cut(hi); return posSequence(n, null, b).map((p) => tag + p) }
+  const [tag, a] = cut(lo), [other, b] = hi === null ? ['', null] : cut(hi)
+  return posSequence(n, a, other === tag ? b : null).map((p) => tag + p)
+}
+/** 记下一条在合集里的位置 */
+export const spotOp = (here: string, id: string, pos: string): Op => ({ op: 'page.update', id: here, set: { settings: { [AT + id]: pos } } })
+/** 把条目放到这些位置：自己的改自己的位置，别处拖来的搬进来，合并进来的记在合集上（能改合集设置的人才行）。 */
+export function arrange(here: string, to: [id: string, pos: string][], shape: boolean): Op[] {
+  const ops: Op[] = [], set: Record<string, string | null> = {}, had = spotted(here), from = new Set(sourcesOf(here).map((s) => s.db))
+  for (const [id, pos] of to) {
+    const home = rec.get(id)?.db_id, [tag, bare] = cut(pos), merged = !!home && from.has(home)
+    if (home === here) { if (!tag) ops.push({ op: 'page.update', id, set: { position: bare } }) } else if (!merged) ops.push({ op: 'page.move', id, db_id: here, position: bare })
+    if (merged || tag) set[AT + id] = pos; else if (had.has(id)) set[AT + id] = null
+  }
+  if (shape && Object.keys(set).length) ops.push({ op: 'page.update', id: here, set: { settings: set } })
+  return ops
+}
+
+const seen = new WeakMap<Page, { pair: Pair | null; pos: string; row: Page }>()
+/** 自己的条目：拖到合并进来的条目中间去的，位置以合集里记的为准 */
+function mine(r: Page, spot: Map<string, string>): Page {
+  const pos = spot.get(r.id)
+  if (pos === undefined) return r
+  const old = seen.get(r)
+  if (old?.pair === null && old.pos === pos) return old.row
+  const row = Object.freeze({ ...r, position: pos }) as Page
+  seen.set(r, { pair: null, pos, row })
+  return row
+}
 /** 把别的表里的一条看成这张表的一条。同一条记录、同样的对应关系只翻译一次。 */
 export function asRow(r: Page, here: string): Page {
-  if (!r.db_id || r.db_id === here || r.from) return r
-  const at = sourcesOf(here).findIndex((s) => s.db === r.db_id)
+  if (!r.db_id || r.from) return r
+  const l = sourcesOf(here)
+  if (!l.length) return r
+  if (r.db_id === here) return mine(r, spotted(here))
+  const at = l.findIndex((s) => s.db === r.db_id)
   if (at < 0) return r
-  return adapt(r, here, at, pairOf(here, r.db_id))
+  return adapt(r, here, tagOf(at), pairOf(here, r.db_id), spotted(here))
 }
-function adapt(r: Page, here: string, at: number, pair: Pair): Page {
-  const old = seen.get(r)
-  if (old?.pair === pair && old.at === at) return old.row
+const tagOf = (at: number) => '~' + String(at).padStart(2, '0')
+function adapt(r: Page, here: string, tag: string, pair: Pair, spot: Map<string, string>): Page {
+  const old = seen.get(r), pos = spot.get(r.id) ?? tag + r.position
+  if (old?.pair === pair && old.pos === pos) return old.row
   const props: Record<string, any> = {}
   for (const [id, x] of pair.cols) {
     let v = r.props?.[x.id]
@@ -65,17 +111,16 @@ function adapt(r: Page, here: string, at: number, pair: Pair): Page {
     const m = pair.options.get(id)
     props[id] = m?.size ? (Array.isArray(v) ? v.map((i) => m.get(i) ?? i) : m.get(v) ?? v) : v
   }
-  // 手动顺序：自己的条目在前，然后按表排
-  const row = Object.freeze({ ...r, db_id: here, from: r.db_id, props, position: `~${String(at).padStart(2, '0')}${r.position}` }) as Page
-  seen.set(r, { pair, at, row })
+  const row = Object.freeze({ ...r, db_id: here, from: r.db_id, props, position: pos }) as Page
+  seen.set(r, { pair, pos, row })
   return row
 }
 /** 一张表里看得到的所有条目：自己的，加上合并进来的 */
 export function rowsOf(d: DbState): Page[] {
-  const out = dbRows(d)
-  sourcesOf(d.id).forEach((s, at) => {
-    const pair = pairOf(d.id, s.db)
-    for (const r of dbRows(dbState(s.db))) if (!r.is_template) out.push(adapt(r, d.id, at, pair))
+  const l = sourcesOf(d.id), spot = l.length ? spotted(d.id) : NOSPOT, out = spot.size ? dbRows(d).map((r) => mine(r, spot)) : dbRows(d)
+  l.forEach((s, at) => {
+    const pair = pairOf(d.id, s.db), tag = tagOf(at)
+    for (const r of dbRows(dbState(s.db))) if (!r.is_template) out.push(adapt(r, d.id, tag, pair, spot))
   })
   return out
 }

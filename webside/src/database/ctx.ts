@@ -5,7 +5,7 @@ import { t } from '@/lib/i18n'
 import { newId, posBetween, shortId } from '@/lib/ids'
 import { clickMode, openPage, peekOrder, type OpenMode } from '@/store/nav'
 import { dbState, dbViews, liveProps, rec, type DbState } from '@/store/records'
-import { asRow, mergedProps, sourcesOf } from '@/store/sources'
+import { asRow, mergedProps, sourcesOf, spotOp, spots } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { can, defaultOptions, viewLabel } from '@/store/workspace'
 import type { FilterGroup, FilterRule, Op, Page, Prop, PropType, View, ViewConfig, ViewType } from '@/types'
@@ -123,10 +123,10 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
   }
   function create(n: NewRow = {}): string {
     const want = n.parent ? o.id : n.into ?? page.value?.settings?.new_in ?? o.id, into = want !== o.id && sourcesOf(o.id).some((s) => s.db === want) && can(want, 'content') ? want : o.id
-    if (into !== o.id || n.after?.from || n.before?.from) n = { ...n, after: undefined, before: undefined }
     const id = newId(), all = [...dbState(into).rows].map((x) => rec.get(x)).filter((x): x is Page => !!x)
-    let position: string
-    if (n.after) { const next = rows.value[rows.value.findIndex((r) => r.id === n.after!.id) + 1]; position = posBetween(n.after.position, next && next.position > n.after.position ? next.position : null) } else if (n.before) { const prev = rows.value[rows.value.findIndex((r) => r.id === n.before!.id) - 1]; position = posBetween(prev && prev.position < n.before.position ? prev.position : null, n.before.position) } else if (n.top) position = posBetween(null, all.reduce<string | null>((m, r) => (m === null || r.position < m ? r.position : m), null))
+    let position = '', spot = ''  // spot：在合集里的位置
+    if (n.after) { const next = rows.value[rows.value.findIndex((r) => r.id === n.after!.id) + 1]; spot = spots(1, n.after.position, next && next.position > n.after.position ? next.position : null)[0]! } else if (n.before) { const prev = rows.value[rows.value.findIndex((r) => r.id === n.before!.id) - 1]; spot = spots(1, prev && prev.position < n.before.position ? prev.position : null, n.before.position)[0]! }
+    if (spot && into === o.id && spot[0] !== '~') { position = spot; spot = '' } else if (n.top) position = posBetween(null, all.reduce<string | null>((m, r) => (m === null || r.position < m ? r.position : m), null))
     else position = posBetween(all.reduce<string | null>((m, r) => (m === null || r.position > m ? r.position : m), null), null)
     const more = o.tile?.rules(d)
     const vals: Record<string, any> = { ...(more?.length ? defaultsFrom({ and: more }, d.props) : {}), ...defaultsFrom(config.value.filter, d.props), ...groupValues(n.group), ...groupValues(n.subgroup), ...n.values }
@@ -135,7 +135,7 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
     for (const k of Object.keys(vals)) if (vals[k] === null || vals[k] === undefined || d.props.get(k)?.type === 'title') delete vals[k]
     const tpl = n.template === null ? undefined : (n.template ?? rec.get(into)?.settings?.default_template)
     keep.value = new Set([...keep.value, id])
-    void commit({ op: 'page.create', id, db_id: into, ...(into !== o.id ? { via: o.id } : {}), title: n.title ?? '', position, ...(Object.keys(vals).length ? { props: vals } : {}), ...(tpl && rec.get(tpl) ? { template_id: tpl } : {}) }, { label: t('新建行') })
+    void commit([{ op: 'page.create', id, db_id: into, ...(into !== o.id ? { via: o.id } : {}), title: n.title ?? '', position, ...(Object.keys(vals).length ? { props: vals } : {}), ...(tpl && rec.get(tpl) ? { template_id: tpl } : {}) }, ...(spot && can(o.id, 'edit') ? [spotOp(o.id, id, spot)] : [])], { label: t('新建行') })
     if (n.open) open(id, undefined, n.open === true ? undefined : n.open)
     return id
   }

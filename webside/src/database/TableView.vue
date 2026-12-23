@@ -3,15 +3,15 @@
 import { Check, ChevronDown, ChevronRight, EyeOff, Lock, MoreHorizontal, Plus } from '@lucide/vue'
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
 import { t } from '@/lib/i18n'
-import { posSequence } from '@/lib/ids'
 import { releaseKeys } from '@/lib/typeahead'
 import { clamp, mod } from '@/lib/util'
 import { dragPages, draggedPages, endDrag } from '@/layout/drag'
 import { uploadFile } from '@/store/files'
 import { isLocked, rec } from '@/store/records'
-import { asRow, lacks } from '@/store/sources'
+import { arrange, asRow, lacks, spots } from '@/store/sources'
 import { commit, together } from '@/store/tx'
 import { isMobile, openMenu, toast, toastError, type MenuItem } from '@/store/ui'
+import { can } from '@/store/workspace'
 import type { Op, Page, Prop, PropType } from '@/types'
 import Popover from '@/ui/Popover.vue'
 import BatchBar from './BatchBar.vue'
@@ -531,16 +531,17 @@ function drop(e: DragEvent) {
   if (at.side === 'inside' && target.k === 'row' && sub.value) { setMany(mine.map((id) => ({ id, p: db.d.props.get(sub.value!.parent)!, v: [target.row!.id] })), [], t('设为子项')); reveal(target.row!.id); return }
   let lo: string | null = null, hi: string | null = null
   if (target.k === 'row') {
-    const l = nav.value.filter((x) => x.g?.key === g?.key && !x.row!.from && !ids.includes(x.row!.id)), i = l.findIndex((x) => x.key === target.key)
+    const l = nav.value.filter((x) => x.g?.key === g?.key && !ids.includes(x.row!.id)), i = l.findIndex((x) => x.key === target.key)
     const a = at.side === 'before' ? l[i - 1] : l[i], b = at.side === 'before' ? l[i] : l[i + 1]
     lo = a?.row!.position ?? null; hi = b?.row!.position ?? null
     if (lo && hi && lo >= hi) hi = null
-  } else lo = g?.rows.filter((r) => !r.from).at(-1)?.position ?? null
-  const pos = posSequence(ids.length, lo, hi)
+  } else lo = g?.rows.at(-1)?.position ?? null
+  const pos = spots(ids.length, lo, hi), place = (l: string[]) => arrange(db.id, l.map((id) => [id, pos[ids.indexOf(id)]!]), can(db.id, 'edit'))
   const val = g && g.value !== undefined ? { [g.prop.id]: g.value } : null
-  mine.forEach((id) => { if (!as(id)!.from) ops.push({ op: 'page.update', id, set: { position: pos[ids.indexOf(id)] } }); if (val && JSON.stringify(as(id)!.props?.[g!.prop.id] ?? null) !== JSON.stringify(g!.value)) ops.push({ op: 'page.props', id, set: val }) })
-  foreign.forEach((id) => ops.push({ op: 'page.move', id, db_id: db.id, position: pos[ids.indexOf(id)] }, ...(val ? [{ op: 'page.props', id, set: val }] : [])))
-  if (!ops.length) { toast(t('合并进来的条目按它自己那张表的顺序排，可以用排序来调整')); return }
+  ops.push(...place(mine))
+  mine.forEach((id) => { if (val && JSON.stringify(as(id)!.props?.[g!.prop.id] ?? null) !== JSON.stringify(g!.value)) ops.push({ op: 'page.props', id, set: val }) })
+  ops.push(...place(foreign), ...(val ? foreign.map((id) => ({ op: 'page.props', id, set: val })) : []))
+  if (!ops.length) { toast(t('能编辑这张合集的人才能调整合并进来的条目的顺序')); return }
   void commit(ops, { label: t('移动行') })
   if (c.value.sorts?.length && mine.length && target.k === 'row') toast(t('当前按属性排序，手动顺序不会显示'), { action: { label: t('清除排序'), run: () => db.set({ sorts: undefined }) } })
 }

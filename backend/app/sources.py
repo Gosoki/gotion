@@ -20,6 +20,10 @@ def moved(settings: dict, to) -> dict:
     if not isinstance(settings.get("sources"), list):
         return settings
     out = {**settings, "sources": [{**x, "db": i} for x in settings["sources"] if isinstance(x, dict) and isinstance(x.get("db"), str) and (i := to(x["db"]))]}
+    for k in [k for k in out if k.startswith("at:")]:  # 手动排过的位置，键里是条目的 id
+        pos = out.pop(k)
+        if i := to(k[3:]):
+            out[f"at:{i}"] = pos
     if isinstance(new_in := out.pop("new_in", None), str) and (i := to(new_in)):
         out["new_in"] = i
     return out

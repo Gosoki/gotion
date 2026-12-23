@@ -10,7 +10,7 @@ vi.mock('@/store/session', () => ({ session: { user: { id: 'me', name: '我' } }
 
 const { commit, undo, clearHistory } = await import('@/store/tx')
 const { rec, dbs, ws } = await import('@/store/records')
-const { asRow, extraCols, lacks, mergedProps, rowsOf } = await import('@/store/sources')
+const { arrange, asRow, extraCols, lacks, mergedProps, rowsOf, spots } = await import('@/store/sources')
 
 const W = 'a'.repeat(32), L = 'b'.repeat(32), C = 'c'.repeat(32), r1 = '1'.repeat(32), r2 = '2'.repeat(32), own = '3'.repeat(32)
 const opt = (id: string, name: string) => ({ id, name, color: 'blue' })
@@ -43,6 +43,25 @@ describe('合并别的表', () => {
   })
   it('手动排序时自己的在前，再按表的先后', () => {
     expect([own, r1, r2].map((i) => get(i).position)).toEqual([...[r2, own, r1].map((i) => get(i).position)].sort())
+  })
+  it('手动排序：合并进来的和自己的可以混着放，原来的表不动，一次撤销退回', () => {
+    const order = () => rowsOf(dbs.get(C)!).sort((a, b) => (a.position < b.position ? -1 : 1)).map((r) => r.id), pos = (i: string) => get(i).position
+    const put = (id: string, lo: string | null, hi: string | null) => run(arrange(C, [[id, spots(1, lo && pos(lo), hi && pos(hi))[0]!]], true))
+    put(r2, null, own)
+    expect(order()).toEqual([r2, own, r1])
+    expect(rec.get(r2)!.position).toBe('A')
+    put(own, r1, null)
+    expect(order()).toEqual([r2, r1, own])
+    expect(rec.get(own)!.position).toBe('V')
+    put(r1, r2, own)
+    put(own, r2, r1)
+    expect(order()).toEqual([r2, own, r1])
+    undo()
+    expect(order()).toEqual([r2, r1, own])
+    put(own, null, r2)
+    expect(order()).toEqual([own, r2, r1])
+    expect(Object.keys(rec.get(C)!.settings!).filter((k) => k === `at:${own}`)).toEqual([])  // 回到自己条目的位置，就不用再记在合集上
+    expect(arrange(C, [[r1, 'V']], false)).toEqual([])  // 改不了合集设置的人，动不了合并进来的
   })
   it('同一条记录只翻译一次，改了才重来', () => {
     const a = asRow(rec.get(r1)!, C)

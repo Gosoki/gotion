@@ -1304,6 +1304,15 @@ test('合集：几张表放在一起看，改动写回原来的表', async ({ pa
   await expect(row('还书')).toContainText('会议')
   await side.getByText('全部', { exact: true }).first().click()
   await expect(main.locator('.tr')).toHaveCount(4)
+  // 手动排序：别的表的条目也能拖到任何位置，记在合集上
+  const names = main.locator('.tr .td:nth-child(1 of .td)')
+  await expect(names).toHaveText([/评审会/, /对账/, /写周报/, /还书/])
+  await row('还书').hover()
+  await row('还书').locator('.grip').dragTo(row('对账'), { targetPosition: { x: 200, y: 4 } })
+  await expect(names).toHaveText([/评审会/, /还书/, /对账/, /写周报/])
+  await synced(page)
+  await page.reload()
+  await expect(names).toHaveText([/评审会/, /还书/, /对账/, /写周报/])
   // 导出的是眼前合在一起的样子
   await main.getByRole('button', { name: '视图设置' }).click()
   await page.locator('.vp').getByRole('button', { name: /^数据库/ }).click()
