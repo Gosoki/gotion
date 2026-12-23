@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { createHash, createHmac, createSign, generateKeyPairSync } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -1096,6 +1097,46 @@ test('写着 [[标题]] 的内容搬进来就是链接：粘进表格、粘进�
   await expect(page.locator('.toast')).toContainText('已导入 1 条')
   await expect(page.locator('.toast')).toContainText('查无此事')
   await expect(page.locator('.tbl .tr', { hasText: '签约' }).locator('.pg').last()).toHaveText('搬家')
+})
+
+test('Gotion 数据包：导出后在另一个账号里原样还原', async ({ page, browser }) => {
+  await signUp(page, 'packer')
+  const made = await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!, id = (n: number) => `0199efefefef7000800000000000${n.toString().padStart(4, '0')}`
+    await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [
+      { op: 'page.create', id: id(1), title: '装修', icon: '🏠' },
+      { op: 'page.create', id: id(2), kind: 'database', parent_id: id(1), title: '采购', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'n', name: '数量', type: 'number' }, { id: 'x', name: '两倍', type: 'formula', config: { expression: 'prop("数量") * 2' } }, { id: 'room', name: '用在', type: 'select', config: { options: [{ id: 'k', name: '厨房', color: 'green' }] } }, { id: 'memo', name: '备注', type: 'text' }], views: [{ name: '按房间', type: 'board', config: { group: 'room' } }, { name: '全部', type: 'table' }] },
+      { op: 'page.create', id: id(3), db_id: id(2), title: '灯泡', props: { n: 21, room: 'k' } }, { op: 'page.create', id: id(4), db_id: id(2), title: '灯座', props: { n: 1, room: 'k', memo: `配 [[${id(3)}]]` } }] }) })
+    return id(1)
+  })
+  await page.goto(`/p/${made}`)
+  await expect(page.locator('#main h1')).toHaveText('装修')  // 顶栏出来之前，最后一个「更多」是侧边栏里的
+  await page.locator('#main').getByRole('button', { name: '更多' }).first().click()
+  await page.getByRole('menuitem', { name: '导出' }).click()
+  const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: /Gotion 数据包/ }).click()])
+  expect(file.suggestedFilename()).toBe('装修.gotion.zip')
+  const saved = await file.path(), b = await second(browser)
+  await signUp(b.page, 'unpacker')
+  await b.page.getByRole('button', { name: '导入' }).first().click()
+  const [chooser] = await Promise.all([b.page.waitForEvent('filechooser'), b.page.locator('.dialog .z').click()])
+  await chooser.setFiles({ name: '装修.gotion.zip', mimeType: 'application/zip', buffer: readFileSync(saved) })
+  await b.page.locator('.dialog .btn.primary').click()
+  await expect(b.page.locator('.toast')).toContainText('已导入 4 个页面')
+  await expect(b.page.locator('#main h1')).toHaveText('装修')
+  await expect(b.page).not.toHaveURL(new RegExp(made))
+  await b.page.evaluate(async () => {
+    const ws = localStorage.getItem('gotion:last-ws')!, boot = await (await fetch(`/api/workspaces/${ws}/boot`)).json()
+    history.replaceState(history.state, '', '/p/' + boot.pages.find((p: { title: string }) => p.title === '采购').id)
+  })
+  await b.page.reload()
+  await expect(b.page.locator('.tab')).toHaveText([/按房间/, /全部/])
+  await b.page.locator('.tab', { hasText: '全部' }).click()
+  const row = b.page.locator('.tbl .tr', { hasText: '灯座' })
+  await expect(b.page.locator('.tbl .tr').filter({ hasText: '厨房' }).first()).toContainText('42')
+  await expect(row).toContainText('配 灯泡')
+  await row.locator('.pg').click()
+  await expect(b.page.getByText('灯泡').first()).toBeVisible()
+  await b.close()
 })
 
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {

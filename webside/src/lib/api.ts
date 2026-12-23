@@ -16,7 +16,7 @@ function errorText(code: string, detail: string, extra: Record<string, any>): st
     password_too_short: t('密码至少需要 8 位'), wrong_password: t('当前密码不正确'), bad_totp: t('验证码不正确'), signup_closed: t('管理员已关闭注册'),
     too_many_attempts: t('尝试次数过多，请 {n} 分钟后再试', { n: Math.max(1, Math.ceil((extra.retry_after ?? 60) / 60)) }),
     invalid_invite: t('邀请链接已失效'), invite_email_mismatch: t('这个邀请是发给另一个邮箱的'), invalid_token: t('链接已失效'),
-    file_too_large: t('文件超过大小上限'), parse_failed: t('文件解析失败'), empty_file: t('文件是空的'), nothing_to_import: t('没有可以导入的内容'), too_many_rows: t('行数超过上限'),
+    file_too_large: t('文件超过大小上限'), parse_failed: t('文件解析失败'), bundle_too_new: t('这个数据包来自更新的版本，请先升级这里的 Gotion'), empty_file: t('文件是空的'), nothing_to_import: t('没有可以导入的内容'), too_many_rows: t('行数超过上限'),
     move_cycle: t('不能移动到自己的下级页面'), last_view: t('至少要保留一个视图'), cannot_delete_title: t('标题属性不能删除'), last_owner: t('至少要保留一位所有者'),
     slug_taken: t('这个网址已被占用'), invalid_slug: t('网址只能使用小写字母、数字和连字符'), would_lose_access: t('这样会让你自己失去访问权限'), confirm_mismatch: t('输入的名称不一致'),
     invalid_url: t('网址无效'), field_required: t('请填写必填项'), invalid_value: t('填写的内容无效'), too_deep: t('嵌套层数过多'), id_conflict: t('内容有冲突，请刷新后重试'), too_large: t('内容过大'), geocoder_off: t('管理员没有开启地名搜索，可以粘贴坐标或地图网址'), ai_off: t('还没有配置 AI 服务'), ai_failed: t('AI 服务出错：{why}', { why: detail }), login_required: t('需要先登录'), fetch_failed: t('对方服务没有响应，请稍后再试'), stt_off: t('还没有配置语音转文字服务'), stt_failed: t('转写失败：{why}', { why: detail }), emoji_taken: t('已经有同名的表情'), backup_failed: t('备份失败：{why}', { why: detail }), backup_no_space: t('磁盘空间不够，没有备份'),

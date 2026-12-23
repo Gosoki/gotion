@@ -1545,3 +1545,12 @@ def test_table_import_links(owner):
     r = {x["title"]: x for x in b["rows"]}
     assert r["前一件"]["props"]["who"] == [li] and r["后一件"]["props"]["who"] == [wang] and r["后一件"]["props"]["ref"] == [r["前一件"]["id"]]
     assert r["前一件"]["props"]["memo"] == f"等 [[{r['后一件']['id']}]] 做完"
+
+
+def test_half_emoji(owner):
+    """被截断的表情只剩一半：换成替代符照常保存，不能让这次修改永远存不上。"""
+    p, whole = new_id(), json.dumps("👍 \\ud83d")  # 完整的表情、写着反斜杠的普通文字都不动
+    body = '{"workspace_id":"%s","ops":[{"op":"page.create","id":"%s","title":"完成\\ud83d","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%s},{"type":"text","text":"\\udc4d尾"}]}]}}]}' % (owner.ws, p, whole)
+    r = owner.http.post("/api/tx", content=body.encode(), headers={"content-type": "application/json"})
+    assert r.status_code == 200 and owner.get(f"/pages/{p}")["page"]["title"] == "完成\ufffd"
+    assert "".join(n.get("text", "") for n in ydoc.walk(ydoc.to_json(owner.get(f"/docs/{p}").content))) == "👍 \\ud83d\ufffd尾"

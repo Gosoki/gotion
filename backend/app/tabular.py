@@ -144,8 +144,8 @@ def status_options(values: list[str]) -> list[dict]:
     return sorted(out, key=lambda o: ("todo", "doing", "done").index(o["group"]))
 
 
-def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fresh: bool = False, locale: str = "zh", links: Linker | None = None) -> dict:
-    """fresh：数据库是这次导入刚建的，标题列直接用文件里的列名。links：给了就把格子里写的链接当场接上。"""
+def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fresh: bool = False, locale: str = "zh", links: Linker | None = None, kinds: dict[int, str] | None = None) -> dict:
+    """kinds：已经知道类型的新列（第几列 -> 类型）。fresh：数据库是这次导入刚建的，标题列直接用文件里的列名。links：给了就把格子里写的链接当场接上。"""
     schema = {k: s for k, s in tx.schema(db_id).items() if not s.deleted_at}
     title = next(s for s in schema.values() if s.type == "title")
     limits = tx.access.limits(db_id)
@@ -161,7 +161,7 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
         if mapping[-1]:
             used.add(s.id)
     if title.id not in used:  # 没有同名列时，第一个未匹配的列当标题
-        first = next((i for i, m in enumerate(mapping) if m is None), None)
+        first = next((i for i, m in enumerate(mapping) if m is None and i not in (kinds or {})), None)
         if first is not None:
             mapping[first] = title
             if fresh:
@@ -171,7 +171,9 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
         if m is None:
             tx.database(db_id, EDIT)
             col = [r[i] for r in rows]
-            if headers[i].strip().lower() in _STATUS_NAME and 0 < len({v for v in col if v}) <= 20:
+            if kind := (kinds or {}).get(i):
+                config = {}
+            elif headers[i].strip().lower() in _STATUS_NAME and 0 < len({v for v in col if v}) <= 20:
                 kind, config = "status", {"options": status_options(col)}
             else:
                 kind = guess_type(col)

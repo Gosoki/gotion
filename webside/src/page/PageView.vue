@@ -58,6 +58,7 @@ watchEffect(() => { if (!p.peek) document.title = page.value ? `${page.value.ico
 // ── 标题 ─────────────────────────────────────────────────
 const fresh = !!page.value && !page.value.title && Date.now() - page.value.created_at < 8000
 const saveTitle = debounce((v: string) => { if (v !== rec.get(p.id)?.title) void commit({ op: 'page.update', id: p.id, set: { title: v } }, { label: t('编辑标题') }) }, 220)
+// 离开标题时立刻提交：晚于后面的操作提交的话，按撤销会先撤掉标题
 onBeforeUnmount(() => saveTitle.flush())
 /** 正文还没加载好时先记下来，挂载后马上执行 */
 let queued: ((e: any) => void) | null = null
@@ -140,7 +141,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
                   <button v-if="can(id, 'comment')" @click="composing = true"><MessageSquarePlus :size="15" />{{ t('添加评论') }}</button>
                 </div>
               </div>
-              <TitleInput ref="title" :model-value="page.title" :placeholder="isDb ? t('未命名数据库') : t('无标题')" :editable="editable && (structural || !!page.db_id)" :autofocus="fresh" @update:model-value="saveTitle" @enter="enter" @down="down" @pasted="(s: string) => editor?.prependMarkdown(s)" />
+              <TitleInput ref="title" :model-value="page.title" :placeholder="isDb ? t('未命名数据库') : t('无标题')" :editable="editable && (structural || !!page.db_id)" :autofocus="fresh" @update:model-value="saveTitle" @focusout="saveTitle.flush()" @enter="enter" @down="down" @pasted="(s: string) => editor?.prependMarkdown(s)" />
               <RowProps v-if="page.db_id" :id="id" :editable="editable" />
               <PageDiscussions v-if="composing || detail?.openComments" :id="id" :composing="composing" @done="composing = false" @open="openThread" />
               <hr v-if="page.db_id" class="divider">

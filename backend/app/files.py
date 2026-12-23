@@ -35,7 +35,7 @@ def url_of(f: File) -> str:
     return f"/api/files/{f.id}/{quote(f.name)}"
 
 
-def store(db, ws_id: str, user_id: str | None, name: str, chunks, *, page_id: str | None = None, max_bytes: int, mime: str | None = None) -> File:
+def store(db, ws_id: str, user_id: str | None, name: str, chunks, *, page_id: str | None = None, max_bytes: int, mime: str | None = None, fid: str | None = None) -> File:
     from .errors import ApiError
     h, size = hashlib.sha256(), 0
     fd, tmp = tempfile.mkstemp(dir=FILES_DIR)
@@ -61,7 +61,7 @@ def store(db, ws_id: str, user_id: str | None, name: str, chunks, *, page_id: st
         raise
     name = (os.path.basename((name or "file").replace("\\", "/")) or "file")[:200]
     guessed = mimetypes.guess_type(name)[0]
-    f = File(id=new_id(), workspace_id=ws_id, page_id=page_id, name=name, mime=(guessed or mime or "application/octet-stream")[:150], size=size, sha256=sha, created_by=user_id, created_at=now())
+    f = File(id=fid or new_id(), workspace_id=ws_id, page_id=page_id, name=name, mime=(guessed or mime or "application/octet-stream")[:150], size=size, sha256=sha, created_by=user_id, created_at=now())
     db.add(f)
     db.flush()
     return f

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BadgeCheck, ChevronDown, ChevronUp, Clock, CloudOff, Eye, Download, Ellipsis, Import, Lock, LockOpen, Maximize2, Menu as MenuIcon, MessageSquareText, PanelLeft, PanelRight, Presentation, Merge, RefreshCw, Square, Star, Undo2, X, Bell, ListTree, MoveHorizontal, PencilLine, ALargeSmall, Printer } from '@lucide/vue'
+import { BadgeCheck, ChevronDown, ChevronUp, Clock, CloudOff, Eye, Download, Ellipsis, Import, Lock, LockOpen, Maximize2, Menu as MenuIcon, Package, MessageSquareText, PanelLeft, PanelRight, Presentation, Merge, RefreshCw, Square, Star, Undo2, X, Bell, ListTree, MoveHorizontal, PencilLine, ALargeSmall, Printer } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { put } from '@/lib/api'
 import { ago, formatStamp } from '@/lib/dates'
@@ -72,6 +72,7 @@ function more(e: Event) {
       { icon: Bell, label: t('通知'), children: ([['all', t('全部评论')], ['mentions', t('仅提及我')], ['off', t('不通知')]] as const).map(([k, label]) => ({ label, checked: detail.value?.subscription === k, run: () => { patchDetail(p.id, { subscription: k }); put(`/pages/${p.id}/subscription`, { level: k }).catch(toastError) } })) },
       { icon: Import, label: t('导入到此页…'), disabled: !edit, run: () => { panels.importer = { parent_id: p.id } } },
       { icon: Download, label: t('导出'), disabled: !canExport(), children: [
+        { icon: Package, label: t('Gotion 数据包'), desc: t('含全部下级内容，能原样导回'), run: () => download(`/api/pages/${p.id}/export?format=gotion`) },
         { label: 'Markdown', desc: t('含子页面与附件'), run: () => download(`/api/pages/${p.id}/export?format=md&subpages=true`) }, { label: 'HTML', desc: t('含子页面与附件'), run: () => download(`/api/pages/${p.id}/export?format=html&subpages=true`) },
         ...(isDoc ? [] : [{ label: 'CSV', run: () => download(`/api/pages/${p.id}/export?format=csv`) }]), { icon: Printer, label: t('打印 / 存为 PDF'), run: () => window.open(`/api/pages/${p.id}/print`, '_blank') },
       ] },

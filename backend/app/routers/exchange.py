@@ -1,18 +1,19 @@
-"""导入与导出：Markdown / HTML / CSV / Notion 导出包 ↔ 页面；另可导入 Word 与 Evernote。"""
+"""导入与导出：Markdown / HTML / CSV / Notion 导出包 / Gotion 数据包 ↔ 页面；另可导入 Word 与 Evernote。"""
 import csv
 import io
 import re
 import tempfile
+import unicodedata
 import zipfile
 from pathlib import PurePosixPath
 from urllib.parse import unquote
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from starlette.background import BackgroundTask
 
-from .. import audit, derive, files, markdown_in, obsidian_in, render, settings, tabular, ydoc
+from .. import audit, bundle, derive, files, markdown_in, obsidian_in, render, settings, tabular, ydoc
 from ..db import read_session, write_session
 from ..deps import ClientId, CurUser, Db
 from ..derive import backlink_map
@@ -74,21 +75,27 @@ class Exporter:
         up = len(PurePosixPath(src).parts) - 1
         return "../" * up + render.q(dst)
 
+    def asset(self, src: str) -> str | None:
+        """附件在包里的位置；不是本工作区的附件就返回 None。"""
+        m = re.match(r"^/api/files/([0-9a-f]{32})/", src)
+        if not m:
+            return None
+        fid = m.group(1)
+        if fid not in self.assets:
+            f = self.db.get(FileRow, fid)
+            if f is None or not files.blob_path(f.sha256).exists() or f.workspace_id != self.root.workspace_id:
+                return None
+            name, dot, ext = f.name.rpartition(".")
+            # 表格里几个附件用逗号隔开，文件名里就不能再有逗号
+            self.assets[fid] = self._unique("assets/" + render.slug_name((name if dot else f.name).replace(",", " "), fid[-6:]), f".{ext}" if dot else "")
+        return self.assets[fid]
+
     def ctx(self, page_id: str) -> render.Ctx:
         here = self.paths[page_id]
 
         def file_href(src: str) -> str:
-            m = re.match(r"^/api/files/([0-9a-f]{32})/", src)
-            if not m:
-                return src
-            fid = m.group(1)
-            if fid not in self.assets:
-                f = self.db.get(FileRow, fid)
-                if f is None or not files.blob_path(f.sha256).exists() or f.workspace_id != self.root.workspace_id:
-                    return src
-                name, dot, ext = f.name.rpartition(".")
-                self.assets[fid] = self._unique("assets/" + render.slug_name(name if dot else f.name, fid[-6:]), f".{ext}" if dot else "")
-            return self._rel(here, self.assets[fid])
+            path = self.asset(src)
+            return self._rel(here, path) if path else src
 
         def synced(doc_id):
             d = self.db.get(Doc, doc_id)
@@ -103,7 +110,8 @@ class Exporter:
             self._schemas[db_id] = [s for s in self._schemas[db_id] if s.id not in hide]
         return self._schemas[db_id]
 
-    def cell(self, p: Page, s: DbProperty) -> str:
+    def cell(self, p: Page, s: DbProperty, here: str = "") -> str:
+        """here：写进哪个文件，附件按它的位置给出相对路径。"""
         if s.type == "title":
             return p.title
         if s.type in ("created_time", "updated_time"):
@@ -124,6 +132,9 @@ class Exporter:
             for part in chunks(lack):
                 self.a.preload(part)
                 self.titles.update({i: t for i, t in self.db.execute(select(Page.id, Page.title).where(Page.id.in_(part))) if self.a.role(i) >= VIEW})
+        if s.type == "files" and v and here:
+            up = "../" * (len(PurePosixPath(here).parts) - 1)
+            return ", ".join(up + path if (path := self.asset(f["url"])) else f["url"] for f in v if f.get("url"))
         return to_plain(s.type, v, s.config or {}, self.users, self.titles)
 
     def body(self, p: Page) -> dict:
@@ -135,7 +146,7 @@ class Exporter:
         if lack:
             self.a.preload(lack)
             self.titles.update({i: t for i, t in self.db.execute(select(Page.id, Page.title).where(Page.id.in_(lack))) if self.a.role(i) >= VIEW})
-        meta = [(s.name, self.cell(p, s)) for s in self.schema(p.db_id) if s.type != "title"] if p.db_id else []
+        meta = [(s.name, self.cell(p, s, self.paths[p.id])) for s in self.schema(p.db_id) if s.type != "title"] if p.db_id else []
         meta = [(k, v) for k, v in meta if v]
         if self.fmt == "html":
             from html import escape
@@ -153,7 +164,7 @@ class Exporter:
         for r in self.db.scalars(select(Page).where(Page.db_id == p.id, Page.trashed_at.is_(None), Page.is_template.is_(False)).order_by(Page.position)):
             if self.a.role(r.id) >= VIEW:
                 # 以 = + - @ 开头的单元格在 Excel 里会被当公式执行，加前导单引号
-                w.writerow([("'" + c if re.match(r"^[=+@]|^-(?!\d)", c) else c) for c in (self.cell(r, s) for s in cols)])
+                w.writerow([("'" + c if re.match(r"^[=+@]|^-(?!\d)", c) else c) for c in (self.cell(r, s, self.paths[p.id]) for s in cols)])
         return "\ufeff" + buf.getvalue()
 
     def write(self, z: zipfile.ZipFile) -> None:
@@ -180,13 +191,20 @@ def _zip_response(name: str, build) -> FileResponse:
 
 @router.get("/pages/{pid}/export")
 def export_page(pid: str, db: Db, user: CurUser, format: str = "md", subpages: bool = False):
-    if format not in ("md", "html", "csv"):
+    if format not in ("md", "html", "csv", "gotion"):
         raise bad("invalid_value")
     a = Access(db, user.id)
     a.require(pid, VIEW)
     a.may_export(a.node(pid).workspace_id)
     with write_session() as w:
         audit.log_page(w, a, user.id, "page.export", pid, format=format)
+    if format == "gotion":
+        p = db.get(Page, pid)
+
+        def fields(r: Page) -> list[tuple[str, str]]:
+            e = Exporter(db, user.id, r, "md", False)
+            return [(s.name, v) for s in e.schema(r.db_id) if s.type != "title" and (v := e.cell(r, s))]
+        return _zip_response(render.slug_name(p.title, "Untitled") + ".gotion", lambda z: bundle.write(z, db, user.id, [p], fields))
     e = Exporter(db, user.id, db.get(Page, pid), format, subpages)
     return _zip_response(render.slug_name(e.root.title, "Untitled"), e.write)
 
@@ -215,6 +233,9 @@ def export_workspace(ws_id: str, db: Db, user: CurUser, format: str = "md"):
     with write_session() as w:
         audit.log(w, ws_id, user.id, "workspace.export", format=format)
     roots = [p for p in db.scalars(select(Page).where(Page.workspace_id == ws_id, Page.parent_id.is_(None), Page.trashed_at.is_(None)).order_by(Page.position)) if a.role(p.id) >= VIEW]
+
+    if format == "gotion":
+        return _zip_response("workspace.gotion", lambda z: bundle.write(z, db, user.id, roots))
 
     def build(z):
         used = set()
@@ -291,33 +312,54 @@ class Importer:
         self.text: dict[str, str] = {}
         self.base: dict[str, str] = {}
         self._board_dirs: dict[str, list[str]] = {}
+        self.whole = 0  # 从 Gotion 数据包里还原了多少页
+        self.lost: dict[str, None] = {}
+        self.paused = 0
+
+    def _bundles(self, entries: dict[str, bytes]) -> None:
+        """Gotion 数据包原样还原，其余的文件照常导入。"""
+        for folder, data in bundle.find(entries):
+            inside = {n: entries.pop(n) for n in list(entries) if n.startswith((folder + "assets/", folder + bundle.NAME))}
+            blobs = {p[0]: b for n, b in inside.items() if len(p := n[len(folder) + 7:].split("/")) == 2}
+            roots, x = bundle.load(self.tx, data, blobs, self.parent, self.limit)
+            self.created += roots
+            self.whole += len(x.pages)
+            self.lost |= x.lost
+            self.paused += x.automations
 
     def run(self, entries: dict[str, bytes]) -> None:
-        # Notion 的「包中包」
-        for n in [n for n in entries if n.lower().endswith(".zip")]:
+        self._bundles(entries)
+        # Notion 的「包中包」；和别的文件一起放在文件夹里的 zip 是附件，不拆
+        only = all(n.lower().endswith(".zip") for n in entries)
+        for n in [n for n in entries if n.lower().endswith(".zip") and (only or "/" not in n)]:
             data = entries.pop(n)
             entries |= read_zip(data, self.limit * UNZIP_RATIO - sum(map(len, entries.values())))
+        self._bundles(entries)
         names = [n for n in entries if not n.startswith("__MACOSX") and not any(x.startswith(".") for x in PurePosixPath(n).parts)]
         self.files = {n: entries[n] for n in names}
         self._notes(entries)
         csvs = [n for n in names if n.lower().endswith(".csv") and not n.lower().endswith("_all.csv")]
         alls = {n[:-8] + ".csv": n for n in names if n.lower().endswith("_all.csv")}
         docs = [n for n in names if n.lower().endswith((".md", ".markdown", ".txt", ".html", ".htm", ".docx"))]
-        rows_of: dict[str, dict[str, str]] = {}
+        rows_of: dict[str, dict[str, list[str]]] = {}
         row_at: dict[str, str] = {}  # 属性区变成的表里，每个文件对应的那一行
         boards = self._board_dirs = self._boards(docs, csvs)
         # 文件夹 → 页面。Notion 新版导出里文件名带 ID、对应的文件夹不带，所以去掉 ID 的路径也登记一份
         dirs: dict[str, str] = {}
         # 按层级由浅入深建，保证父级先存在；同一层先建数据库，下一层的 .md 才能认领自己对应的行
-        for path in sorted(csvs + docs, key=lambda n: (n.count("/"), n not in csvs, n)):
+        for path in sorted(csvs + docs, key=lambda n: (n.count("/"), n not in csvs, *_numbered(n))):
             stem = path.rsplit(".", 1)[0]
             if path in csvs:
                 pid = self._make(PurePosixPath(_clean_name(stem)).name, self._parent_of(path, dirs), "database")
                 self._claim(dirs, stem, pid)
                 headers, body = tabular.parse("x.csv", self.files[alls.get(path, path)])
-                tabular.import_rows(self.tx, pid, headers, body, fresh=True, locale=self.locale)
+                held = self._held(path, headers, body)
+                tabular.import_rows(self.tx, pid, headers, body, fresh=True, locale=self.locale, kinds=dict.fromkeys(held, "files"))
                 self.tx.db.flush()
-                titles = {t.strip().lower(): i for i, t in self.tx.db.execute(select(Page.id, Page.title).where(Page.db_id == pid))}
+                self._attach(pid, headers, held)
+                titles: dict[str, list[str]] = {}
+                for i, t in self.tx.db.execute(select(Page.id, Page.title).where(Page.db_id == pid).order_by(Page.position)):
+                    titles.setdefault(t.strip().lower(), []).append(i)
                 for key in {stem, _clean_name(stem)}:
                     rows_of[key] = {**titles, **rows_of.get(key, {})}
                 self._register(path, pid)
@@ -331,14 +373,18 @@ class Importer:
                 self._register(path, row_at[path])
                 self.docs[path] = (row_at[path], js)
                 continue
-            row = (rows_of.get(folder) or rows_of.get(_clean_name(folder)) or {}).get((title or "").strip().lower())
-            if row:
-                pid, js = row, _strip_props(js)
+            mine, (icon, bare) = rows_of.get(folder) or rows_of.get(_clean_name(folder)) or {}, _icon(title)
+            same = mine.get((title or "").strip().lower()) or mine.get(bare.strip().lower())
+            if same:
+                # 同名的几条按先后各认一个文件
+                pid, js = same.pop(0) if len(same) > 1 else same[0], _strip_props(js)
             elif stem in dirs:
                 pid = dirs[stem]
             else:
-                pid = self._make(title or PurePosixPath(_clean_name(stem)).name, self._parent_of(path, dirs), "page")
+                pid = self._make(bare or PurePosixPath(_clean_name(stem)).name, self._parent_of(path, dirs), "page")
                 self._claim(dirs, stem, pid)
+            if icon and (p := self.tx.page(pid)).title == bare:
+                p.icon = p.icon or icon
             self._register(path, pid)
             self.docs[path] = (pid, js)
         for n in names:
@@ -493,28 +539,62 @@ class Importer:
         body = [x for i, (k, v) in enumerate((k, v) for k, v in lines if v) for x in ([{"type": "hardBreak"}] if i else []) + [{"type": "text", "text": f"{k}: ", "marks": [{"type": "bold"}]}, {"type": "text", "text": v}]]
         return {**js, "content": [{"type": "paragraph", "content": body}, *js["content"]]} if body else js
 
-    def _relink(self, path: str, pid: str, js: dict) -> dict:
+    @staticmethod
+    def _resolve(path: str, href: str) -> str | None:
+        """写在 path 这个文件里的相对路径，指的是包里的哪个文件。"""
+        if not href or re.match(r"^[a-z]+:|^[/#]", href, re.I):
+            return None
         base = PurePosixPath(path).parent
+        parts: list[str] = [] if str(base) == "." else list(base.parts)
+        for seg in unquote(href.split("#")[0]).split("/"):
+            if seg == "..":
+                parts = parts[:-1]
+            elif seg not in (".", ""):
+                parts.append(seg)
+        return "/".join(parts)
 
+    def _upload(self, target: str, pid: str) -> dict:
+        return files.to_json(files.store(self.tx.db, self.tx.ws, self.tx.user, PurePosixPath(target).name, [self.files[target]], page_id=pid, max_bytes=self.limit))
+
+    def _held(self, path: str, headers: list[str], body: list[list[str]]) -> dict[int, dict[int, list[str]]]:
+        """整列写的都是包里附件的路径：认成「文件」列。{第几列: {第几行: [路径或网址]}}，格子清空，建好条目再填。"""
+        out: dict[int, dict[int, list[str]]] = {}
+        for c in range(len(headers)):
+            cells = {}
+            for n, r in enumerate(body):
+                if c < len(r) and r[c]:
+                    parts = [x if re.match(r"^https?://", x) else self._resolve(path, x) for x in map(str.strip, r[c].split(","))]
+                    if not all(x and (x in self.files or x.startswith("http")) for x in parts):
+                        break
+                    cells[n] = parts
+            else:
+                if any(x in self.files for l in cells.values() for x in l):
+                    out[c] = cells
+                    for n in cells:
+                        body[n][c] = ""
+        return out
+
+    def _attach(self, did: str, headers: list[str], held: dict[int, dict[int, list[str]]]) -> None:
+        if not held:
+            return
+        cols = [s for s in self.tx.schema(did).values() if s.type == "files"]
+        rows = self.tx.db.execute(select(Page.id, Page.props).where(Page.db_id == did).order_by(Page.position)).all()
+        new: dict[str, dict] = {}
+        for s, cells in zip(cols, (held[c] for c in sorted(held))):
+            for n, parts in cells.items():
+                pid, props = rows[n]
+                new.setdefault(pid, dict(props or {}))[s.id] = [
+                    {"name": PurePosixPath(x).name, "url": x} if x not in self.files else {k: f[k] for k in ("name", "url", "mime", "size")} for x in parts if x not in self.files or (f := self._upload(x, pid))]
+        self.tx.db.execute(update(Page), [{"id": i, "props": p} for i, p in new.items()])
+
+    def _relink(self, path: str, pid: str, js: dict) -> dict:
         def resolve(href: str) -> str | None:
-            if not href or re.match(r"^[a-z]+:|^[/#]", href, re.I):
-                return None
-            parts: list[str] = [] if str(base) == "." else list(base.parts)
-            for seg in unquote(href.split("#")[0]).split("/"):
-                if seg == "..":
-                    parts = parts[:-1]
-                elif seg not in (".", ""):
-                    parts.append(seg)
-            return "/".join(parts)
+            return self._resolve(path, href)
 
         def upload(target: str) -> dict | None:
             if target not in self.files:
                 target = self.base.get(PurePosixPath(target).name.lower(), "")
-            data = self.files.get(target)
-            if data is None:
-                return None
-            f = files.store(self.tx.db, self.tx.ws, self.tx.user, PurePosixPath(target).name, [data], page_id=pid, max_bytes=self.limit)
-            return files.to_json(f)
+            return self._upload(target, pid) if target in self.files else None
 
         def visit(n: dict) -> dict:
             if n.get("type") in ("image", "file", "video", "audio"):
@@ -551,6 +631,22 @@ def _decode(raw: bytes) -> str:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return raw.decode("gb18030", "replace")
+
+
+_EMOJI = re.compile(r"^((?:[\U0001F1E6-\U0001F1FF]{2}|[#*0-9]\uFE0F?\u20E3|[\u203C-\u3299\U0001F000-\U0001FAFF][\uFE0F\U0001F3FB-\U0001F3FF]*(?:\u200D[\u2640-\u2764\U0001F000-\U0001FAFF][\uFE0F\U0001F3FB-\U0001F3FF]*)*))\s+(?=\S)")
+
+
+def _icon(title: str) -> tuple[str | None, str]:
+    """标题最前面单独写着的表情就是图标（导出时也是这么写的）：（图标, 标题）。"""
+    m = _EMOJI.match(title or "")
+    return (m[1], title[m.end():]) if m and (m[1][0] in "#*0123456789" or unicodedata.category(m[1][0]) == "So") else (None, title or "")
+
+
+def _numbered(path: str) -> tuple[str, int, str]:
+    """「同名.md、同名 (2).md、同名 (10).md」按编号先后排。"""
+    stem, _, ext = path.rpartition(".")
+    m = re.match(r"^(.*) \((\d{1,6})\)$", stem, re.S)
+    return (m[1], int(m[2]), ext) if m else (stem, 0, ext)
 
 
 def _strip_props(js: dict) -> dict:
@@ -613,4 +709,4 @@ def import_files(ws_id: str, user: CurUser, cid: ClientId, upload: list[UploadFi
         if not imp.created:
             raise bad("nothing_to_import")
         t.finish()
-        return {"pages": imp.created, "count": len(imp.links)}
+        return {"pages": imp.created, "count": len(imp.links) + imp.whole, **({"people": list(imp.lost)[:50]} if imp.lost else {}), **({"automations": imp.paused} if imp.paused else {})}

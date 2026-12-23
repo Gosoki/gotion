@@ -47,6 +47,28 @@ app.add_middleware(GZipMiddleware, minimum_size=1500, compresslevel=3)
 HEADERS = ((b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"strict-origin-when-cross-origin"))
 
 
+_HALF = re.compile(rb"\\\\|\\u[dD][89abAB]..\\u[dD][c-fC-F]..|\\u[dD][89a-fA-F]..", re.S)
+
+
+def whole_emoji(receive):
+    """文字被截断时可能留下半个表情，数据库和正文引擎都不收，这次修改就永远存不上：换成替代符「\ufffd」。"""
+    parts: list[bytes] = []
+
+    async def read():
+        while True:
+            m = await receive()
+            if m["type"] != "http.request":
+                return m
+            parts.append(m.get("body", b""))
+            if m.get("more_body"):
+                continue
+            body = b"".join(parts)
+            parts.clear()
+            # 前后一样长，Content-Length 不用改
+            return {**m, "body": _HALF.sub(lambda x: rb"\ufffd" if len(x[0]) == 6 else x[0], body) if b"\\ud" in body or b"\\uD" in body else body}
+    return read
+
+
 class Guard:
     """入口检查与统一响应头。直接写成 ASGI：框架自带的装饰器写法会给每个请求多开一个任务和两条内存管道。"""
 
@@ -64,7 +86,8 @@ class Guard:
                 m["headers"] = [*m["headers"], *(h for h in HEADERS if h[0] not in names), *([(b"cache-control", b"no-store")] if api and b"cache-control" not in names else [])]
             await send(m)
         denied = await deny(Request(scope))
-        await (denied or self.app)(scope, receive, out)
+        json = any(k == b"content-type" and v.startswith(b"application/json") for k, v in scope["headers"])
+        await (denied or self.app)(scope, whole_emoji(receive) if json else receive, out)
 
 
 app.add_middleware(Guard)

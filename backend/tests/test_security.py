@@ -659,14 +659,14 @@ def test_database_activity(owner):
     owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "content"})
     owner.req("PUT", f"/pages/{d}/inherit", json={"inherit": False})
     a, private = row(owner, d, "甲"), row(owner, d, "只给自己看")
-    owner.tx({"op": "page.props", "id": a, "set": {"pay": "300", "memo": "先记着"}})
+    owner.tx({"op": "page.props", "id": a, "set": {"pay": "三百块", "memo": "先记着"}})
     owner.tx({"op": "page.props", "id": private, "set": {"memo": "悄悄话"}})
     owner.req("PUT", f"/pages/{private}/inherit", json={"inherit": False})
     log = lambda u, q="": u.get(f"/databases/{d}/activity{q}")  # noqa: E731
     changes = lambda u: [(x["page_id"], x["data"]) for x in log(u)["items"] if x["type"] == "props"]  # noqa: E731
-    assert changes(ann) == [(a, {"pay": [None, "300"], "memo": [None, "先记着"]})] and len(changes(owner)) == 2
+    assert changes(ann) == [(a, {"pay": [None, "三百块"], "memo": [None, "先记着"]})] and len(changes(owner)) == 2
     owner.tx({"op": "prop.update", "database_id": d, "id": "pay", "set": {"config": {"restrict": "hidden"}}})
-    assert changes(ann) == [(a, {"memo": [None, "先记着"]})] and "300" in str(changes(owner))
+    assert changes(ann) == [(a, {"memo": [None, "先记着"]})] and "三百块" in str(changes(owner))
     # 一页一页取，不重不漏
     got, cur = [], ""
     while cur is not None:
@@ -676,7 +676,7 @@ def test_database_activity(owner):
     assert log(owner, f"?user={ann.id}")["items"] == [] and owner.req("GET", f"/databases/{d}/activity?before=x~y", 400)
     # 移到别的表：原来那张表里的隐藏列仍然不给看
     owner.tx({"op": "page.move", "id": a, "db_id": other})
-    assert "300" not in str(ann.get(f"/pages/{a}/activity")) and "300" in str(owner.get(f"/pages/{a}/activity"))
+    assert "三百块" not in str(ann.get(f"/pages/{a}/activity")) and "三百块" in str(owner.get(f"/pages/{a}/activity"))
     # 只能看的人看不了；进回收站的条目只有能恢复的人看得到
     owner.tx({"op": "page.trash", "id": a})
     assert next(x for x in log(ann)["items"] if x["page_id"] == a)["trashed"]
