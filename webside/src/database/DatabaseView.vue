@@ -9,6 +9,7 @@ import type { OpenMode } from '@/store/nav'
 import { openPage } from '@/store/nav'
 import { dbRows } from '@/store/records'
 import { session } from '@/store/session'
+import { sourcesOf } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { isMobile, openMenu, type MenuItem } from '@/store/ui'
 import { can, createPage, loadDatabase, pageTitle, useDatabase, viewLabel } from '@/store/workspace'
@@ -36,6 +37,14 @@ provide(DB, db)
 let off: (() => void) | undefined
 onMounted(() => { off = useDatabase(p.id) })
 onUnmounted(() => off?.())
+/** 合并进来的表也要加载并跟着更新 */
+const offs = new Map<string, () => void>()
+watch(() => sourcesOf(p.id).map((s) => s.db).join(), (l) => {
+  const want = new Set(l ? l.split(',') : [])
+  for (const [i, stop] of offs) if (!want.has(i)) { stop(); offs.delete(i) }
+  for (const i of want) if (!offs.has(i)) offs.set(i, useDatabase(i, true))
+}, { immediate: true })
+onUnmounted(() => offs.forEach((f) => f()))
 /** 引用别处的数据库：第一次可编辑地显示时，给这个块建一份自己的视图 */
 const settled = ref(!tile)  // 仪表盘组件的视图是和组件一起建的，等一会儿还没有才补
 if (tile) { const wait = setTimeout(() => { settled.value = true }, 5000); onUnmounted(() => clearTimeout(wait)) }

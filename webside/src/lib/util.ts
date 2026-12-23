@@ -23,10 +23,10 @@ export async function copyText(s: string) {
     a.remove()
   }
 }
-export function download(url: string) {
+export function download(url: string, name = '') {
   const a = document.createElement('a')
   a.href = url
-  a.download = ''
+  a.download = name
   document.body.append(a)
   a.click()
   a.remove()

@@ -7,6 +7,7 @@ import { addDays, addMonths, diffDays, fmt, startOfWeek, today, ymd, type DateVa
 import { t } from '@/lib/i18n'
 import { dragPages, draggedPages, endDrag } from '@/layout/drag'
 import { rec } from '@/store/records'
+import { asRow } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { isMobile, openMenu, prefs } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
@@ -18,7 +19,7 @@ import Cell from './Cell.vue'
 import { useDb } from './ctx'
 import { isDone, safeValue } from './engine'
 import { isEmpty } from './formula/run'
-import { isEditable } from './values'
+import { isEditable, rawOf } from './values'
 import { rowMenu } from './rowMenu'
 import { spanOf, writeSpan, type Span } from './span'
 
@@ -58,7 +59,7 @@ function drop(d: Date) {
   overDay.value = ''
   endDrag()
   for (const id of ids) {
-    const r = rec.get(id)
+    const raw = rec.get(id), r = raw && asRow(raw, db.id)
     if (r?.db_id !== db.id) { if (id !== db.id) void commit([{ op: 'page.move', id, db_id: db.id }, { op: 'page.props', id, set: { [prop.value!.id]: { start: ymd(d) } } }], { label: t('移入日历') }); continue }
     const s = spanOf(r, prop.value), from = s ? addDays(d, -grab.value) : d
     writeSpan(db, s, r, prop.value!, undefined, from, s ? addDays(from, diffDays(s.start, s.end)) : from)
@@ -96,7 +97,7 @@ const timed = computed<CalItem[]>(() => (mode.value !== 'time' ? [] : spans.valu
   const x = safeValue(s.row, prop.value!) as { start: Date; end?: Date; time: boolean }, tint = db.tint(s.row)?.row
   return { key: s.row.id, title: pageTitle(s.row), icon: s.row.icon, color: tint ?? 'blue', ...(s.raw ? itemTimes(s.raw) : { start: x.time ? x.start : s.start, end: x.time ? x.end ?? x.start : s.end, allDay: !x.time }), movable: movable.value, done: isDone(s.row, status.value) }
 })))
-function retime(x: CalItem, start: Date, end: Date | null, allDay: boolean) { const old = rec.get(x.key)?.props?.[prop.value!.id] as DateValue | undefined; void commit({ op: 'page.props', id: x.key, set: { [prop.value!.id]: timesValue(old, start, end, allDay) } }, { label: t('调整日期') }) }
+function retime(x: CalItem, start: Date, end: Date | null, allDay: boolean) { const r = rec.get(x.key), old = r && (rawOf(r, prop.value!) as DateValue | undefined); void commit({ op: 'page.props', id: x.key, set: { [prop.value!.id]: timesValue(old, start, end, allDay) } }, { label: t('调整日期') }) }
 const createAt = (start: Date, end: Date | null, allDay: boolean) => db.create({ values: { [prop.value!.id]: timesValue(undefined, start, end, allDay) }, open: true })
 const MODES = () => [['month', t('月')], ['week', t('周')], ['time', t('周（按小时）')]] as const
 const pickMode = (e: MouseEvent) => openMenu(e, () => MODES().map(([m, label]) => ({ label, checked: mode.value === m, run: () => db.set({ cal_mode: m === 'month' ? undefined : m }) })))
@@ -108,7 +109,7 @@ defineExpose({ insertRow: () => create(new Date()) })
     <div v-if="!prop" class="empty"><span>{{ t('在视图设置里选择日期属性，即可显示日历。') }}</span></div>
     <template v-else>
       <div class="bar"><b>{{ fmt(cursor, { year: 'numeric', month: 'long' }) }}</b><span class="grow" /><button v-if="lost" v-tip="t('点击显示周末')" class="btn sm ghost" @click="db.set({ hide_weekends: undefined })">{{ t('周末还有 {n} 项', { n: lost }) }}</button><button v-if="unscheduled.length" class="btn sm ghost" @click="poolAt = $event.currentTarget as Element"><CalendarX2 :size="14" />{{ t('待安排 {n}', { n: unscheduled.length }) }}</button><button class="btn sm ghost" aria-haspopup="menu" @click="pickMode">{{ MODES().find((m) => m[0] === mode)![1] }}<ChevronDown :size="13" /></button><button class="icon-btn" :aria-label="t('上一页')" @click="go(-1)"><ChevronLeft :size="17" /></button><button class="btn sm ghost" @click="cursor = new Date()">{{ t('今天') }}</button><button class="icon-btn" :aria-label="t('下一页')" @click="go(1)"><ChevronRight :size="17" /></button></div>
-      <TimeGrid v-if="mode === 'time'" :key="ymd(weeks[0]![0]!)" :days="weeks[0]!" :items="timed" :writable="movable" @open="(x, e) => db.open(x.key, 'button' in e ? e : undefined)" @menu="(x, e) => openMenu(e, () => rowMenu(db, rec.get(x.key)!), { width: 236 })" @change="retime" @create="createAt" />
+      <TimeGrid v-if="mode === 'time'" :key="ymd(weeks[0]![0]!)" :days="weeks[0]!" :items="timed" :writable="movable" @open="(x, e) => db.open(x.key, 'button' in e ? e : undefined)" @menu="(x, e) => openMenu(e, () => rowMenu(db, asRow(rec.get(x.key)!, db.id)), { width: 236 })" @change="retime" @create="createAt" />
       <template v-else><div class="names"><span v-for="(n, i) in names" :key="i">{{ n }}</span></div>
       <div class="grid" :class="mode">
         <div v-for="(w, wi) in weeks" :key="ymd(w[0]!)" class="week" :style="{ minHeight: Math.max(mode === 'week' ? 420 : isMobile ? 78 : 112, 32 + layout[wi]!.rows * LH + (layout[wi]!.more.some(Boolean) ? 22 : 8)) + 'px' }">

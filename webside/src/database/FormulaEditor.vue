@@ -3,14 +3,15 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { fuzzy, mod } from '@/lib/util'
-import { dbRows, dbs, liveProps } from '@/store/records'
+import { dbs, liveProps } from '@/store/records'
+import { rowsOf } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { prefs } from '@/store/ui'
 import type { Page, Prop } from '@/types'
 import { mapProps } from './formula/lang'
 import { DOCS } from './formula/docs'
 import { compile, FUNCTIONS, run, type Val } from './formula/run'
-import { ensureDb, propByRef, showVal, valueOf } from './engine'
+import { ensureDb, propByRef, showVal, tableOf, valueOf } from './engine'
 import { pageTitle } from '@/store/workspace'
 import { rec } from '@/store/records'
 import { PROP_ICONS } from './icons'
@@ -23,7 +24,7 @@ const toIds = (s: string) => mapProps(s, (n) => list.value.find((x) => x.name ==
 const src = ref(''), box = ref<HTMLTextAreaElement | null>(null), caret = ref(0), at = ref(0)
 onMounted(() => { src.value = safe(() => toNames(p.prop.config.expression ?? ''), p.prop.config.expression ?? ''); void nextTick(() => { box.value?.focus(); caret.value = src.value.length; box.value?.setSelectionRange(caret.value, caret.value) }) })
 function safe<T>(f: () => T, d: T): T { try { return f() } catch { return d } }
-const sample = computed(() => p.row ?? dbRows(d.value).find((r) => !r.is_template))
+const sample = computed(() => p.row ?? rowsOf(d.value).find((r) => !r.is_template))
 const ERR = (m: string): string => { const [k, x = ''] = m.split(':'); return ({ unexpected_end: t('公式还没写完'), unknown_function: t('没有函数 {x}', { x }), unknown_prop: t('找不到属性「{x}」', { x }), unknown_name: t('不认识 {x}，文本要加引号', { x }), unterminated_string: t('引号没有闭合'), unexpected_token: t('这里多了一个 {x}', { x }), cycle: t('公式循环引用了自己'), need_date: t('这里需要日期'), need_argument: t('函数缺少参数'), too_complex: t('计算量过大') } as Record<string, string>)[k!] ?? t('公式有误') + (m ? `（${m}）` : '') }
 const result = computed<{ v?: Val; error?: string }>(() => {
   if (!src.value.trim()) return {}
@@ -32,7 +33,7 @@ const result = computed<{ v?: Val; error?: string }>(() => {
     compile(ids)
     const r = sample.value
     if (!r) return {}
-    return { v: run(ids, { now: () => new Date(), weekStart: prefs.weekStart, id: () => r.id, prop: (ref_, pg) => { const x = pg ? rec.get(pg.id) : r; const pr = x?.db_id ? propByRef(pg ? ensureDb(x.db_id) : d.value, ref_) : undefined; if (!pr) throw new Error('unknown_prop:' + ref_); return valueOf(x!, pr) } }) }
+    return { v: run(ids, { now: () => new Date(), weekStart: prefs.weekStart, id: () => r.id, table: (pg) => tableOf(pg?.id ?? r.id), prop: (ref_, pg) => { const x = pg ? rec.get(pg.id) : r; const pr = x?.db_id ? propByRef(pg ? ensureDb(x.db_id) : d.value, ref_) : undefined; if (!pr) throw new Error('unknown_prop:' + ref_); return valueOf(x!, pr) } }) }
   } catch (e) { return { error: ERR((e as Error).message) } }
 })
 /** 光标前正在输入的单词 */

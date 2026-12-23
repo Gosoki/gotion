@@ -5,6 +5,7 @@ import { parseCoord, parsePlace, placeText } from '@/lib/geo'
 import { locale, t } from '@/lib/i18n'
 import { posBetween, shortId } from '@/lib/ids'
 import { dbRows, dbs, dbState, isLocked, liveProps, rec, ws } from '@/store/records'
+import { asRow } from '@/store/sources'
 import { commit, together } from '@/store/tx'
 import { can, pageTitle } from '@/store/workspace'
 import type { Op, Option, Page, Prop, PropType } from '@/types'
@@ -16,7 +17,8 @@ export const isEditable = (p: Prop) => !READONLY.has(p.type) && !isLocked(p)
 /** 能设「列权限」的列类型，和服务端 LIMITABLE 一致 */
 export const canLimit = (t: PropType) => t !== 'title' && (!READONLY.has(t) || ['button', 'formula', 'rollup'].includes(t))
 export const limitText = (p: Prop) => (p.config.restrict === 'hidden' ? t('其他人看不到') : p.config.restrict ? t('只有能改结构的人能改') : '')
-export const rawOf = (r: Page, p: Prop): any => (p.type === 'title' ? r.title : r.props?.[p.id])
+/** r 可以是合并进来的条目，也可以是它的原始记录：都按 p 所在的表来看 */
+export const rawOf = (r: Page, p: Prop): any => (p.type === 'title' ? r.title : asRow(r, p.database_id).props?.[p.id])
 
 export const setOp = (id: string, p: Prop, v: any): Op => (p.type === 'title' ? { op: 'page.update', id, set: { title: String(v ?? '') } } : { op: 'page.props', id, set: { [p.id]: blank(v) ? null : v } })
 const blank = (v: any) => v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && !v.length)
@@ -56,9 +58,10 @@ export function setMany(changes: { id: string; p: Prop; v: any }[], extra: Op[] 
 export const newOption = (p: Prop, name: string, used = options(p).length): Option => ({ id: shortId(), name: name.trim().slice(0, 100), color: AUTO_COLORS[used % AUTO_COLORS.length]!, ...(p.type === 'status' ? { group: 'todo' as const } : {}) })
 /** 把选项改成 list 的样子。只提交真正变了的部分：别人同时新建的选项不会被整表覆盖掉。 */
 export function optionsOp(p: Prop, list: Option[]): Op[] {
-  const old = new Map(options(p).map((o) => [o.id, o])), now = new Set(list.map((o) => o.id))
-  const upsert = list.filter((o) => JSON.stringify(o) !== JSON.stringify(old.get(o.id))), remove = [...old.keys()].filter((i) => !now.has(i))
-  const order = [...old.keys()].filter((i) => now.has(i)).join() === list.filter((o) => old.has(o.id)).map((o) => o.id).join() ? undefined : list.map((o) => o.id)
+  // p 里可能补进了别的表才有的选项：没改动就不搬过来，删除和排序也只管自己的
+  const old = new Map(options(p).map((o) => [o.id, o])), now = new Set(list.map((o) => o.id)), live = dbs.get(p.database_id)?.props.get(p.id), own = new Set(options(live ?? p).map((o) => o.id))
+  const upsert = list.filter((o) => JSON.stringify(o) !== JSON.stringify(old.get(o.id))), remove = [...old.keys()].filter((i) => !now.has(i) && own.has(i))
+  const order = [...old.keys()].filter((i) => now.has(i)).join() === list.filter((o) => old.has(o.id)).map((o) => o.id).join() ? undefined : list.map((o) => o.id).filter((i) => own.has(i) || upsert.some((o) => o.id === i))
   return upsert.length || remove.length || order ? [{ op: 'prop.options', database_id: p.database_id, id: p.id, ...(upsert.length ? { upsert } : {}), ...(remove.length ? { remove } : {}), ...(order ? { order } : {}) }] : []
 }
 

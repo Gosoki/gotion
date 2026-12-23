@@ -9,6 +9,7 @@ import { clamp, mod } from '@/lib/util'
 import { dragPages, draggedPages, endDrag } from '@/layout/drag'
 import { uploadFile } from '@/store/files'
 import { isLocked, rec } from '@/store/records'
+import { asRow, lacks } from '@/store/sources'
 import { commit, together } from '@/store/tx'
 import { isMobile, openMenu, toast, toastError, type MenuItem } from '@/store/ui'
 import type { Op, Page, Prop, PropType } from '@/types'
@@ -23,6 +24,7 @@ import { PROP_ICONS } from './icons'
 import LinkMenu from './LinkMenu.vue'
 import { Draft } from './links'
 import PropPanel from './PropPanel.vue'
+import { askColumn } from './addCols'
 import { rowMenu } from './rowMenu'
 import TableRow, { type Col } from './TableRow.vue'
 import ValueEditor from './ValueEditor.vue'
@@ -187,10 +189,22 @@ function start(initial?: string) {
   const a = active.value
   if (!a || !db.writable.value) return
   const p = a.col.p, r = range.value!
-  if (p.type === 'checkbox') { setValue(a.item.row!.id, p, !rawOf(a.item.row!, p)); return }
+  if (p.type === 'checkbox' && !lacks(a.item.row!, p)) { setValue(a.item.row!.id, p, !rawOf(a.item.row!, p)); return }
   if (p.type === 'formula' && db.structural.value && initial === undefined) { const el = cellEl(r.r, r.c); if (el) pop.value = { el, item: a.item, p }; return }
   if (isLocked(p)) { toast(t('「{name}」只有能改结构的人能改', { name: p.name })); return }
   if (!isEditable(p)) return
+  if (lacks(a.item.row!, p)) {
+    const typed = catcher.value!.value, id = a.item.row!.id
+    catcher.value!.value = ''
+    // 点提示上的按钮会让格子失去选中，先选回来再接着写
+    askColumn(a.item.row!, p, () => {
+      const n = nav.value.findIndex((x) => x.row!.id === id), i = cols.value.findIndex((x) => x.p.id === p.id)
+      if (n < 0 || i < 0) return
+      select(n, i)
+      void nextTick(() => nextTick(() => { catcher.value!.value = typed; start(initial) }))
+    })
+    return
+  }
   anc.value = cur.value
   if (TEXTY.has(p.type)) {
     high.value = 0
@@ -230,7 +244,8 @@ function stop(save = true) {
   if (val !== undefined) { setValue(id, p, val); return }
   // 不丢掉写下的内容：类型是猜的就整列退回文本，是人定的就问一句
   const asText = () => commit([{ op: 'prop.convert', database_id: db.id, id: p.id, type: 'text', config: {} }, { op: 'page.props', id, set: { [p.id]: s } }], { label: t('改成文本列') })
-  if (p.config.auto && db.structural.value) void asText()
+  if (a.item.row!.from) toast(t('「{s}」不是有效的数字', { s: s.slice(0, 20) }), { kind: 'error' })
+  else if (p.config.auto && db.structural.value) void asText()
   else toast(t('「{s}」不是有效的数字', { s: s.slice(0, 20) }), { kind: 'error', ...(db.structural.value ? { ms: 8000, action: { label: t('改成文本列并记下'), run: () => void asText() } } : {}) })
 }
 function closePop(focus = true) { pop.value = null; if (focus) void nextTick(() => catcher.value?.focus({ preventScroll: true })) }
@@ -510,21 +525,22 @@ function drop(e: DragEvent) {
   e.preventDefault()
   e.stopPropagation()
   endDrag()
-  const target = items.value.find((x) => x.key === at.key), g = target?.g, mine = ids.filter((i) => rec.get(i)?.db_id === db.id), foreign = ids.filter((i) => rec.get(i)?.db_id !== db.id && i !== db.id)
+  const target = items.value.find((x) => x.key === at.key), g = target?.g, as = (i: string) => { const r = rec.get(i); return r && asRow(r, db.id) }, mine = ids.filter((i) => as(i)?.db_id === db.id), foreign = ids.filter((i) => as(i)?.db_id !== db.id && i !== db.id)
   if (!target) return
   const ops: Op[] = []
   if (at.side === 'inside' && target.k === 'row' && sub.value) { setMany(mine.map((id) => ({ id, p: db.d.props.get(sub.value!.parent)!, v: [target.row!.id] })), [], t('设为子项')); reveal(target.row!.id); return }
   let lo: string | null = null, hi: string | null = null
   if (target.k === 'row') {
-    const l = nav.value.filter((x) => x.g?.key === g?.key && !ids.includes(x.row!.id)), i = l.findIndex((x) => x.key === target.key)
+    const l = nav.value.filter((x) => x.g?.key === g?.key && !x.row!.from && !ids.includes(x.row!.id)), i = l.findIndex((x) => x.key === target.key)
     const a = at.side === 'before' ? l[i - 1] : l[i], b = at.side === 'before' ? l[i] : l[i + 1]
     lo = a?.row!.position ?? null; hi = b?.row!.position ?? null
     if (lo && hi && lo >= hi) hi = null
-  } else lo = g?.rows.at(-1)?.position ?? null
+  } else lo = g?.rows.filter((r) => !r.from).at(-1)?.position ?? null
   const pos = posSequence(ids.length, lo, hi)
   const val = g && g.value !== undefined ? { [g.prop.id]: g.value } : null
-  mine.forEach((id) => { ops.push({ op: 'page.update', id, set: { position: pos[ids.indexOf(id)] } }); if (val && JSON.stringify(rec.get(id)?.props?.[g!.prop.id] ?? null) !== JSON.stringify(g!.value)) ops.push({ op: 'page.props', id, set: val }) })
+  mine.forEach((id) => { if (!as(id)!.from) ops.push({ op: 'page.update', id, set: { position: pos[ids.indexOf(id)] } }); if (val && JSON.stringify(as(id)!.props?.[g!.prop.id] ?? null) !== JSON.stringify(g!.value)) ops.push({ op: 'page.props', id, set: val }) })
   foreign.forEach((id) => ops.push({ op: 'page.move', id, db_id: db.id, position: pos[ids.indexOf(id)] }, ...(val ? [{ op: 'page.props', id, set: val }] : [])))
+  if (!ops.length) { toast(t('合并进来的条目按它自己那张表的顺序排，可以用排序来调整')); return }
   void commit(ops, { label: t('移动行') })
   if (c.value.sorts?.length && mine.length && target.k === 'row') toast(t('当前按属性排序，手动顺序不会显示'), { action: { label: t('清除排序'), run: () => db.set({ sorts: undefined }) } })
 }

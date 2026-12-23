@@ -1,5 +1,5 @@
 /** 命令面板里可执行的全部动作。新增功能时在这里登记一条，键盘用户就能用到。 */
-import { Archive, ALargeSmall, CalendarDays, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Merge, Moon, Package, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users, Waypoints } from '@lucide/vue'
+import { Archive, ALargeSmall, CalendarDays, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, Layers, LayoutTemplate, Link2, Lock, LogOut, Merge, Moon, Package, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users, Waypoints } from '@lucide/vue'
 import { VIEW_ICONS } from '@/database/icons'
 import { LOCALES, t } from '@/lib/i18n'
 import { copyText, download, keyLabel } from '@/lib/util'
@@ -51,6 +51,7 @@ export function commands(): Command[] {
     { id: 'new', icon: FilePlus2, label: t('新页面'), hint: keyLabel('alt+n'), words: 'new page create', run: () => openPage(createPage()) },
     p && p.kind === 'page' && can(id, 'edit') && { id: 'sub', icon: FilePlus2, label: t('在当前页面下新建子页面'), words: 'subpage child', run: () => openPage(createPage({ parent_id: id })) },
     ...(['table', 'board', 'calendar', 'timeline', 'gallery', 'list'] as ViewType[]).map((v) => ({ id: 'new-' + v, icon: VIEW_ICONS[v], label: t('新建数据库：{view}', { view: viewLabel(v) }), words: `new database ${v}`, run: () => { const o = databaseOp({ view: v }); void commit(o, { label: t('新建数据库') }); openPage(o.id) } })),
+    { id: 'collect', icon: Layers, label: t('新建合集：几张表放在一起'), words: 'collection merge union tables heji hebing まとめ', run: () => { panels.collect = true } },
     { id: 'tpl', icon: LayoutTemplate, label: t('从模板新建…'), words: 'template', run: () => { panels.templates = {} } },
     { id: 'import', icon: Upload, label: t('导入…'), words: 'import csv markdown notion', run: () => { panels.importer = {} } },
   ])

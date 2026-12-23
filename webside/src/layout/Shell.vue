@@ -26,6 +26,7 @@ const AskDialog = defineAsyncComponent(() => import('@/ai/AskDialog.vue'))
 const TemplatesDialog = defineAsyncComponent(() => import('./TemplatesDialog.vue'))
 const ImportDialog = defineAsyncComponent(() => import('./ImportDialog.vue'))
 const CaptureDialog = defineAsyncComponent(() => import('./CaptureDialog.vue'))
+const CollectDialog = defineAsyncComponent(() => import('./CollectDialog.vue'))
 const ClipDialog = defineAsyncComponent(() => import('./ClipDialog.vue'))
 const HistoryDialog = defineAsyncComponent(() => import('./HistoryDialog.vue'))
 const PersonCard = defineAsyncComponent(() => import('@/ui/PersonCard.vue'))
@@ -114,6 +115,7 @@ watch(unread, (n) => { if ('setAppBadge' in navigator) void (n ? navigator.setAp
     <TemplatesDialog v-if="panels.templates" :place="panels.templates" @close="panels.templates = null" />
     <ImportDialog v-if="panels.importer" :place="panels.importer" @close="panels.importer = null" />
     <CaptureDialog v-if="panels.capture && ws.loaded" @close="panels.capture = false" />
+    <CollectDialog v-if="panels.collect" @close="panels.collect = false" />
     <ClipDialog v-if="panels.clip && ws.loaded" :from="panels.clip" @close="panels.clip = null" />
     <MergeDialog v-if="panels.merge" :db="panels.merge.db" :ids="panels.merge.ids" @close="panels.merge = null" />
     <ChangesDialog v-if="panels.history && rec.get(panels.history)?.kind === 'database'" :id="panels.history" @close="panels.history = null" />

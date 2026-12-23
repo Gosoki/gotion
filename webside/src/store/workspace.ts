@@ -140,9 +140,9 @@ function applyDatabase(id: string, b: { page?: Page; props: Prop[]; views: View[
   b.rows.forEach(putPage)
 }
 /** 组件使用：加载 + 订阅实时更新，返回清理函数。 */
-export function useDatabase(id: string): () => void {
+export function useDatabase(id: string, quiet = false): () => void {
   const off = subscribe(`db:${id}`)
-  loadDatabase(id).catch(toastError)
+  loadDatabase(id).catch(quiet ? () => {} : toastError)
   return off
 }
 

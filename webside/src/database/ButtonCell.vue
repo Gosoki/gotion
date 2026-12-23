@@ -17,6 +17,6 @@ async function run() {
 }
 </script>
 
-<template><button class="btn sm" :disabled="busy || isLocked(prop)" @click.stop="run"><Zap :size="13" /><span class="ellipsis">{{ prop.config.label || prop.name }}</span></button></template>
+<template><button v-if="!row.from" class="btn sm" :disabled="busy || isLocked(prop)" @click.stop="run"><Zap :size="13" /><span class="ellipsis">{{ prop.config.label || prop.name }}</span></button></template>
 
 <style scoped>.btn { height: 24px; max-width: 100%; }</style>

@@ -6,8 +6,9 @@ import { addDays, addMonths, DAY, fmt, formatDate, formatDay, parseDate, startOf
 import { placeName } from '@/lib/geo'
 import { localeTag, t } from '@/lib/i18n'
 import { backlinksOf } from '@/store/backlinks'
-import { dbRows, dbs, dbState, member, rec, type DbState } from '@/store/records'
+import { dbs, dbState, member, rec, type DbState } from '@/store/records'
 import { session } from '@/store/session'
+import { rowsOf, strayOption } from '@/store/sources'
 import { prefs } from '@/store/ui'
 import { loadDatabase, page, pageTitle } from '@/store/workspace'
 import type { FilterGroup, FilterNode, FilterRule, Option, Page, Prop, PropType, SortRule, ViewConfig } from '@/types'
@@ -18,7 +19,7 @@ import { isDate, isEmpty, mkDate, num, run, text, toDate, truthy, type FDate, ty
 const person = (id: string): Val => { const m = member(id); return m ? { $: 'person', id, name: m.name, email: m.email } : { $: 'person', id, name: t('已离开的成员'), email: '' } }
 const asPage = (id: string): FPage | null => { const p = page(id); return p && !p.trashed_at ? { $: 'page', id, title: pageTitle(p) } : null }
 export const options = (p: Prop): Option[] => p.config.options ?? []
-export const optionOf = (p: Prop, id: string): Option | undefined => options(p).find((o) => o.id === id)
+export const optionOf = (p: Prop, id: string): Option | undefined => (id ? options(p).find((o) => o.id === id) ?? strayOption(p, id) : undefined)
 const requested = new Set<string>()
 /** 关联到的数据库还没加载时触发加载；加载完成后响应式地重新计算 */
 export function ensureDb(id: string | undefined): DbState | undefined {
@@ -46,7 +47,7 @@ export function valueOf(row: Page, p: Prop): Val {
     case 'updated_time': return mkDate(new Date(row.updated_at))
     case 'created_by': return person(row.created_by)
     case 'updated_by': return person(row.updated_by)
-    case 'unique_id': return row.num ?? null
+    case 'unique_id': return row.from && !uniqueId(row, p) ? null : row.num ?? null
     case 'formula': return formula(row, p)
     case 'rollup': return rollup(row, p)
     case 'button': return null
@@ -56,6 +57,8 @@ export function valueOf(row: Page, p: Prop): Val {
   }
 }
 export function propByRef(d: DbState | undefined, ref: string): Prop | undefined { return d?.props.get(ref) ?? [...(d?.props.values() ?? [])].find((x) => !x.deleted_at && x.name === ref) }
+/** 条目原本所在的表 */
+export const tableOf = (id: string): Val => { const d = rec.get(id)?.db_id; return d ? asPage(d) : null }
 /** 错误以 { error } 抛给单元格显示，不影响其他列 */
 export function formula(row: Page, p: Prop): Val {
   if (!p.config.expression) return null
@@ -63,7 +66,7 @@ export function formula(row: Page, p: Prop): Val {
   depth++
   try {
     return run(p.config.expression, {
-      now: () => new Date(), weekStart: prefs.weekStart, id: () => row.id,
+      now: () => new Date(), weekStart: prefs.weekStart, id: () => row.id, table: (pg) => tableOf(pg?.id ?? row.id),
       prop: (ref, pg) => {
         const r = pg ? rec.get(pg.id) : row
         if (!r?.db_id) return pg && (ref === 'title' || ref === 'Name') ? pageTitle(r) : null
@@ -117,7 +120,11 @@ export function formatNumber(n: number, c: Record<string, any> = {}): string {
 }
 const nfs = new Map<string, Intl.NumberFormat>()
 const nf = (o: Intl.NumberFormatOptions) => { const k = localeTag() + JSON.stringify(o); let f = nfs.get(k); if (!f) nfs.set(k, (f = new Intl.NumberFormat(localeTag(), o))); return f }
-export const uniqueId = (row: Page, p: Prop) => (row.num ? `${p.config.prefix ? p.config.prefix + '-' : ''}${row.num}` : '')
+/** 合并进来的条目用它自己那张表的编号，免得和本表的撞号 */
+export const uniqueId = (row: Page, p: Prop) => {
+  const own = row.from ? [...(dbs.get(row.from)?.props.values() ?? [])].find((x) => x.type === 'unique_id' && !x.deleted_at) : p
+  return row.num && own ? `${own.config.prefix ? own.config.prefix + '-' : ''}${row.num}` : ''
+}
 /** 任意单元格的纯文本：复制、搜索、卡片摘要都用它 */
 export function display(row: Page, p: Prop): string {
   if (p.type === 'unique_id') return uniqueId(row, p)
@@ -155,7 +162,7 @@ export function resultKind(p: Prop): string {
   if (p.type === 'rollup' && !['show_original', 'show_unique', 'earliest', 'latest'].includes(p.config.fn)) return 'number'
   const d = dbs.get(p.database_id)
   if (!d) return 'text'
-  for (const r of dbRows(d).slice(0, 60)) {
+  for (const r of rowsOf(d).slice(0, 60)) {
     const v = safeValue(r, p), x = Array.isArray(v) ? v[0] : v
     if (x === undefined || isEmpty(x ?? null)) continue
     const k = typeof x === 'number' ? 'number' : typeof x === 'boolean' ? 'boolean' : isDate(x!) ? 'date' : 'text'
@@ -418,7 +425,7 @@ export function showCalc(fn: string, v: Val, p: Prop): string {
 export function viewRows(d: DbState, c: ViewConfig, quick = '', live: { filter?: FilterGroup; sorts?: SortRule[] } = {}): Page[] {
   const q = quick.trim().toLowerCase(), f = live.filter ?? c.filter, props = d.props
   const text = q ? [...props.values()].filter((p) => !p.deleted_at && p.type !== 'button') : []
-  const rows = dbRows(d).filter((r) => !r.is_template && (c.archived || !r.archived_at) && (!f || matches(r, f, props)) && (!q || text.some((p) => display(r, p).toLowerCase().includes(q))))
+  const rows = rowsOf(d).filter((r) => !r.is_template && (c.archived || !r.archived_at) && (!f || matches(r, f, props)) && (!q || text.some((p) => display(r, p).toLowerCase().includes(q))))
   return sortRows(rows, live.sorts ?? c.sorts, props)
 }
 export const isMe = (id: string) => id === session.user?.id

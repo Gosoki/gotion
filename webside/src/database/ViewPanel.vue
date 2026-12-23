@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 视图设置：布局、属性、分组、打开方式……一个面板里逐级进入。 */
-import { Archive, ArrowDownUp, ArrowLeft, CalendarPlus, Check, ChevronRight, Copy, Eye, Group as GroupIcon, LayoutTemplate, Link2, ListFilter, ListTree, Lock, PaintBucket, PanelRight, PanelTop, Plus, Rows3, SlidersHorizontal, Trash2, Zap } from '@lucide/vue'
+import { Archive, ArrowDownUp, ArrowLeft, CalendarPlus, Check, ChevronRight, Copy, Eye, Group as GroupIcon, Layers, LayoutTemplate, Link2, ListFilter, ListTree, Lock, PaintBucket, PanelRight, PanelTop, Plus, Rows3, SlidersHorizontal, Trash2, Zap } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { COLORS, colorName } from '@/lib/colors'
 import { t } from '@/lib/i18n'
@@ -8,18 +8,21 @@ import { newId, posBetween, shortId } from '@/lib/ids'
 import { copyText, download } from '@/lib/util'
 import { pageUrl } from '@/store/nav'
 import { dbState, dbViews } from '@/store/records'
+import { sourcesOf } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { session } from '@/store/session'
 import { panels, prefs, toast } from '@/store/ui'
-import { can, canExport, viewLabel } from '@/store/workspace'
+import { can, canExport, pageTitle, viewLabel } from '@/store/workspace'
 import type { Op, ViewConfig, ViewType, Widget } from '@/types'
 import CalendarFeed from './CalendarFeed.vue'
+import { csvOf } from './collect'
 import { defaultConfig, useDb } from './ctx'
 import { countRules, GROUPABLE, kindOf, OPS } from './engine'
 import FilterGroupEditor from './FilterGroupEditor.vue'
 import { PROP_ICONS, VIEW_ICONS } from './icons'
 import PropPanel from './PropPanel.vue'
 import PropsList from './PropsList.vue'
+import SourcesPanel from './SourcesPanel.vue'
 
 const db = useDb()
 const emit = defineEmits<{ close: []; filter: []; sort: []; automations: [] }>()
@@ -28,7 +31,7 @@ const stack = ref<string[]>(props.start ? [props.start] : []), at = computed(() 
 const go = (p: string) => stack.value.push(p)
 const c = db.config, v = db.view, T = db.type
 const TYPES = (['table', 'board', 'list', 'gallery', 'calendar', 'timeline', 'map', 'chart', 'dashboard', 'form', 'feed'] as ViewType[]).filter((x) => !db.tile || !['dashboard', 'form'].includes(x))
-const TITLE = computed<Record<string, string>>(() => ({ layout: t('布局'), props: t('属性'), group: t('分组'), subgroup: t('二级分组'), colors: t('条件配色'), db: t('数据库'), feed: t('订阅到日历') }))
+const TITLE = computed<Record<string, string>>(() => ({ layout: t('布局'), props: t('属性'), group: t('分组'), subgroup: t('二级分组'), colors: t('条件配色'), db: t('数据库'), sources: t('合并别的表'), feed: t('订阅到日历') }))
 const val = (e: Event) => (e.target as HTMLInputElement).value
 const groupProps = computed(() => db.props.value.filter((p) => GROUPABLE.includes(p.type) && (T.value !== 'board' || !['title', 'text', 'url', 'email', 'phone'].includes(p.type))))
 const group = computed(() => (c.value.group ? db.d.props.get(c.value.group.prop) : undefined)), dates = computed(() => db.props.value.filter((p) => ['date', 'created_time', 'updated_time', 'formula', 'rollup'].includes(p.type)))
@@ -67,6 +70,12 @@ const modes = computed(() => [['side', t('侧边预览')], ['center', t('居中�
 async function link() { await copyText(`${pageUrl(db.id)}?v=${v.value!.id}`); toast(t('链接已复制')) }
 /** 订阅只支持真正的日期属性：公式和创建时间是在浏览器里算的 */
 const feedProp = computed(() => { const x = T.value === 'calendar' && session.user ? db.d.props.get(c.value.date ?? '') : undefined; return x?.type === 'date' ? x : undefined })
+function exportCsv() {
+  if (!sourcesOf(db.id).length) { download(`/api/pages/${db.id}/export?format=csv`); return }
+  const url = URL.createObjectURL(new Blob([csvOf(db.rows.value, db.props.value)], { type: 'text/csv' }))
+  download(url, `${pageTitle(db.page.value)}.csv`)
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
 const canLock = computed(() => can(db.id, 'edit'))
 </script>
 
@@ -84,6 +93,7 @@ const canLock = computed(() => can(db.id, 'edit'))
       <button v-if="!['chart', 'form', 'feed', 'dashboard'].includes(T)" class="opt" @click="go('colors')"><PaintBucket :size="16" /><span>{{ t('条件配色') }}</span><em>{{ c.colors?.length || '' }}</em><ChevronRight :size="14" /></button>
       <template v-if="db.structural.value">
         <button class="opt" @click="emit('automations'); emit('close')"><Zap :size="16" /><span>{{ t('自动化') }}</span><ChevronRight :size="14" /></button>
+        <button class="opt" @click="go('sources')"><Layers :size="16" /><span>{{ t('合并别的表') }}</span><em>{{ sourcesOf(db.id).length ? t('{n} 张', { n: sourcesOf(db.id).length }) : '' }}</em><ChevronRight :size="14" /></button>
         <button class="opt" @click="go('db')"><SlidersHorizontal :size="16" /><span>{{ t('数据库') }}</span><em>{{ t('子项、锁定、导入导出') }}</em><ChevronRight :size="14" /></button>
       </template>
       <div class="divider" />
@@ -146,13 +156,14 @@ const canLock = computed(() => can(db.id, 'edit'))
       <button class="opt" @click="addRule"><Plus :size="16" /><span>{{ t('添加规则') }}</span></button>
     </template>
 
+    <SourcesPanel v-else-if="at === 'sources'" />
     <template v-else-if="at === 'db'">
       <button role="switch" :aria-checked="!!(s.subitems)" class="opt" @click="toggleSub"><ListTree :size="16" /><span>{{ t('子项') }}</span><i class="switch" :class="{ on: s.subitems }" /></button>
       <button role="switch" :aria-checked="!!(s.locked)" v-if="canLock" class="opt" @click="setting({ locked: s.locked ? null : true }); emit('close')"><Lock :size="16" /><span>{{ t('锁定结构') }}</span><i class="switch" :class="{ on: s.locked }" /></button>
       <label class="opt"><PanelRight :size="16" /><span>{{ t('条目默认打开方式') }}</span><select class="input sm" :value="s.open_in ?? 'side'" @change="setting({ open_in: val($event) })"><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
       <label class="opt"><PanelTop :size="16" /><span>{{ t('视图标签') }}</span><select class="input sm" :value="s.tabs ?? ''" @change="setting({ tabs: val($event) || null })"><option value="">{{ t('图标和文字') }}</option><option value="text">{{ t('仅文字') }}</option><option value="icon">{{ t('仅图标') }}</option></select></label>
       <button class="opt" @click="panels.importer = { parent_id: db.id }; emit('close')"><LayoutTemplate :size="16" /><span>{{ t('导入 CSV 到此数据库') }}</span></button>
-      <button v-if="canExport()" class="opt" @click="download(`/api/pages/${db.id}/export?format=csv`)"><Copy :size="16" /><span>{{ t('导出 CSV') }}</span></button>
+      <button v-if="canExport()" class="opt" @click="exportCsv"><Copy :size="16" /><span>{{ t('导出 CSV') }}</span></button>
     </template>
   </div>
 </template>

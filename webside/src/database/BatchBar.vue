@@ -15,11 +15,11 @@ import Popover from '@/ui/Popover.vue'
 import { useDb } from './ctx'
 import { PROP_ICONS } from './icons'
 import PropInput from './PropInput.vue'
-import { isEditable, setValue } from './values'
+import { isEditable, rawOf, setValue } from './values'
 
 const p = defineProps<{ ids: string[] }>(), emit = defineEmits<{ clear: [] }>()
 const db = useDb(), editing = ref<{ prop: Prop; el: Element; v: any } | null>(null)
-const pick = (e: MouseEvent) => { const el = e.currentTarget as Element; openMenu(e, db.props.value.filter((x) => isEditable(x) && x.type !== 'title').map((x) => ({ icon: PROP_ICONS[x.type], label: x.name, run: () => { const vals = p.ids.map((i) => JSON.stringify(rec.get(i)?.props?.[x.id] ?? null)); editing.value = { prop: x, el, v: vals.every((v) => v === vals[0]) ? JSON.parse(vals[0]!) : null } } })), { search: true, placement: 'top-start' }) }
+const pick = (e: MouseEvent) => { const el = e.currentTarget as Element; openMenu(e, db.props.value.filter((x) => isEditable(x) && x.type !== 'title').map((x) => ({ icon: PROP_ICONS[x.type], label: x.name, run: () => { const vals = p.ids.map((i) => JSON.stringify((rec.has(i) ? rawOf(rec.get(i)!, x) : null) ?? null)); editing.value = { prop: x, el, v: vals.every((v) => v === vals[0]) ? JSON.parse(vals[0]!) : null } } })), { search: true, placement: 'top-start' }) }
 function apply(v: any) { editing.value!.v = v; setValue(p.ids, editing.value!.prop, v) }
 function duplicate() { void commit(p.ids.map((id) => ({ op: 'page.duplicate', id, new_id: newId() })), { label: t('复制 {n} 项', { n: p.ids.length }) }); emit('clear') }
 async function links() { await copyText(p.ids.map((i) => pageUrl(i)).join('\n')); toast(t('链接已复制')) }

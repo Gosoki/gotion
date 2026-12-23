@@ -13,6 +13,8 @@ export interface Env {
   now: () => Date
   weekStart: number
   id: () => string
+  /** 条目所在的表 */
+  table: (page?: FPage) => Val
 }
 type Scope = { env: Env; vars: Record<string, Val>; steps: { n: number } }
 const isO = (v: Val, t: string): boolean => !!v && typeof v === 'object' && !Array.isArray(v) && v.$ === t
@@ -124,7 +126,7 @@ const FN: Record<string, (a: Val[], s: Scope) => Val> = {
   dateBetween: (a) => (isEmpty(a[0]!) || isEmpty(a[1]!) ? null : between(D(a[0]!), D(a[1]!), text(a[2] ?? 'days'))), dateRange: (a) => mkDate(D(a[0]!), asDate(a[0]!).time, D(a[1]!)), dateStart: (a) => (isEmpty(a[0]!) ? null : mkDate(D(a[0]!), asDate(a[0]!).time)), dateEnd: (a) => (isEmpty(a[0]!) ? null : mkDate((a[0] as FDate).end ?? D(a[0]!), asDate(a[0]!).time)),
   formatDate: (a) => (isEmpty(a[0]!) ? '' : formatPattern(D(a[0]!), text(a[1] ?? 'YYYY-MM-DD'))), parseDate: (a) => { const s = text(a[0]!), d = pd(s); return s && !Number.isNaN(d.getTime()) ? mkDate(d, s.includes('T')) : null }, startOfWeek: (a, s) => (isEmpty(a[0]!) ? null : mkDate(startOfWeek(D(a[0]!), s.env.weekStart), false)),
   at: (a) => list(a[0]!).at(num(a[1]!)) ?? null, first: (a) => list(a[0]!)[0] ?? null, last: (a) => list(a[0]!).at(-1) ?? null, slice: (a) => list(a[0]!).slice(num(a[1]!), a[2] === undefined ? undefined : num(a[2])), reverse: (a) => [...list(a[0]!)].reverse(), includes: (a) => list(a[0]!).some((x) => equal(x, a[1]!)),
-  unique: (a) => { const o: Val[] = []; for (const x of list(a[0]!)) if (!o.some((y) => equal(x, y))) o.push(x); return o }, flat: (a) => flat(list(a[0]!)), count: (a) => list(a[0]!).filter((x) => !isEmpty(x)).length, id: (a, s) => (isO(a[0] ?? null, 'page') ? (a[0] as FPage).id : s.env.id()),
+  unique: (a) => { const o: Val[] = []; for (const x of list(a[0]!)) if (!o.some((y) => equal(x, y))) o.push(x); return o }, flat: (a) => flat(list(a[0]!)), count: (a) => list(a[0]!).filter((x) => !isEmpty(x)).length, id: (a, s) => (isO(a[0] ?? null, 'page') ? (a[0] as FPage).id : s.env.id()), table: (a, s) => s.env.table(isO(a[0] ?? null, 'page') ? (a[0] as FPage) : undefined),
   name: (a) => (Array.isArray(a[0]) ? a[0].map(text) : text(a[0]!)), email: (a) => { const f = (v: Val) => (isO(v, 'person') ? (v as FPerson).email : ''); return Array.isArray(a[0]) ? a[0].map(f) : f(a[0]!) },
 }
 FN.average = FN.mean!

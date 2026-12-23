@@ -14,6 +14,10 @@ export interface PageSettings {
   open_in?: 'side' | 'center' | 'full'
   default_template?: string
   subitems?: { parent: string; child: string }
+  /** 数据库：把别的表的条目合并进来看。map 是手动指定的对应（本表列 id → 那张表的列 id） */
+  sources?: { db: string; map?: Record<string, string> }[]
+  /** 合并了别的表时，新条目默认放进哪张表；不填就是这张表 */
+  new_in?: string
   /** 视图标签只显示图标或只显示文字；默认都显示 */
   tabs?: 'icon' | 'text'
   /** 数据库：条目规则。by 是某个人员属性的 id 或 created_by；restrict 时不能改结构的人只看得到命中的条目 */
@@ -26,6 +30,8 @@ export interface Page {
   workspace_id: string
   parent_id: string | null
   db_id?: string
+  /** 合并进来的条目：原本住在哪张表。只在本地翻译时加上，见 store/sources */
+  from?: string
   kind: 'page' | 'database'
   title: string
   icon?: string

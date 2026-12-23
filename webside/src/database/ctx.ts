@@ -5,6 +5,7 @@ import { t } from '@/lib/i18n'
 import { newId, posBetween, shortId } from '@/lib/ids'
 import { clickMode, openPage, peekOrder, type OpenMode } from '@/store/nav'
 import { dbState, dbViews, liveProps, rec, type DbState } from '@/store/records'
+import { asRow, mergedProps, sourcesOf } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { can, defaultOptions, viewLabel } from '@/store/workspace'
 import type { FilterGroup, FilterRule, Op, Page, Prop, PropType, View, ViewConfig, ViewType } from '@/types'
@@ -12,7 +13,7 @@ import { defaultsFrom, groupRows, hasActive, isGroup, matches, sortRows, viewRow
 import { withSubs } from './tree'
 
 export interface NewProp { name?: string; config?: any; after?: string; before?: string; show?: boolean }
-export interface NewRow { values?: Record<string, any>; title?: string; group?: Group; subgroup?: Group; after?: Page; before?: Page; top?: boolean; template?: string | null; open?: boolean | OpenMode; parent?: string }
+export interface NewRow { values?: Record<string, any>; title?: string; group?: Group; subgroup?: Group; after?: Page; before?: Page; top?: boolean; template?: string | null; open?: boolean | OpenMode; parent?: string; /** 放进合并的哪张表 */ into?: string }
 export interface DbCtx {
   id: string; host: string | null; full: boolean; d: DbState; tile?: Tile | null
   page: ComputedRef<Page | undefined>
@@ -57,7 +58,10 @@ export const defaultConfig = (type: ViewType, props: Prop[]): ViewConfig => {
 }
 
 export function createDb(o: { id: string; host?: string | null; full?: boolean; editable: () => boolean; openMode: () => OpenMode; tile?: Tile | null }): DbCtx {
-  const d = dbState(o.id), router = useRouter(), host = o.host ?? null
+  const real = dbState(o.id), merged = computed(() => mergedProps(real))
+  // 合并了别的表时，选项里要补上它们才有的；其余照旧
+  const d: DbState = { id: real.id, views: real.views, rows: real.rows, state: real.state, get props() { return merged.value } }
+  const router = useRouter(), host = o.host ?? null
   const page = computed(() => rec.get(o.id))
   // 引用块还没有自己的视图时，先借用原数据库的
   const views = computed(() => { const own = dbViews(d, host); return own.length || !host ? own : dbViews(d, null) })
@@ -90,7 +94,7 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
     const full = more.length ? { ...c, filter: { and: [...(c.filter ? [c.filter] : []), ...more] } } : c, up = page.value?.settings?.subitems?.parent
     const base = c.sub_show === 'parents' && up && !d.props.get(up)?.deleted_at ? withSubs(viewRows(d, full, quick.value), viewRows(d, { ...c, filter: undefined }), up) : viewRows(d, full, quick.value)
     if (!keep.value.size) return base
-    const have = new Set(base.map((r) => r.id)), extra = [...keep.value].map((i) => rec.get(i)).filter((r): r is Page => !!r && !r.trashed_at && !have.has(r.id))
+    const have = new Set(base.map((r) => r.id)), extra = [...keep.value].map((i) => rec.get(i)).filter((r): r is Page => !!r && !r.trashed_at && !have.has(r.id)).map((r) => asRow(r, o.id)).filter((r) => r.db_id === o.id)
     return extra.length ? sortRows([...base, ...extra], config.value.sorts, d.props) : base
   })
   const total = computed(() => rows.value.length)
@@ -118,7 +122,9 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
     return { [g.prop.id]: g.value }
   }
   function create(n: NewRow = {}): string {
-    const id = newId(), all = [...d.rows].map((x) => rec.get(x)).filter((x): x is Page => !!x)
+    const want = n.parent ? o.id : n.into ?? page.value?.settings?.new_in ?? o.id, into = want !== o.id && sourcesOf(o.id).some((s) => s.db === want) && can(want, 'content') ? want : o.id
+    if (into !== o.id || n.after?.from || n.before?.from) n = { ...n, after: undefined, before: undefined }
+    const id = newId(), all = [...dbState(into).rows].map((x) => rec.get(x)).filter((x): x is Page => !!x)
     let position: string
     if (n.after) { const next = rows.value[rows.value.findIndex((r) => r.id === n.after!.id) + 1]; position = posBetween(n.after.position, next && next.position > n.after.position ? next.position : null) } else if (n.before) { const prev = rows.value[rows.value.findIndex((r) => r.id === n.before!.id) - 1]; position = posBetween(prev && prev.position < n.before.position ? prev.position : null, n.before.position) } else if (n.top) position = posBetween(null, all.reduce<string | null>((m, r) => (m === null || r.position < m ? r.position : m), null))
     else position = posBetween(all.reduce<string | null>((m, r) => (m === null || r.position > m ? r.position : m), null), null)
@@ -127,9 +133,9 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
     const sub = page.value?.settings?.subitems
     if (n.parent && sub) vals[sub.parent] = [n.parent]
     for (const k of Object.keys(vals)) if (vals[k] === null || vals[k] === undefined || d.props.get(k)?.type === 'title') delete vals[k]
-    const tpl = n.template === null ? undefined : (n.template ?? page.value?.settings?.default_template)
+    const tpl = n.template === null ? undefined : (n.template ?? rec.get(into)?.settings?.default_template)
     keep.value = new Set([...keep.value, id])
-    void commit({ op: 'page.create', id, db_id: o.id, title: n.title ?? '', position, ...(Object.keys(vals).length ? { props: vals } : {}), ...(tpl && rec.get(tpl) ? { template_id: tpl } : {}) }, { label: t('新建行') })
+    void commit({ op: 'page.create', id, db_id: into, ...(into !== o.id ? { via: o.id } : {}), title: n.title ?? '', position, ...(Object.keys(vals).length ? { props: vals } : {}), ...(tpl && rec.get(tpl) ? { template_id: tpl } : {}) }, { label: t('新建行') })
     if (n.open) open(id, undefined, n.open === true ? undefined : n.open)
     return id
   }

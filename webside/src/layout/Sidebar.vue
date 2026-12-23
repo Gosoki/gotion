@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CalendarDays, ChevronDown, Database, Files, ChevronsLeft, ChevronsUpDown, Home, Inbox, LayoutTemplate, MoreHorizontal, Plus, Search, Settings, Sparkles, SquarePen, Trash2, Upload, UserPlus, Users, LogOut, Check, FilePlus2, Waypoints } from '@lucide/vue'
+import { CalendarDays, ChevronDown, Database, Files, ChevronsLeft, ChevronsUpDown, Home, Inbox, Layers, LayoutTemplate, MoreHorizontal, Plus, Search, Settings, Sparkles, SquarePen, Trash2, Upload, UserPlus, Users, LogOut, Check, FilePlus2, Waypoints } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, post, put } from '@/lib/api'
@@ -37,6 +37,7 @@ function newMenu(e: Event, place: { teamspace_id?: string }) {
   openMenu(e, [
     { icon: FilePlus2, label: t('新页面'), run: () => newPage(place) },
     { icon: Database, label: t('新数据库'), run: () => { const o = databaseOp(place); void commit(o, { label: t('新建数据库') }); openPage(o.id) } },
+    { icon: Layers, label: t('合集（几张表放在一起）'), run: () => { panels.collect = true } },
     { icon: LayoutTemplate, label: t('从模板新建…'), run: () => { panels.templates = place } },
     { icon: Upload, label: t('导入…'), run: () => { panels.importer = place } },
   ])

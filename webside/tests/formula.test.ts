@@ -3,7 +3,7 @@ import { mapProps } from '../src/database/formula/lang'
 import { formatPattern, run, text, type Env, type Val } from '../src/database/formula/run'
 
 const data: Record<string, Val> = { Price: 12.5, Qty: 4, Name: '苹果 Apple', Done: true, Empty: null, Tags: ['a', 'b', 'a'], Due: { $: 'date', start: new Date(2026, 0, 31), time: false }, Items: [{ $: 'page', id: 'p1', title: 'P1' }, { $: 'page', id: 'p2', title: 'P2' }] }
-const env: Env = { now: () => new Date(2026, 5, 15, 10, 30), weekStart: 1, id: () => 'me', prop: (n, pg) => { if (pg) return ({ p1: 10, p2: 32 } as Record<string, number>)[pg.id]!; if (!(n in data)) throw new Error('unknown_prop:' + n); return data[n]! } }
+const env: Env = { now: () => new Date(2026, 5, 15, 10, 30), weekStart: 1, table: () => null, id: () => 'me', prop: (n, pg) => { if (pg) return ({ p1: 10, p2: 32 } as Record<string, number>)[pg.id]!; if (!(n in data)) throw new Error('unknown_prop:' + n); return data[n]! } }
 const f = (s: string) => run(s, env)
 
 describe('公式', () => {

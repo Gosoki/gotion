@@ -1,0 +1,139 @@
+/**
+ * 合并别的表：一张表除了自己的条目，还能把别的表里的条目放进来一起看。
+ * 条目仍然住在原来的表里；这里只把它们「翻译」成本表的列（同名同类型自动对上，也可以手动指定），改动再翻译回去写到原处。
+ */
+import { computed, type ComputedRef } from 'vue'
+import type { Op, Option, Page, Prop, PropType } from '@/types'
+import { dbRows, dbs, dbState, liveProps, rec, type DbState } from './records'
+
+export interface Source { db: string; /** 手动指定的对应：本表的列 id → 那张表的列 id；空字符串表示不对应 */ map?: Record<string, string> }
+const CHOICE: PropType[] = ['select', 'multi_select', 'status']
+/** 从条目自己身上算出来的列，不用对应 */
+const OWN: PropType[] = ['title', 'formula', 'rollup', 'backlinks', 'button', 'unique_id', 'created_time', 'created_by', 'updated_time', 'updated_by']
+const norm = (s: string) => s.trim().toLowerCase()
+export const canMap = (p: Prop) => !OWN.includes(p.type)
+export const fits = (a: Prop, b: Prop) => a.type === b.type && (a.type !== 'relation' || a.config.database_id === b.config.database_id)
+
+export const sourcesOf = (id: string): Source[] => {
+  const l = rec.get(id)?.settings?.sources as Source[] | undefined
+  return Array.isArray(l) ? l.filter((s) => s.db !== id && !rec.get(s.db)?.trashed_at) : []
+}
+
+interface Pair { cols: Map<string, Prop>; /** 那边的选项 id → 这边的选项 id（名字相同算同一个） */ options: Map<string, Map<string, string>> }
+const pairs = new Map<string, ComputedRef<Pair>>(), NONE: Pair = { cols: new Map(), options: new Map() }
+/** 本表的每一列对应那张表的哪一列 */
+export function pairOf(here: string, there: string): Pair {
+  const k = `${here}/${there}`
+  let c = pairs.get(k)
+  if (!c) pairs.set(k, (c = computed(() => {
+    const a = dbs.get(here), b = dbs.get(there), map = sourcesOf(here).find((s) => s.db === there)?.map ?? {}
+    if (!a || !b) return NONE
+    const theirs = liveProps(b), out: Pair = { cols: new Map(), options: new Map() }, used = new Set<string>()
+    const mine = liveProps(a).filter(canMap)
+    const take = (p: Prop, x: Prop | undefined) => { if (!x || used.has(x.id) || !fits(p, x)) return; used.add(x.id); out.cols.set(p.id, x) }
+    for (const p of mine) if (map[p.id]) take(p, b.props.get(map[p.id]!))
+    for (const p of mine) if (map[p.id] === undefined) { const same = b.props.get(p.id); take(p, same && !same.deleted_at ? same : undefined) }
+    for (const p of mine) if (map[p.id] === undefined && !out.cols.has(p.id)) take(p, theirs.find((x) => !used.has(x.id) && norm(x.name) === norm(p.name) && fits(p, x)))
+    for (const p of mine) {
+      const x = out.cols.get(p.id)
+      if (!x || !CHOICE.includes(p.type)) continue
+      const ours = (p.config.options ?? []) as Option[], ids = new Set(ours.map((o) => o.id)), names = new Map(ours.map((o) => [norm(o.name), o.id])), m = new Map<string, string>()
+      for (const o of (x.config.options ?? []) as Option[]) { const hit = ids.has(o.id) ? undefined : names.get(norm(o.name)); if (hit) m.set(o.id, hit) }
+      out.options.set(p.id, m)
+    }
+    return out
+  })))
+  return c.value
+}
+
+const seen = new WeakMap<Page, { pair: Pair; at: number; row: Page }>()
+/** 把别的表里的一条看成这张表的一条。同一条记录、同样的对应关系只翻译一次。 */
+export function asRow(r: Page, here: string): Page {
+  if (!r.db_id || r.db_id === here || r.from) return r
+  const at = sourcesOf(here).findIndex((s) => s.db === r.db_id)
+  if (at < 0) return r
+  const pair = pairOf(here, r.db_id), old = seen.get(r)
+  if (old?.pair === pair && old.at === at) return old.row
+  const props: Record<string, any> = {}
+  for (const [id, x] of pair.cols) {
+    let v = r.props?.[x.id]
+    if (v === undefined && x.type === 'status') v = x.config.options?.[0]?.id  // 状态没填时算第一个，按它自己那张表的第一个
+    if (v === undefined || v === null) continue
+    const m = pair.options.get(id)
+    props[id] = m?.size ? (Array.isArray(v) ? v.map((i) => m.get(i) ?? i) : m.get(v) ?? v) : v
+  }
+  // 手动顺序：自己的条目在前，然后按表排
+  const row = Object.freeze({ ...r, db_id: here, from: r.db_id, props, position: `~${String(at).padStart(2, '0')}${r.position}` }) as Page
+  seen.set(r, { pair, at, row })
+  return row
+}
+/** 一张表里看得到的所有条目：自己的，加上合并进来的 */
+export function rowsOf(d: DbState): Page[] {
+  const l = sourcesOf(d.id)
+  return l.length ? [...dbRows(d), ...l.flatMap((s) => dbRows(dbState(s.db)).filter((r) => !r.is_template).map((r) => asRow(r, d.id)))] : dbRows(d)
+}
+/** 合并后的列：选项里补上别的表才有的 */
+export function mergedProps(d: DbState): Map<string, Prop> {
+  const l = sourcesOf(d.id)
+  if (!l.length) return d.props
+  const out = new Map(d.props)
+  for (const [id, p] of out) {
+    if (!CHOICE.includes(p.type) || p.deleted_at) continue
+    const list = [...((p.config.options ?? []) as Option[])], names = new Set(list.map((o) => norm(o.name))), ids = new Set(list.map((o) => o.id)), n = list.length
+    for (const s of l) for (const o of (pairOf(d.id, s.db).cols.get(id)?.config.options ?? []) as Option[]) if (!ids.has(o.id) && !names.has(norm(o.name))) { list.push(o); ids.add(o.id); names.add(norm(o.name)) }
+    if (list.length > n) out.set(id, { ...p, config: { ...p.config, options: list } })
+  }
+  return out
+}
+/** 本表没有、来自别的表的选项 */
+export const strayOption = (p: Prop, id: string): Option | undefined => {
+  for (const s of sourcesOf(p.database_id)) { const o = (pairOf(p.database_id, s.db).cols.get(p.id)?.config.options as Option[] | undefined)?.find((x) => x.id === id); if (o) return o }
+}
+/** 这一条所在的表没有对应的列，所以写不了 */
+export const lacks = (r: Page, p: Prop) => !!r.from && canMap(p) && !pairOf(p.database_id, r.from).cols.has(p.id)
+
+// ── 写回去 ───────────────────────────────────────────────
+/** 把 here 表的一组值翻译成 there 表的。选项按名字找，那边没有就一起补上。 */
+function translate(set: Record<string, any>, here: string, there: string, missing: Set<string>): { set: Record<string, any>; ops: Op[] } {
+  const out: Record<string, any> = {}, ops: Op[] = [], pair = here === there ? null : pairOf(here, there)
+  for (const [k, v] of Object.entries(set)) {
+    const p = dbs.get(here)?.props.get(k), x = pair ? pair.cols.get(k) : p
+    if (!p || !x) { if (v !== null && v !== undefined) missing.add(p?.name ?? k); continue }
+    if (!CHOICE.includes(x.type) || !v) { out[x.id] = v; continue }
+    const theirs = (x.config.options ?? []) as Option[]
+    const one = (id: string) => {
+      if (theirs.some((o) => o.id === id)) return id
+      const o = ((p.config.options ?? []) as Option[]).find((y) => y.id === id) ?? strayOption(p, id), hit = o && theirs.find((y) => norm(y.name) === norm(o.name))
+      if (hit) return hit.id
+      if (o) ops.push({ op: 'prop.options', database_id: there, id: x.id, upsert: [{ ...o }] })
+      return id
+    }
+    out[x.id] = Array.isArray(v) ? [...new Set(v.map(one))] : one(v)
+  }
+  return { set: out, ops }
+}
+/** commit 之前：改到合并进来的条目时，换成它自己那张表的列。missing 收集那边没有的列名。 */
+export function toHome(op: Op, missing: Set<string>): Op[] {
+  if (op.op === 'page.create' && op.via) {
+    const { via, ...rest } = op, r = translate(op.props ?? {}, via, op.db_id, missing)
+    return [...r.ops, { ...rest, props: r.set }]
+  }
+  if (op.op !== 'page.props') return [op]
+  const home = rec.get(op.id!)?.db_id, own = home ? dbs.get(home) : undefined
+  if (!home || !own) return [op]
+  const keep: Record<string, any> = {}, away = new Map<string, Record<string, any>>(), mix = sourcesOf(home).length > 0
+  for (const [k, v] of Object.entries(op.set as Record<string, any>)) {
+    let here: string | undefined
+    if (own.props.has(k)) { if (mix && CHOICE.includes(own.props.get(k)!.type)) here = home } else here = [...dbs.values()].find((d) => d.props.has(k) && sourcesOf(d.id).some((s) => s.db === home))?.id
+    if (here) away.set(here, { ...away.get(here), [k]: v }); else keep[k] = v
+  }
+  if (!away.size) return [op]
+  const ops: Op[] = []
+  for (const [here, set] of away) { const r = translate(set, here, home, missing); ops.push(...r.ops); Object.assign(keep, r.set) }
+  return Object.keys(keep).length ? [...ops, { ...op, set: keep }] : ops
+}
+/** 那张表里有、这张表没有的列，可以补过来 */
+export function extraCols(here: string, there: string): Prop[] {
+  const b = dbs.get(there), used = new Set([...pairOf(here, there).cols.values()].map((p) => p.id))
+  return b ? liveProps(b).filter((p) => canMap(p) && !used.has(p.id)) : []
+}
