@@ -17,8 +17,8 @@ from .errors import ApiError, bad, not_found
 from .models import ApiToken, DbProperty, Member, Page, PageText, User
 from .ops import Tx
 from .perms import CONTENT, EDIT, VIEW, Access, chunks
-from .routers.databases import _rows
 from .routers.public_api import _props_in, _schema, write_body
+from .sources import Merged
 from .tabular import status_options
 from .util import snippet
 from .values import LINK, OptionPool, clean, parse_date, parse_number, to_plain
@@ -83,7 +83,7 @@ class Ctx(Linker):
         if s.type in ("created_by", "updated_by"):
             return self.users.get(r[s.type], ("",))[0] or None
         if s.type == "unique_id":
-            prefix = (s.config or {}).get("prefix")
+            prefix = r["prefix"] if "prefix" in r else (s.config or {}).get("prefix")
             return f"{prefix}-{r['num']}" if prefix and r.get("num") else r.get("num")
         if v is None:
             return None
@@ -229,18 +229,10 @@ def columns(cols: list[DbProperty], names: list[str]) -> dict[str, DbProperty]:
     return {n: by[n] for n in names}
 
 
-def rows_of(c: Ctx, did: str, conds: list[Condition], cols: dict[str, DbProperty]):
-    cursor = None
-    while True:
-        batch = _rows(c.db, c.a, did, cursor)
-        for r in batch["rows"]:
-            if r.get("is_template") or r.get("archived_at"):
-                continue
-            if all(match(r["title"] if cols[x.column].type == "title" else c.value(r, cols[x.column]), x) for x in conds):
-                yield r
-        cursor = batch["cursor"]
-        if not cursor:
-            return
+def rows_of(c: Ctx, m: Merged, conds: list[Condition], cols: dict[str, DbProperty]):
+    for r, _ in m.walk():
+        if not r.get("archived_at") and all(match(r["title"] if cols[x.column].type == "title" else c.value(r, cols[x.column]), x) for x in conds):
+            yield r
 
 
 # ── 工具 ─────────────────────────────────────────────────
@@ -319,11 +311,12 @@ class GetDatabase(Args):
 
 def get_database(c: Ctx, x: GetDatabase):
     d = c.database(x.id)
-    n = c.db.scalar(select(func.count()).select_from(Page).where(Page.db_id == d.id, Page.trashed_at.is_(None), Page.is_template.is_(False)))
-    cols = _schema(c.db, c.a, d.id)
-    full = c.a.role(d.id) >= VIEW and not c.a.guarded(d.id)
+    m = Merged(c.db, c.a, d.id)
+    cols, all_ids = m.schema, [d.id, *(t[0] for t in m.tables)]
+    n = c.db.scalar(select(func.count()).select_from(Page).where(Page.db_id.in_(all_ids), Page.trashed_at.is_(None), Page.is_template.is_(False)))
+    full = all(c.a.role(i) >= VIEW and not c.a.guarded(i) for i in all_ids)
     rel = c.titles({(s.config or {}).get("database_id") for s in cols if s.type == "relation"} - {None})
-    return {"id": d.id, "title": d.title, "url": f"/p/{d.id}", **({"rows": n} if full else {}), "columns": [{
+    return {"id": d.id, "title": d.title, "url": f"/p/{d.id}", **({"rows": n} if full else {}), **({"combines": [{"id": i, "title": m.titles.get(i)} for i, *_ in m.tables]} if m.tables else {}), "columns": [{
         "name": s.name, "type": s.type, **({"description": s.description} if s.description else {}),
         **({"options": [o.get("name") for o in s.config.get("options", [])]} if s.type in ("select", "multi_select", "status") and s.config else {}),
         **({"database": {"id": s.config["database_id"], "title": rel.get(s.config["database_id"])}} if s.type == "relation" and (s.config or {}).get("database_id") else {}),
@@ -341,9 +334,10 @@ class QueryDatabase(Args):
 
 def query_database(c: Ctx, x: QueryDatabase):
     d = c.database(x.id)
-    cols, key = _schema(c.db, c.a, d.id), (x.sort or "").removeprefix("-")
+    m = Merged(c.db, c.a, d.id)
+    cols, key = m.schema, (x.sort or "").removeprefix("-")
     used = columns(cols, [w.column for w in x.where] + ([key] if key else []) + (x.columns or []))
-    rows = list(rows_of(c, d.id, x.where, used))
+    rows = list(rows_of(c, m, x.where, used))
     if key:
         val = {r["id"]: flat(r["title"] if used[key].type == "title" else c.value(r, used[key])) for r in rows}
         full = [r for r in rows if val[r["id"]]]
@@ -351,7 +345,7 @@ def query_database(c: Ctx, x: QueryDatabase):
         rows = full + [r for r in rows if not val[r["id"]]]  # 空的总在最后
     show = [s for s in cols if not x.columns or s.name in x.columns or s.id in x.columns]
     page = rows[x.offset:x.offset + x.limit]
-    return {"total": len(rows), "rows": [{"id": r["id"], "title": r["title"], **c.props(r, show)} for r in page], **({"next_offset": x.offset + x.limit} if len(rows) > x.offset + x.limit else {})}
+    return {"total": len(rows), "rows": [{"id": r["id"], "title": r["title"], **({"_database": m.titles[r["db_id"]]} if r["db_id"] in m.titles else {}), **c.props(r, show)} for r in page], **({"next_offset": x.offset + x.limit} if len(rows) > x.offset + x.limit else {})}
 
 
 class SummarizeDatabase(Args):
@@ -364,11 +358,12 @@ class SummarizeDatabase(Args):
 
 def summarize_database(c: Ctx, x: SummarizeDatabase):
     d = c.database(x.id)
-    used = columns(_schema(c.db, c.a, d.id), [w.column for w in x.where] + ([x.group_by] if x.group_by else []) + x.numbers)
+    m = Merged(c.db, c.a, d.id)
+    used = columns(m.schema, [w.column for w in x.where] + ([x.group_by] if x.group_by else []) + x.numbers)
     if off := [n for n in x.numbers if used[n].type != "number"]:
         raise bad("invalid_value", f"not number columns: {off}")
     cut, groups = {"value": None, "day": 10, "month": 7, "year": 4}[x.by], {}
-    for r in rows_of(c, d.id, x.where, used):
+    for r in rows_of(c, m, x.where, used):
         keys = [""]
         if x.group_by:
             s = used[x.group_by]
@@ -549,7 +544,7 @@ TOOLS: dict[str, tuple[Callable, type[Args], str, str, bool, bool]] = {
     "get_page": (get_page, GetPage, "Read page", "Read a page or row: its properties and its body as Markdown.", False, False),
     "get_links": (get_links, GetLinks, "Follow links", "What links to a page, row or database and what it links to, up to 3 hops away.", False, False),
     "get_database": (get_database, GetDatabase, "Read database columns", "Columns, types and option names of a database. Call this before writing rows.", False, False),
-    "query_database": (query_database, QueryDatabase, "Query rows", "List rows with filters, sorting and paging.", False, False),
+    "query_database": (query_database, QueryDatabase, "Query rows", "List rows with filters, sorting and paging. Rows combined from another database carry its name in _database.", False, False),
     "summarize_database": (summarize_database, SummarizeDatabase, "Summarize rows", "Count rows and total number columns, optionally per group. Use this instead of reading every row to add things up.", False, False),
     "create_pages": (create_pages, CreatePages, "Create pages or rows", "Create up to 100 pages, or rows in a database. New select options are created as needed. Items may link each other with [[Title]] in any order.", True, False),
     "update_page": (update_page, UpdatePage, "Update page or row", "Change the title, icon or properties of a page or row, or move it to the trash. Only the given properties change.", True, True),

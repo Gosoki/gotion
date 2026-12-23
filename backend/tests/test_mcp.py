@@ -172,3 +172,64 @@ def test_links_in_any_order(ai):
     assert ai("write_content", id=yi, markdown="再见 [[也没有]]")["unlinked"] == ["也没有"] and "unlinked" not in ai("write_content", id=yi, markdown="再见 [[老周师傅]]")
     assert ai("update_page", id=yi, properties={"备注": "[[写错了]]"})["unlinked"] == ["写错了"]
     assert "not a database row" in ai("update_page", bad=True, id=ai("create_pages", pages=[{"title": "散页"}])["created"][0]["id"], properties={"x": 1})
+
+
+def test_collection(owner, member):
+    """合集：设置里写了合并哪些表，脚本接口和 AI 助手读到的和界面上一样。"""
+    opt = lambda *names, k="": [{"id": f"{k}{i}", "name": n, "color": "gray"} for i, n in enumerate(names)]  # noqa: E731
+    row = lambda d, title, **props: owner.page(title, db_id=d, props=props)  # noqa: E731
+    a = owner.database("合集甲", [{"id": "s", "name": "进度", "type": "select", "config": {"options": opt("要做", "做完")}}, {"id": "n", "name": "花费", "type": "number"},
+                                {"id": "u", "name": "编号", "type": "unique_id", "config": {"prefix": "A"}}, {"id": "m", "name": "说明", "type": "text"}])
+    b = owner.database("合集乙", [{"id": "s2", "name": " 进度 ", "type": "select", "config": {"options": opt("做完", "搁置", k="b")}}, {"id": "cost", "name": "价钱", "type": "number"},
+                                {"id": "u2", "name": "号", "type": "unique_id", "config": {"prefix": "B"}}, {"id": "x", "name": "说明", "type": "number"}])
+    other = owner.database("合集丙", [{"id": "s", "name": "别的", "type": "text"}, {"id": "n", "name": "花费", "type": "number"}])
+    secret = owner.database("合集丁", [{"id": "n", "name": "花费", "type": "number"}])
+    owner.req("PUT", f"/pages/{secret}/inherit", json={"inherit": False})
+    row(a, "甲一", s="0", n=1, m="话"), row(a, "甲二", s="1", n=2)
+    b1 = row(b, "乙一", s2="b0", cost=10, x=5)
+    row(b, "乙二", s2="b1", cost=20), row(other, "丙一", s="字", n=100), row(secret, "丁一", n=1000)
+    owner.tx({"op": "page.create", "id": new_id(), "db_id": b, "title": "乙模板", "is_template": True})
+    link = lambda *sources: owner.tx({"op": "page.update", "id": a, "set": {"settings": {"sources": list(sources)}}})  # noqa: E731
+    link({"db": b, "map": {"n": "cost"}}, {"db": other}, {"db": secret}, {"db": new_id()}, {"db": a})
+
+    ai = Mcp(owner, True)
+    d = ai("get_database", id=a)
+    cols = {c["name"]: c for c in d["columns"]}
+    assert d["rows"] == 6 and [x["title"] for x in d["combines"]] == ["合集乙", "合集丙", "合集丁"] and cols["进度"]["options"] == ["要做", "做完", "搁置"]
+    rows = {r["title"]: r for r in ai("query_database", id=a)["rows"]}
+    assert set(rows) == {"甲一", "甲二", "乙一", "乙二", "丙一", "丁一"} and "_database" not in rows["甲一"]
+    assert rows["乙一"] == {"id": b1, "title": "乙一", "_database": "合集乙", "进度": "做完", "花费": 10, "编号": "B-1"}  # 同名不同类型的「说明」不对应
+    assert rows["丙一"] == {"id": rows["丙一"]["id"], "title": "丙一", "_database": "合集丙", "花费": 100}  # 编号只在有编号列的表里有
+    r = ai("query_database", id=a, where=[{"column": "进度", "op": "equals", "value": "做完"}], sort="-花费")
+    assert [x["title"] for x in r["rows"]] == ["乙一", "甲二"]
+    assert {g["group"]: (g["count"], g["花费"]["sum"]) for g in ai("summarize_database", id=a, group_by="进度", numbers=["花费"])["groups"]} == {"要做": (1, 1), "做完": (2, 12), "搁置": (1, 20), "(empty)": (2, 1100)}
+
+    # 脚本接口：一条一条翻也不漏不重
+    ask = lambda h, **kw: h.post(f"/api/v1/databases/{a}/query", json=kw).json()  # noqa: E731
+    seen, after = [], None
+    while True:
+        r = ask(ai.http, limit=1, **({"after": after} if after else {}))
+        seen += [(x["properties"]["名称"], x["database_id"]) for x in r["results"]]
+        if not (after := r["after"]):
+            break
+    assert [t for t, _ in seen] == ["甲一", "甲二", "乙一", "乙二", "丙一", "丁一"] and dict(seen)["乙一"] == b
+    assert [x["id"] for x in ask(ai.http, filter={"进度": "做完", "花费": 10})["results"]] == [b1]
+    d = ai.http.get(f"/api/v1/databases/{a}").json()
+    assert [o["name"] for s in d["properties"] if s["name"] == "进度" for o in s["config"]["options"]] == ["要做", "做完", "搁置"] and len(d["combines"]) == 3
+
+    # 看不到的表和隐藏的列，合并后也看不到
+    owner.tx({"op": "prop.update", "database_id": b, "id": "cost", "set": {"config": {"restrict": "hidden"}}})
+    owner.req("PUT", f"/pages/{a}/share", json={"principal": "workspace", "role": "view"})
+    owner.req("PUT", f"/pages/{b}/share", json={"principal": "workspace", "role": "view"})
+    for i in (a, b):
+        owner.req("PUT", f"/pages/{i}/inherit", json={"inherit": False})
+    guest = Mcp(member, True)
+    rows = {r["title"]: r for r in guest("query_database", id=a)["rows"]}
+    assert "丁一" not in rows and "花费" not in rows["乙一"] and rows["甲二"]["花费"] == 2
+    assert "合集丁" not in str(guest("get_database", id=a)) and "丁一" not in str(ask(guest.http)) and 10 not in [x["properties"]["花费"] for x in ask(guest.http)["results"]]
+
+    # 设置里写坏了也照常打开
+    link({"db": b, "map": [1]}, {"db": 5}, "x", {"db": other, "map": {"n": ["y"]}})
+    assert ai("query_database", id=a)["total"] == 5
+    owner.tx({"op": "page.trash", "id": b})
+    assert ai("query_database", id=a)["total"] == 3

@@ -52,7 +52,10 @@ export function asRow(r: Page, here: string): Page {
   if (!r.db_id || r.db_id === here || r.from) return r
   const at = sourcesOf(here).findIndex((s) => s.db === r.db_id)
   if (at < 0) return r
-  const pair = pairOf(here, r.db_id), old = seen.get(r)
+  return adapt(r, here, at, pairOf(here, r.db_id))
+}
+function adapt(r: Page, here: string, at: number, pair: Pair): Page {
+  const old = seen.get(r)
   if (old?.pair === pair && old.at === at) return old.row
   const props: Record<string, any> = {}
   for (const [id, x] of pair.cols) {
@@ -69,8 +72,12 @@ export function asRow(r: Page, here: string): Page {
 }
 /** 一张表里看得到的所有条目：自己的，加上合并进来的 */
 export function rowsOf(d: DbState): Page[] {
-  const l = sourcesOf(d.id)
-  return l.length ? [...dbRows(d), ...l.flatMap((s) => dbRows(dbState(s.db)).filter((r) => !r.is_template).map((r) => asRow(r, d.id)))] : dbRows(d)
+  const out = dbRows(d)
+  sourcesOf(d.id).forEach((s, at) => {
+    const pair = pairOf(d.id, s.db)
+    for (const r of dbRows(dbState(s.db))) if (!r.is_template) out.push(adapt(r, d.id, at, pair))
+  })
+  return out
 }
 /** 合并后的列：选项里补上别的表才有的 */
 export function mergedProps(d: DbState): Map<string, Prop> {

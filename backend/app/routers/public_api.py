@@ -12,6 +12,7 @@ from ..errors import ApiError, bad
 from ..models import ApiToken, DbProperty, Page, User
 from ..ops import Tx
 from ..perms import CONTENT, VIEW, Access
+from ..sources import CHOICE, Merged, columns
 from ..util import new_id, now
 from ..values import OptionPool, from_plain, to_plain
 from ..wikilinks import Linker
@@ -76,8 +77,7 @@ def _friendly(row: dict, schema: list[DbProperty]) -> dict:
 
 
 def _schema(db, a: Access, did: str) -> list[DbProperty]:
-    hide = a.hidden(did)
-    return [s for s in db.scalars(select(DbProperty).where(DbProperty.database_id == did, DbProperty.deleted_at.is_(None)).order_by(DbProperty.position)) if s.id not in hide]
+    return columns(db, a, did)
 
 
 def _page_out(db, a: Access, p: Page) -> dict:
@@ -222,8 +222,10 @@ def api_database(did: str, db: Db, t: Token):
     if p.kind != "database":
         raise bad("not_a_database")
     a = Access(db, t.user_id)
-    b = database_bundle(db, a, did)
-    return {**_page_out(db, a, p), "properties": [{k: s.get(k) for k in ("id", "name", "type", "config")} for s in b["props"] if not s.get("deleted_at")]}
+    m = Merged(db, a, did)
+    more = {s.id: s.config for s in m.schema if m.tables and s.type in CHOICE}  # 合集：选项里带上别的表才有的
+    return {**_page_out(db, a, p), **({"combines": [{"id": i, "title": m.titles.get(i)} for i, *_ in m.tables]} if m.tables else {}),
+            "properties": [{**{k: s.get(k) for k in ("id", "name", "type", "config")}, **({"config": more[s["id"]]} if s["id"] in more else {})} for s in database_bundle(db, a, did)["props"] if not s.get("deleted_at")]}
 
 
 class QueryIn(BaseModel):
@@ -234,22 +236,12 @@ class QueryIn(BaseModel):
 
 @router.post("/databases/{did}/query")
 def api_query(did: str, body: QueryIn, db: Db, t: Token):
-    from .databases import _rows
     _access(db, t, did, VIEW)
-    a = Access(db, t.user_id)
-    schema, out, cursor = _schema(db, a, did), [], body.after
-    while len(out) < body.limit:
-        batch = _rows(db, a, did, cursor)
-        for r in batch["rows"]:
-            cursor = f"{r['position']}~{r['id']}"
-            if r.get("is_template"):
-                continue
-            f = _friendly(r, schema)
-            if all((v in f[k] if isinstance(f.get(k), list) else f.get(k) == v) for k, v in body.filter.items()):
-                out.append({"id": r["id"], "icon": r.get("icon"), "created_at": r["created_at"], "updated_at": r["updated_at"], "properties": f})
-                if len(out) == body.limit:
-                    return {"results": out, "after": cursor}
-        if not batch["cursor"]:
-            break
-        cursor = batch["cursor"]
+    m, out = Merged(db, Access(db, t.user_id), did), []
+    for r, cursor in m.walk(body.after):
+        f = _friendly(r, m.schema)
+        if all((v in f[k] if isinstance(f.get(k), list) else f.get(k) == v) for k, v in body.filter.items()):
+            out.append({"id": r["id"], "database_id": r["db_id"], "icon": r.get("icon"), "created_at": r["created_at"], "updated_at": r["updated_at"], "properties": f})
+            if len(out) == body.limit:
+                return {"results": out, "after": cursor}
     return {"results": out, "after": None}
