@@ -1,4 +1,4 @@
-"""导入与导出：Markdown / HTML / CSV / Notion 导出包 ↔ 页面。"""
+"""导入与导出：Markdown / HTML / CSV / Notion 导出包 ↔ 页面；另可导入 Word 与 Evernote。"""
 import csv
 import io
 import re
@@ -16,13 +16,15 @@ from .. import audit, derive, files, markdown_in, render, settings, tabular, ydo
 from ..db import read_session, write_session
 from ..deps import ClientId, CurUser, Db
 from ..derive import backlink_map
+from ..docx_in import parse_docx
+from ..enex_in import parse_enex
 from ..errors import bad
 from ..models import DbProperty, Doc, Member, Page, User
 from ..models import File as FileRow
 from ..ops import Tx
 from ..perms import EDIT, VIEW, Access, chunks, descendants_cte
-from ..util import new_id
-from ..values import LINK, to_plain
+from ..util import new_id, pos_sequence
+from ..values import COLORS, LINK, to_plain
 
 router = APIRouter(prefix="/api")
 UNZIP_RATIO = 5  # 一次导入解压后的总量上限 = 单文件上传上限的几倍
@@ -241,8 +243,8 @@ def _clean_name(path: str) -> str:
 class Importer:
     """把一批文件变成页面树。文件夹 = 子页面；CSV = 数据库；与 CSV 同名文件夹里的 .md = 该行正文。"""
 
-    def __init__(self, tx: Tx, parent: dict, limit: int, locale: str = "zh"):
-        self.tx, self.parent, self.limit, self.locale = tx, parent, limit, locale
+    def __init__(self, tx: Tx, parent: dict, limit: int, locale: str = "zh", tz: int = 0):
+        self.tx, self.parent, self.limit, self.locale, self.tz = tx, parent, limit, locale, tz
         self.created: list[str] = []
         self.links: dict[str, str] = {}
         self.docs: dict[str, tuple[str, dict]] = {}
@@ -257,7 +259,7 @@ class Importer:
         self.files = {n: entries[n] for n in names}
         csvs = [n for n in names if n.lower().endswith(".csv") and not n.lower().endswith("_all.csv")]
         alls = {n[:-8] + ".csv": n for n in names if n.lower().endswith("_all.csv")}
-        docs = [n for n in names if n.lower().endswith((".md", ".markdown", ".txt", ".html", ".htm"))]
+        docs = [n for n in names if n.lower().endswith((".md", ".markdown", ".txt", ".html", ".htm", ".docx"))]
         rows_of: dict[str, dict[str, str]] = {}
         # 文件夹 → 页面。Notion 新版导出里文件名带 ID、对应的文件夹不带，所以去掉 ID 的路径也登记一份
         dirs: dict[str, str] = {}
@@ -287,11 +289,33 @@ class Importer:
                 self._claim(dirs, stem, pid)
             self.links[path] = pid
             self.docs[path] = (pid, js)
+        for n in names:
+            if n.lower().endswith(".enex"):
+                self._notebook(n, self._parent_of(n, dirs))
         for path, (pid, js) in self.docs.items():
             js = self._relink(path, pid, js)
             if js.get("content"):
                 ydoc.set_state(self.tx.db, pid, pid, ydoc.from_json(js))
                 derive.derive(self.tx.db, pid, self.tx.user, quiet=True)
+
+    def _notebook(self, path: str, parent: str | None) -> None:
+        """Evernote 的笔记本变成数据库，一条笔记一行，标签、创建时间、来源网址各占一列。"""
+        notes, media = parse_enex(self.files[path], PurePosixPath(path).name + ".files/", self.tz)
+        self.files |= {str(PurePosixPath(path).parent / k): v for k, v in media.items()}
+        names = {"zh": ("标题", "标签", "创建时间", "来源"), "ja": ("タイトル", "タグ", "作成日時", "ソース")}.get(self.locale[:2], ("Title", "Tags", "Created", "Source"))
+        tags = {t: new_id()[-12:] for n in notes for t in n["tags"]}
+        props = [{"id": "title", "name": names[0], "type": "title"},
+                 {"id": "tags", "name": names[1], "type": "multi_select", "config": {"options": [{"id": i, "name": t, "color": COLORS[k % len(COLORS)]} for k, (t, i) in enumerate(tags.items())]}},
+                 {"id": "created", "name": names[2], "type": "date"}]
+        if any(n["url"] for n in notes):
+            props.append({"id": "source", "name": names[3], "type": "url"})
+        did = self._make(PurePosixPath(path).stem, parent, "database", props)
+        self.links[path] = did
+        for k, (n, pos) in enumerate(zip(notes, pos_sequence(len(notes)))):
+            pid, vals = new_id(), {"tags": [tags[t] for t in n["tags"]], "created": n["created"] and {"start": n["created"]}, "source": n["url"]}
+            self.tx.page_create({"id": pid, "db_id": did, "title": n["title"], "position": pos, "props": {a: b for a, b in vals.items() if b}})
+            self.links[f"{path}#{k}"] = pid
+            self.docs[f"{path}#{k}"] = (pid, n["doc"])
 
     @staticmethod
     def _claim(dirs: dict[str, str], stem: str, pid: str) -> None:
@@ -311,10 +335,10 @@ class Importer:
             cur = cur.parent
         return None
 
-    def _make(self, title: str, parent: str | None, kind: str) -> str:
+    def _make(self, title: str, parent: str | None, kind: str, properties: list[dict] | None = None) -> str:
         pid = new_id()
         place = {"parent_id": parent} if parent else self.parent
-        extra = {"properties": [{"id": "title", "name": "Name", "type": "title"}]} if kind == "database" else {}
+        extra = {"properties": properties or [{"id": "title", "name": "Name", "type": "title"}]} if kind == "database" else {}
         self.tx.page_create({"id": pid, "kind": kind, "title": title, **place, **extra})
         if not parent:
             self.created.append(pid)
@@ -322,6 +346,11 @@ class Importer:
 
     def _parse(self, path: str) -> tuple[str, dict]:
         raw = self.files[path]
+        if path.lower().endswith(".docx"):
+            title, js, images = parse_docx(raw, PurePosixPath(path).name + ".files/", self.limit * UNZIP_RATIO)
+            base = PurePosixPath(path).parent
+            self.files |= {str(base / k): v for k, v in images.items()}
+            return title, js
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -362,12 +391,14 @@ class Importer:
             return files.to_json(f)
 
         def visit(n: dict) -> dict:
-            if n.get("type") == "image":
+            if n.get("type") in ("image", "file", "video", "audio"):
                 a = dict(n["attrs"])
                 t = resolve(a.get("src") or "")
                 f = upload(t) if t else None
                 if f:
                     a["src"], a["name"] = f["url"], f["name"]
+                    if n["type"] == "file":
+                        a["size"] = f["size"]
                 return {**n, "attrs": a}
             for m in n.get("marks") or ():
                 if m["type"] == "link":
@@ -438,7 +469,7 @@ def import_files(ws_id: str, user: CurUser, cid: ClientId, upload: list[UploadFi
         if parent_id:
             t.page(parent_id, EDIT)
         t.automated = True
-        imp = Importer(t, {"parent_id": parent_id} if parent_id else {"teamspace_id": teamspace_id} if teamspace_id else {}, limit, (user.settings or {}).get("locale", "zh"))
+        imp = Importer(t, {"parent_id": parent_id} if parent_id else {"teamspace_id": teamspace_id} if teamspace_id else {}, limit, (user.settings or {}).get("locale", "zh"), int((user.settings or {}).get("tz_offset", 0)))
         imp.run(entries)
         if not imp.created:
             raise bad("nothing_to_import")

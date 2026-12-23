@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileArchive, FileSpreadsheet, FileText, FileUp } from '@lucide/vue'
+import { FileArchive, FileSpreadsheet, FileText, FileType2, FileUp, NotebookText } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { upload } from '@/lib/api'
 import { t } from '@/lib/i18n'
@@ -14,7 +14,7 @@ const p = defineProps<{ place: { parent_id?: string; teamspace_id?: string } }>(
 const emit = defineEmits<{ close: [] }>()
 const target = computed(() => (p.place.parent_id ? rec.get(p.place.parent_id) : undefined)), intoDb = computed(() => target.value?.kind === 'database')
 const files = ref<File[]>([]), busy = ref(false), ratio = ref(0), over = ref(false), header = ref(true)
-const ACCEPT = computed(() => (intoDb.value ? '.csv,.tsv,.xlsx,.xlsm' : '.md,.markdown,.txt,.html,.htm,.csv,.xlsx,.xlsm,.zip'))
+const ACCEPT = computed(() => (intoDb.value ? '.csv,.tsv,.xlsx,.xlsm' : '.md,.markdown,.txt,.html,.htm,.docx,.enex,.csv,.xlsx,.xlsm,.zip'))
 const pick = async () => { const l = await pickFiles(ACCEPT.value, !intoDb.value); if (l.length) files.value = l }
 const add = (l: FileList | null | undefined) => { const ok = [...(l ?? [])].filter((f) => ACCEPT.value.split(',').some((x) => f.name.toLowerCase().endsWith(x))); if (ok.length) files.value = intoDb.value ? ok.slice(0, 1) : ok; else toast(t('不支持这种文件'), { kind: 'error' }) }
 async function go() {
@@ -45,10 +45,10 @@ async function go() {
   <Dialog :title="intoDb ? t('导入到「{name}」', { name: pageTitle(target) }) : t('导入')" :width="560" @close="emit('close')">
     <div class="b">
       <button class="z" :class="{ over }" @click="pick" @dragover.prevent="over = true" @dragleave="over = false" @drop.prevent="over = false; add($event.dataTransfer?.files)">
-        <FileUp :size="30" :stroke-width="1.4" /><b v-if="files.length">{{ files.length === 1 ? files[0]!.name : t('已选择 {n} 个文件', { n: files.length }) }}</b><b v-else>{{ t('把文件拖到这里，或点击选择') }}</b><small v-if="files.length">{{ fileSize(files.reduce((a, f) => a + f.size, 0)) }}</small><small v-else>{{ intoDb ? 'CSV · TSV · Excel' : 'Markdown · HTML · TXT · CSV · Excel · ZIP' }}</small>
+        <FileUp :size="30" :stroke-width="1.4" /><b v-if="files.length">{{ files.length === 1 ? files[0]!.name : t('已选择 {n} 个文件', { n: files.length }) }}</b><b v-else>{{ t('把文件拖到这里，或点击选择') }}</b><small v-if="files.length">{{ fileSize(files.reduce((a, f) => a + f.size, 0)) }}</small><small v-else>{{ intoDb ? 'CSV · TSV · Excel' : 'Word · Markdown · HTML · TXT · CSV · Excel · Evernote · ZIP' }}</small>
       </button>
       <button role="switch" :aria-checked="!!(header)" v-if="intoDb" class="row" @click="header = !header"><i class="switch" :class="{ on: header }" />{{ t('第一行是列名') }}</button>
-      <ul v-else><li><FileArchive :size="17" /><span><b>Notion</b>{{ t('在 Notion 里导出为「Markdown & CSV」或 HTML，把得到的 ZIP 直接拖进来，层级、数据库和图片都会还原。') }}</span></li><li><FileSpreadsheet :size="17" /><span><b>CSV / Excel</b>{{ t('自动变成数据库，数字、日期、选项等类型会自动识别。') }}</span></li><li><FileText :size="17" /><span><b>Markdown / HTML</b>{{ t('每个文件变成一页；ZIP 里的文件夹变成子页面。Obsidian 的库也可以打包导入。') }}</span></li></ul>
+      <ul v-else><li><FileArchive :size="17" /><span><b>Notion</b>{{ t('在 Notion 里导出为「Markdown & CSV」或 HTML，把得到的 ZIP 直接拖进来，层级、数据库和图片都会还原。') }}</span></li><li><FileSpreadsheet :size="17" /><span><b>CSV / Excel</b>{{ t('自动变成数据库，数字、日期、选项等类型会自动识别。') }}</span></li><li><FileText :size="17" /><span><b>Markdown / HTML</b>{{ t('每个文件变成一页；ZIP 里的文件夹变成子页面。Obsidian 的库也可以打包导入。') }}</span></li><li><FileType2 :size="17" /><span><b>Word</b>{{ t('标题、列表、表格、图片、公式和脚注都会保留。旧版 .doc 请先另存为 .docx。') }}</span></li><li><NotebookText :size="17" /><span><b>Evernote</b>{{ t('把笔记本导出成 .enex。一个笔记本变成一个数据库，标签、时间和附件都在。') }}</span></li></ul>
       <div v-if="busy" class="bar"><i :style="{ width: Math.max(4, ratio * 100) + '%' }" /></div>
       <div class="row" style="justify-content: flex-end"><button class="btn" @click="emit('close')">{{ t('取消') }}</button><button class="btn primary" :disabled="!files.length || busy" @click="go">{{ busy ? (ratio < 1 ? t('上传中…') : t('处理中…')) : t('导入') }}</button></div>
     </div>

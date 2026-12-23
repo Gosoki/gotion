@@ -76,7 +76,7 @@
 - 存网页：书签按钮一点，把当前网页的正文（或选中的一段）存进指定的表或页面；安卓安装后可以从系统「分享」里存，iPhone 用快捷指令。按钮在「设置 → 偏好」
 - 所有操作都能撤销，包括删除页面、移动和数据库改动
 - 中文、日文全文搜索；界面有中文、日本語、English
-- 导入 Markdown、CSV、Excel、HTML、Notion 导出包；导出 Markdown、CSV、HTML
+- 导入 Word（标题编号、公式、合并单元格、图片、脚注都保留）、Evernote 笔记本、Markdown、CSV、Excel、HTML、Notion 导出包；导出 Markdown、CSV、HTML
 - 登录方式：密码、通行密钥（指纹、面容、安全密钥）、单点登录（OpenID Connect）；两步验证、API 令牌
 - 深色、六种主题色、高对比度
 

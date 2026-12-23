@@ -1097,6 +1097,90 @@ def test_export_import_roundtrip(owner):
     assert "<strong>重点</strong>" in zipfile.ZipFile(io.BytesIO(html.content)).read("手册 总览.html").decode()
 
 
+def _docx(body: str, **parts: str | bytes) -> bytes:
+    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+    base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    rel = lambda i, k, t, x="": f'<Relationship Id="{i}" Type="{base}/{k}" Target="{t}"{x}/>'  # noqa: E731
+    rels = lambda s: f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{s}</Relationships>'  # noqa: E731
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("_rels/.rels", rels(rel("r1", "officeDocument", "word/document.xml")))
+        z.writestr("word/_rels/document.xml.rels", rels(rel("s", "styles", "styles.xml") + rel("n", "numbering", "numbering.xml") + rel("f", "footnotes", "footnotes.xml") + rel("img", "image", "media/p.png") + rel("web", "hyperlink", "https://example.com", ' TargetMode="External"') + rel("bad", "hyperlink", "javascript:alert(1)", ' TargetMode="External"')))
+        z.writestr("word/document.xml", f"<w:document {ns}><w:body>{body}</w:body></w:document>")
+        for k, v in parts.items():
+            z.writestr({"png": "word/media/p.png"}.get(k, f"word/{k}.xml"), v if isinstance(v, bytes) else f"<w:{k} {ns}>{v}</w:{k}>")
+    return buf.getvalue()
+
+
+def test_import_word(owner):
+    """Word：标题编号、列表、合并单元格、公式、图片、脚注、修订、目录都要对；坏文件给出明确的错误。"""
+    from app.db import read_session
+    from app.ydoc import load_state, to_json
+    p = lambda s, pr="": f"<w:p>{f'<w:pPr>{pr}</w:pPr>' if pr else ''}{s}</w:p>"  # noqa: E731
+    r = lambda s, pr="": f"<w:r>{f'<w:rPr>{pr}</w:rPr>' if pr else ''}<w:t>{s}</w:t></w:r>"  # noqa: E731
+    li = lambda n, lvl=0: f'<w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="{n}"/></w:numPr>'  # noqa: E731
+    tc = lambda s, pr="": f"<w:tc><w:tcPr>{pr}</w:tcPr>{p(r(s)) if s else p('')}</w:tc>"  # noqa: E731
+    lvl = lambda i, f, t: f'<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{f}"/><w:lvlText w:val="{t}"/></w:lvl>'  # noqa: E731
+    body = "".join([
+        p(r("研究計画"), '<w:pStyle w:val="t"/>'), p(r("目录项"), '<w:pStyle w:val="toc"/>'), p(r("目录项二"), '<w:pStyle w:val="toc"/>'),
+        p(r("绪论"), '<w:pStyle w:val="1"/>'), p(r("背景", "<w:b/>"), '<w:pStyle w:val="2"/>'), p(r("方法"), '<w:pStyle w:val="1"/>'), p(r("数据"), '<w:pStyle w:val="2"/>'),
+        p(r("CO") + r("2", '<w:vertAlign w:val="subscript"/>') + r("很", '<w:b w:val="0"/>') + r("重要", "<w:b/>") + '<w:del><w:r><w:delText>删掉的</w:delText></w:r></w:del><w:ins>' + r("补上的") + '</w:ins><w:hyperlink r:id="web">' + r("网址") + '</w:hyperlink><w:hyperlink r:id="bad">' + r("坏链接") + '</w:hyperlink><w:r><w:footnoteReference w:id="2"/></w:r>'),
+        p("<m:oMath><m:f><m:num><m:r><m:t>α+1</m:t></m:r></m:num><m:den><m:r><m:t>n</m:t></m:r></m:den></m:f></m:oMath>"),
+        p(r("甲"), li(5)), p(r("甲一"), li(6, 1)), p(""), p(r("乙"), li(5)), p(r("步骤一"), li(7)), p(r("说明")), p(r("步骤二"), li(7)),
+        '<w:tbl><w:tblPr><w:tblLook w:val="0020"/></w:tblPr><w:tr>' + tc("合", '<w:gridSpan w:val="2"/>') + tc("丙") + "</w:tr><w:tr>" + tc("竖", '<w:vMerge w:val="restart"/>') + tc("1") + tc("2") + "</w:tr><w:tr>" + tc("", "<w:vMerge/>") + tc("3") + tc("4") + "</w:tr></w:tbl>",
+        p('<w:r><w:drawing><a:blip r:embed="img"/></w:drawing></w:r>'), p(r("居中"), '<w:jc w:val="center"/>')])
+    style = lambda i, n, x="": f'<w:style w:type="paragraph" w:styleId="{i}"><w:name w:val="{n}"/><w:pPr>{x}</w:pPr></w:style>'  # noqa: E731
+    parts = {"styles": style("t", "Title") + style("toc", "toc 1") + style("1", "heading 1", '<w:numPr><w:numId w:val="9"/></w:numPr>') + style("2", "heading 2", '<w:numPr><w:ilvl w:val="1"/><w:numId w:val="9"/></w:numPr>'),
+             "numbering": f'<w:abstractNum w:abstractNumId="0">{lvl(0, "bullet", "·")}{lvl(1, "bullet", "·")}</w:abstractNum><w:abstractNum w:abstractNumId="1">{lvl(0, "decimal", "%1.")}</w:abstractNum><w:abstractNum w:abstractNumId="2">{lvl(0, "decimal", "第%1章")}{lvl(1, "decimal", "%1.%2")}</w:abstractNum>'
+                          + "".join(f'<w:num w:numId="{n}"><w:abstractNumId w:val="{a}"/></w:num>' for n, a in ((5, 0), (6, 0), (7, 1), (9, 2))),
+             "footnotes": f'<w:footnote w:id="2">{p(r(" 出处"))}</w:footnote>', "png": b"\x89PNG\r\n\x1a\nzz"}
+    send = lambda name, data, expect=200: owner.req("POST", f"/workspaces/{owner.ws}/import", expect, files=[("upload", (name, data))])  # noqa: E731
+    pid = send("草稿.docx", _docx(body, **parts))["pages"][0]
+    assert owner.get(f"/pages/{pid}")["page"]["title"] == "研究計画"
+    with read_session() as db:
+        c = to_json(load_state(db, pid))["content"]
+    text = lambda n: n.get("text", "") + "".join(text(x) for x in n.get("content", ()))  # noqa: E731
+    assert [n["type"] for n in c] == ["toc", "heading", "heading", "heading", "heading", "paragraph", "paragraph", "bulletList", "orderedList", "paragraph", "orderedList", "table", "image", "paragraph", "horizontalRule", "paragraph"]
+    assert [text(n) for n in c[1:5]] == ["第1章 绪论", "1.1 背景", "第2章 方法", "2.1 数据"] and "marks" not in str(c[2])
+    assert text(c[5]) == "CO₂很重要补上的网址坏链接[1]" and "javascript" not in str(c) and "example.com" in str(c[5])
+    assert c[6]["content"][0]["attrs"]["latex"] == "\\frac{\\alpha+1}{n}"
+    assert [text(x) for x in c[7]["content"]] == ["甲甲一", "乙"] and c[10]["attrs"]["start"] == 2
+    rows = c[11]["content"]
+    assert [len(x["content"]) for x in rows] == [2, 3, 2] and rows[0]["content"][0]["attrs"] == {"colspan": 2} and rows[1]["content"][0]["attrs"] == {"rowspan": 2} and rows[0]["content"][0]["type"] == "tableHeader"
+    assert c[12]["attrs"]["src"].startswith("/") and c[13]["attrs"]["align"] == "center" and text(c[15]) == "[1] 出处"
+    send("坏.docx", b"not a zip", 400)
+    bomb = io.BytesIO()
+    with zipfile.ZipFile(bomb, "w") as z:
+        z.writestr("word/document.xml", '<!DOCTYPE x [<!ENTITY a "aaa">]><x>&a;</x>')
+    send("炸弹.docx", bomb.getvalue(), 400)
+
+
+def test_import_evernote(owner):
+    """Evernote：笔记本变成数据库，标签、时间、待办、附件都在。"""
+    import base64
+    import hashlib
+    from app.db import read_session
+    from app.ydoc import load_state, to_json
+    png, pdf = b"\x89PNG\r\n\x1a\nzz", b"%PDF-1.4 zz"
+    res = lambda d, mime, name: f"<resource><data encoding='base64'>{base64.b64encode(d).decode()}</data><mime>{mime}</mime><resource-attributes><file-name>{name}</file-name></resource-attributes></resource>"  # noqa: E731
+    body = f'<?xml version="1.0"?><!DOCTYPE en-note SYSTEM "http://xml.evernote.com/pub/enml2.dtd"><en-note><div>开头 <b>重点</b></div><div><en-todo checked="true"/>买菜</div><div><en-todo/>做饭</div><en-media type="image/png" hash="{hashlib.md5(png).hexdigest()}"/></en-note>'
+    enex = f"""<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE en-export SYSTEM "http://xml.evernote.com/pub/evernote-export4.dtd"><en-export>
+      <note><title>第一条</title><content><![CDATA[{body}]]></content><created>20240102T030405Z</created><tag>生活</tag><tag>计划</tag><note-attributes><source-url>https://example.com/a</source-url></note-attributes>{res(png, "image/png", "图 1.png")}{res(pdf, "application/pdf", "说明.pdf")}</note>
+      <note><title>第二条</title><content><![CDATA[<en-note><div>只有字</div></en-note>]]></content><created>20240103T000000Z</created><tag>生活</tag></note></en-export>""".encode()
+    send = lambda d, expect=200: owner.req("POST", f"/workspaces/{owner.ws}/import", expect, files=[("upload", ("我的笔记.enex", d))])  # noqa: E731
+    did = send(enex)["pages"][0]
+    d = owner.get(f"/databases/{did}")
+    assert d["page"]["title"] == "我的笔记" and [x["title"] for x in d["rows"]] == ["第一条", "第二条"]
+    names = {o["id"]: o["name"] for x in d["props"] if x["id"] == "tags" for o in x["config"]["options"]}
+    first = d["rows"][0]
+    assert [names[i] for i in first["props"]["tags"]] == ["生活", "计划"] and first["props"]["created"]["start"].startswith("2024-01-02T") and first["props"]["source"] == "https://example.com/a"
+    with read_session() as db:
+        c = to_json(load_state(db, first["id"]))["content"]
+    assert [n["type"] for n in c] == ["paragraph", "taskList", "image", "file"] and [x["attrs"]["checked"] for x in c[1]["content"]] == [True, False]
+    assert c[2]["attrs"]["src"].startswith("/") and c[3]["attrs"]["name"] == "说明.pdf" and c[3]["attrs"]["size"] == len(pdf)
+    send(b'<!DOCTYPE x [<!ENTITY a "b">]><en-export>&a;</en-export>', 400)
+
+
 def test_notion_zip(owner):
     a, b, r = "0" * 31 + "1", "0" * 31 + "2", "0" * 31 + "3"
     buf = io.BytesIO()

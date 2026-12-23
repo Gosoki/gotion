@@ -92,7 +92,9 @@ def _blocks(kids) -> list[dict]:
         t = k.tag
         if t == "img":
             if k.attrs.get("src"):
-                out.append({"type": "image", "attrs": {"src": k.attrs["src"], "caption": k.attrs.get("alt") or None}})
+                name, mime = k.attrs.get("data-name"), k.attrs.get("data-mime") or "image/"
+                kind = next((x for x in ("image", "video", "audio") if mime.startswith(x + "/")), "file")
+                out.append({"type": kind, "attrs": {"src": k.attrs["src"], "caption": k.attrs.get("alt") or None, **({"name": name} if name else {})}})
         elif t == "hr":
             out.append({"type": "horizontalRule"})
         elif t[0] == "h" and t[1:].isdigit():
