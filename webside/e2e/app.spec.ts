@@ -35,6 +35,19 @@ async function paste(page: Page, s: string) {
 }
 const synced = (page: Page) => page.waitForTimeout(700)
 
+const openSettings = async (page: Page, tab: string) => { await page.keyboard.press('ControlOrMeta+,'); await page.locator('.sd nav').getByRole('button', { name: tab }).click() }
+
+// 放在最前面：第一个注册的账号才是服务器管理员
+test('备份：立即备份、列出文件和恢复命令', async ({ page }) => {
+  await signUp(page, 'keeper')
+  const admin = await page.evaluate(() => fetch('/api/admin/backups').then((r) => r.json()))
+  test.skip(!admin.dir, '只有 SQLite 有自动备份')
+  await openSettings(page, '管理')
+  await page.getByRole('button', { name: '立即备份' }).click()
+  await expect(page.getByText('备份好了')).toBeVisible()
+  await expect(page.locator('.sd').getByText(/main\.py restore .*gotion-\d+-\d+\.db/)).toBeInViewport()
+})
+
 test('写一页：Markdown 快捷输入、斜杠菜单、刷新后还在', async ({ page }) => {
   await signUp(page, 'writer')
   await newPage(page, '第一页')
@@ -1138,7 +1151,6 @@ test('AI：没配置时不出现；配置后可以改写、提问、按列填写
   expect(sent.arg).toContain('判断轻重：')
 })
 
-const openSettings = async (page: Page, tab: string) => { await page.keyboard.press('ControlOrMeta+,'); await page.locator('.sd nav').getByRole('button', { name: tab }).click() }
 
 test('通行密钥：添加后退出，不输密码就能登录', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', '只有 Chromium 有虚拟认证器')
@@ -1178,7 +1190,7 @@ test('单点登录：第一次来自动建账号，已有邮箱要先绑定', as
   await new Promise<void>((r) => idp.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`
   await page.goto('/login')
-  await page.getByLabel('邮箱').fill(`writer-${stamp}@example.com`)  // 第一个注册的人是管理员
+  await page.getByLabel('邮箱').fill(`keeper-${stamp}@example.com`)  // 第一个注册的人是管理员
   await page.getByLabel('密码').fill('e2e-password-1')
   await page.keyboard.press('Enter')
   await page.locator('nav.side').waitFor()

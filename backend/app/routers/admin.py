@@ -5,12 +5,12 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from .. import audit, security, settings
+from .. import audit, backup, security, settings
 from ..config import IS_SQLITE
 from ..db import write_session
 from ..deps import Admin, CurUser, Db
 from ..errors import bad, not_found
-from ..models import ApiToken, File, Page, User, Workspace
+from ..models import ApiToken, File, Page, Setting, User, Workspace
 from ..perms import Access
 from ..util import new_id, now
 
@@ -41,6 +41,26 @@ def overview(db: Db, _: Admin):
     return {"database": "SQLite" if IS_SQLITE else "PostgreSQL",
             "counts": {"users": db.scalar(select(func.count()).select_from(User)), "workspaces": db.scalar(select(func.count()).select_from(Workspace)), "pages": db.scalar(select(func.count()).select_from(Page)),
                        "files": db.scalar(select(func.count()).select_from(File)), "bytes": int(db.scalar(select(func.sum(File.size))) or 0)}}
+
+
+def _backups(db) -> dict:
+    last = db.get(Setting, backup.STATUS)
+    return {"dir": str(backup.BACKUP_DIR), "files": backup.MIRROR is not None, "last": last.value if last else None, "items": backup.entries()} if IS_SQLITE else {"dir": None}
+
+
+@router.get("/admin/backups")
+def backups(db: Db, _: Admin):
+    return _backups(db)
+
+
+@router.post("/admin/backups")
+def backup_now(admin: Admin):
+    if not IS_SQLITE:
+        raise not_found("backup")
+    backup.run()
+    with write_session() as db:
+        audit.log(db, None, admin.id, "server.backup")
+        return _backups(db)
 
 
 @router.get("/admin/users")

@@ -15,6 +15,7 @@ SPEC: dict[str, tuple] = {
     "history_interval_min": (int, 10, 1, 1440),            # 两个历史版本的最短间隔（分钟）
     "activity_days": (int, 0, 0, 3650),                    # 条目与页面动态保留天数，0 = 永久
     "audit_days": (int, 365, 0, 3650),                     # 操作记录保留天数，0 = 永久
+    "backup_days": (int, 7, 0, 365),                       # 每天自动备份一次（SQLite），保留多少天，0 = 不自动备份
     "link_preview": (bool, True, None, None),              # 服务端抓取网址标题与封面
     "webhook_enabled": (bool, True, None, None),           # 自动化是否允许发 Webhook
     "webhook_allow_private": (bool, False, None, None),    # Webhook/预览是否允许访问内网地址

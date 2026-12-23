@@ -88,6 +88,14 @@ def pos_sequence(n: int, after: str | None = None) -> list[str]:
     return out
 
 
+def pos_fill(n: int, a: str | None, b: str | None) -> list[str]:
+    """在 a、b 之间均匀排出 n 个尽量短的键。"""
+    if n <= 0:
+        return []
+    mid, left = pos_between(a, b), (n - 1) // 2
+    return [*pos_fill(left, a, mid), mid, *pos_fill(n - 1 - left, mid, b)]
+
+
 def _is_cjk(ch: str) -> bool:
     o = ord(ch)
     return (

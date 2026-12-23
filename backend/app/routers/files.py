@@ -56,7 +56,7 @@ def read(fid: str, name: str, db: Db, user: OptUser, w: int = 0, download: bool 
     if f.mime == "application/pdf":
         headers.pop("Content-Security-Policy")  # 浏览器内置 PDF 阅读器在 sandbox 下无法工作
     if w and f.mime in ("image/png", "image/jpeg", "image/webp"):
-        thumb = _thumb(path, f.sha256, min((x for x in (128, 320, 640, 1280, 1920) if x >= w), default=1920))
+        thumb = _thumb(path, f.sha256, min((x for x in files.WIDTHS if x >= w), default=1920))
         if thumb:
             return FileResponse(thumb, media_type="image/webp", headers=headers)
     inline = f.mime in files.INLINE and not download

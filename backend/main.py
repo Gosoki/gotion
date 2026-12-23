@@ -221,5 +221,15 @@ if __name__ == "__main__":
         path = reset_link(" ".join(sys.argv[2:]))
         print(f"在浏览器打开「你的网址」加上这段路径，24 小时内有效：\n{path}" if path else "没有这个邮箱的账号")
         sys.exit(not path)
+    if sys.argv[1:2] == ["restore"]:
+        from pathlib import Path
+
+        from app import backup
+        if len(sys.argv) < 3:
+            print("用法：python main.py restore 备份文件\n" + ("\n".join(str(backup.BACKUP_DIR / x["name"]) for x in backup.entries()) or "还没有备份"))
+            sys.exit(1)
+        msg = backup.restore(Path(" ".join(sys.argv[2:])))
+        print(msg)
+        sys.exit(not msg.startswith("已恢复"))
     import uvicorn
     uvicorn.run("main:app" if config.WORKERS > 1 else app, workers=config.WORKERS, host=config.HOST, port=config.PORT, proxy_headers=True, timeout_keep_alive=75, ws_max_size=32 * 1024 * 1024)

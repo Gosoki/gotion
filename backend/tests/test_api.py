@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import sqlite3
@@ -8,13 +9,13 @@ from datetime import datetime, timedelta, timezone
 import psycopg
 import pycrdt
 import pytest
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app import automations, config, events, jobs, ydoc
 from app.db import read_session, unavailable, write_session
 from app.routers import feeds
-from app.models import AuditEntry, Automation, Page, PageText, Reminder
+from app.models import AuditEntry, Automation, File, Page, PageText, Reminder
 from app.util import new_id, now, pos_between, pos_sequence, query_terms, search_tokens
 from tests.conftest import TestClient, User, app
 
@@ -1304,3 +1305,91 @@ def test_database_outage_is_503(owner, monkeypatch):
     else:
         assert not unavailable(OperationalError("SELECT", {}, psycopg.errors.QueryCanceled()))
         assert unavailable(OperationalError("SELECT", {}, psycopg.errors.DeadlockDetected()))
+
+
+@pytest.mark.skipif(not config.IS_SQLITE, reason="PostgreSQL 用自己的备份工具")
+def test_backup_restore(owner, member, tmp_path):
+    """每天一份、过期清理；备份还在时附件不真删；换回备份后数据和附件都在。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+    from app import backup, files
+    member.get("/admin/backups", 403)
+    member.req("POST", "/admin/backups", 403)
+    pid = owner.page("备份之前就有")
+    f = owner.http.post("/api/files", files={"file": ("a.txt", b"keep me " + pid.encode())}, data={"workspace_id": owner.ws, "page_id": pid}).json()
+    owner.tx({"op": "page.update", "id": pid, "set": {"cover": f["url"]}})
+    r = owner.req("POST", "/admin/backups")
+    assert r["last"]["error"] is None and r["items"][0]["size"] > 0
+    name = r["items"][0]["name"]
+    n = len(r["items"])
+    backup.daily()  # 刚备份过，今天不再来一次
+    assert len(owner.get("/admin/backups")["items"]) == n
+    # 彻底删除：记录没了，内容先留着
+    with read_session() as db:
+        sha = db.get(File, f["id"]).sha256
+    owner.tx({"op": "page.trash", "id": pid})
+    owner.tx({"op": "page.purge", "id": pid})
+    jobs.sweep_files()
+    backup.release()
+    assert owner.http.get(f["url"]).status_code == 404 and files.blob_path(sha).exists()
+    # 换回备份：在单独的目录里跑命令，和真的恢复一样
+    data = tmp_path / "data"
+    shutil.copytree(config.FILES_DIR, data / "files")
+    (data / "gotion.db").write_bytes(b"not a database" * 1000)
+    env = {**os.environ, "GOTION_DATA_DIR": str(data)}
+    run = lambda *a: subprocess.run([sys.executable, "main.py", "restore", *a], cwd=config.BACKEND_DIR, env=env, capture_output=True, text=True)
+    assert run().returncode == 1 and run(str(tmp_path / "none.db")).returncode == 1
+    (tmp_path / "bad.db").write_bytes((config.BACKUP_DIR / name).read_bytes()[:200_000])
+    assert "不是完好的" in run(str(tmp_path / "bad.db")).stdout
+    out = run(str(config.BACKUP_DIR / name))
+    assert out.returncode == 0 and "读不完整" in out.stdout and "找不到" not in out.stdout, out.stdout + out.stderr
+    with contextlib.closing(sqlite3.connect(data / "gotion.db")) as c:
+        assert c.execute("SELECT title FROM pages WHERE id=?", (pid,)).fetchone() == ("备份之前就有",)
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("SELECT count(*) FROM pages").fetchone()
+        assert "还在运行" in run(str(config.BACKUP_DIR / name)).stdout  # 开着的时候不许换
+    assert "恢复前的数据存成了" in run(str(config.BACKUP_DIR / name)).stdout
+    # 旧备份过期：超出份数又超过天数的才删；没有备份提到的附件跟着真正删掉
+    for i in range(12):
+        os.replace(config.BACKUP_DIR / name, config.BACKUP_DIR / "x") if i == 0 else None
+        shutil.copy(config.BACKUP_DIR / "x", config.BACKUP_DIR / f"gotion-202001{i + 1:02d}-000000.db")
+    for x in backup.entries():
+        if not x["name"].startswith("gotion-2020"):
+            (config.BACKUP_DIR / x["name"]).unlink()
+    owner.req("PATCH", "/admin/settings", json={"backup_days": 5})
+    time.sleep(1.1)
+    backup.daily()
+    assert [x["name"][7:15] for x in backup.entries()][1:] == ["20200112", "20200111", "20200110", "20200109"]
+    for x in backup.entries()[1:]:
+        (config.BACKUP_DIR / x["name"]).unlink()
+    os.utime(backup.HELD / sha, (1, 1))
+    backup.release()
+    assert not files.blob_path(sha).exists() and not (backup.HELD / sha).exists()
+    # 失败要看得见
+    real, backup.shutil.disk_usage = shutil.disk_usage, lambda _: shutil._ntuple_diskusage(10, 9, 1)
+    try:
+        assert owner.http.post("/api/admin/backups").json()["code"] == "backup_no_space"
+    finally:
+        shutil.disk_usage = real
+    assert owner.get("/admin/backups")["last"]["space"][1] == 1
+
+
+def test_positions_stay_short(owner):
+    """一直往同一处插入，排序键会变长；整理之后变短，顺序一条不差。"""
+    d = owner.database("总插在第二行", [])
+    ids = [new_id(), new_id()]
+    a, b = "V", "W"
+    ops = [{"op": "page.create", "id": ids[0], "db_id": d, "title": "头", "position": a}, {"op": "page.create", "id": ids[1], "db_id": d, "title": "尾", "position": b}]
+    for i in range(500):
+        b = pos_between(a, b)
+        ids.insert(1, new_id())
+        ops.append({"op": "page.create", "id": ids[1], "db_id": d, "title": str(i), "position": b})
+    owner.tx(*ops)
+    assert len(b) > 80
+    jobs.tidy_positions()
+    with read_session() as db:
+        rows = db.execute(select(Page.id, Page.position).where(Page.db_id == d).order_by(Page.position, Page.id)).all()
+    assert [r.id for r in rows] == ids and max(len(r.position) for r in rows) < 32 and len({r.position for r in rows}) == len(ids)

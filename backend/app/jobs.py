@@ -5,13 +5,13 @@ import logging
 from sqlalchemy import delete, func, select, text, update
 from starlette.concurrency import run_in_threadpool
 
-from . import config, derive, events, files, fts, settings
+from . import backup, config, derive, events, fts, settings
 from .db import engine, read_session, write_session
 from .models import (Activity, AuditEntry, AuthFlow, Automation, CustomEmoji, DbProperty, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageText, PageVersion, PasswordReset, Publish, Reminder, Setting, Throttle, User,
                      UserSession)
 from .notify import notify
 from .perms import Access
-from .util import now
+from .util import now, pos_fill
 
 log = logging.getLogger("gotion.jobs")
 DAY = 86_400_000
@@ -166,6 +166,40 @@ def expire() -> None:
         db.execute(delete(Outbox).where(Outbox.created_at < t - 600_000))
 
 
+LONG, SHORT = 60, 24  # 排序键超过 LONG 位就整理，把连着的一段都缩回 SHORT 位上下；上限是 200 位（POS_RE）
+
+
+def tidy_positions() -> None:
+    """总往同一个位置插入时，那里的排序键会越来越长（约每六次一位），到了上限就插不进去。平时把它们缩短，顺序不变。"""
+    with read_session() as db:
+        spots = set(db.execute(select(Page.workspace_id, Page.parent_id, Page.db_id).where(func.length(Page.position) > LONG)).all())
+    _each(spots, _tidy)
+
+
+def _tidy(db, spot) -> None:
+    from .ops import Tx
+    ws, parent, did = spot
+    rows = db.execute(select(Page.id, Page.position, Page.created_by).where(Page.workspace_id == ws, Page.parent_id.is_(None) if parent is None else Page.parent_id == parent,
+                                                                            Page.db_id.is_(None) if did is None else Page.db_id == did).order_by(Page.position, Page.id)).all()
+    new, i = {}, 0
+    while i < len(rows):
+        j = i
+        while j < len(rows) and len(rows[j].position) > SHORT:
+            j += 1
+        if any(len(r.position) > LONG for r in rows[i:j]):
+            keys = pos_fill(j - i, rows[i - 1].position if i else None, rows[j].position if j < len(rows) else None)
+            new |= {r.id: k for r, k in zip(rows[i:j], keys)}
+        i = max(j, i + 1)
+    t = Tx(db, ws, rows[0].created_by, automated=True)
+    t.prefetch(new)
+    for pid, k in new.items():
+        p = t._pages.get(pid)
+        if p:
+            p.position = k
+            t.touch(p, stamp=False)
+    t.finish()
+
+
 def sweep_files() -> None:
     """所属页面已彻底删除的文件：确认同工作区内没有任何地方仍在引用，才删除实体。"""
     from sqlalchemy import String, cast, or_
@@ -188,7 +222,7 @@ def sweep_files() -> None:
             db.delete(f)
             db.flush()
             if not db.scalar(select(File.id).where(File.sha256 == sha).limit(1)):
-                files.blob_path(sha).unlink(missing_ok=True)
+                backup.discard(sha)
 
 
 async def loop() -> None:
@@ -199,8 +233,10 @@ async def loop() -> None:
         await _safe(run_scheduled)
         await _safe(unpublish_expired)
         if tick % 180 == 0:  # 每小时
-            for fn in (rebuild_index, empty_trash, expire, sweep_files):
+            for fn in (backup.daily, rebuild_index, empty_trash, expire, sweep_files, backup.release):
                 await _safe(fn)
+        if tick % 4320 == 0:  # 每天
+            await _safe(tidy_positions)
         tick += 1
         await asyncio.sleep(20)
 

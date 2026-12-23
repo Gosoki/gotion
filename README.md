@@ -141,6 +141,7 @@ location / {
 | `GOTION_PORT` | `8900` | 端口 |
 | `GOTION_HOST` | `0.0.0.0` | 监听地址 |
 | `GOTION_DATA_DIR` | `backend/data` | 数据库与上传文件的目录 |
+| `GOTION_BACKUP_DIR` | `数据目录/backups` | 自动备份的位置（SQLite） |
 | `GOTION_DATABASE_URL` | 数据目录里的 SQLite | 例：`postgresql://user:pass@host/gotion` |
 | `GOTION_WORKERS` | `1` | 工作进程数，只对 PostgreSQL 有效，建议设为 CPU 核数 |
 | `GOTION_WEB_DIST` | `webside/dist` | 前端构建产物 |
@@ -186,7 +187,20 @@ AI 只在管理面板填了「模型服务地址」和「模型名称」之后�
 
 ### 备份
 
-备份整个 `GOTION_DATA_DIR`。SQLite 运行时请用 `sqlite3 gotion.db ".backup 备份.db"`，不要直接复制文件。使用 PostgreSQL 时另外执行 `pg_dump`。
+用 SQLite 时，Gotion 每天自动备份一次数据库，存在 `GOTION_DATA_DIR/backups`，默认保留 7 天；每次升级表结构之前也会先存一份。天数和「立即备份」都在「设置 → 管理 → 备份」里，备份失败也会显示在那里。
+
+默认位置和数据在同一块硬盘上，硬盘坏了会一起丢。建议把环境变量 `GOTION_BACKUP_DIR` 指到另一块硬盘或 NAS，这时附件也会一起复制过去（只补新增的）。
+
+恢复时先停掉 Gotion，再执行：
+
+```bash
+cd backend && .venv/bin/python main.py restore            # 列出现有的备份
+cd backend && .venv/bin/python main.py restore 备份文件    # 换成这一份
+```
+
+恢复前的数据会先另存一份，反悔还能换回来。彻底删除的附件会保留到提到它的备份都过期，所以换回旧备份时图片还在。
+
+用 PostgreSQL 时没有自动备份，请定期执行 `pg_dump`，并另外备份 `GOTION_DATA_DIR`。
 
 ### 忘记密码
 

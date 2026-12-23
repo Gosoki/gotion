@@ -58,6 +58,7 @@ function say(x: Entry): string {
     case 'server.admin': return d.on ? t('把 {user} 设为服务器管理员', { user }) : t('取消了 {user} 的服务器管理员身份', { user })
     case 'server.disable': return d.on ? t('停用了 {user} 的账号', { user }) : t('恢复了 {user} 的账号', { user })
     case 'server.reset': return t('为 {user} 生成了重设密码链接', { user })
+    case 'server.backup': return t('手动备份了一次')
     case 'server.workspace_delete': return t('删除了工作区「{name}」', { name })
   }
   return action

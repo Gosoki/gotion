@@ -8,6 +8,8 @@ WEB_DIST = Path(os.environ.get("GOTION_WEB_DIST", BACKEND_DIR.parent / "webside"
 DATA_DIR = Path(os.environ.get("GOTION_DATA_DIR", BACKEND_DIR / "data"))
 FILES_DIR = DATA_DIR / "files"
 THUMBS_DIR = DATA_DIR / "thumbs"
+# 自动备份放哪里。指到另一块硬盘或 NAS，附件也会一起复制过去
+BACKUP_DIR = Path(os.environ.get("GOTION_BACKUP_DIR", DATA_DIR / "backups"))
 
 DATABASE_URL = os.environ.get("GOTION_DATABASE_URL", f"sqlite:///{DATA_DIR / 'gotion.db'}")
 if DATABASE_URL.startswith(("postgres://", "postgresql://")):
