@@ -104,7 +104,7 @@ export const Toggle = Node.create({
 export const MathBlock = atom('mathBlock', attrs(attr('latex', '')))
 export const MathInline = atom('mathInline', attrs(attr('latex', '')), { inline: true })
 const media = attrs(attr('src'), attr('name'), attr('caption'), attr('width', null, 'num'), attr('align'), attr('size', null, 'num'))
-export const Image = atom('image', media, { parse: [{ tag: 'img[src]', getAttrs: (e: HTMLElement) => { const src = e.getAttribute('src') ?? ''; return /^(https?:|\/api\/files\/)/.test(src) ? { src, name: e.getAttribute('alt') || null } : false } }] })
+export const Image = atom('image', () => ({ ...media(), ...attr('crop', null, 'json') }), { parse: [{ tag: 'img[src]', getAttrs: (e: HTMLElement) => { const src = e.getAttribute('src') ?? ''; return /^(https?:|\/api\/files\/)/.test(src) ? { src, name: e.getAttribute('alt') || null } : false } }] })
 export const Video = atom('video', media, { parse: [{ tag: 'video[src]', getAttrs: (e: HTMLElement) => ({ src: e.getAttribute('src') }) }] })
 export const Audio = atom('audio', media, { parse: [{ tag: 'audio[src]', getAttrs: (e: HTMLElement) => ({ src: e.getAttribute('src') }) }] })
 export const FileBlock = atom('file', media)

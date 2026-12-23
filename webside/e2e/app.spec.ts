@@ -1016,6 +1016,48 @@ test('申请访问：打不开的页面点一下申请，对方在收件箱里�
   await b.close()
 })
 
+test('裁剪图片：拖出范围、锁定比例，刷新和导出都一样，随时能还原', async ({ page }) => {
+  await signUp(page, 'cropper')
+  await newPage(page, '相册')
+  const png = await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 400; c.height = 200; const g = c.getContext('2d')!; g.fillStyle = '#c0392b'; g.fillRect(0, 0, 200, 200); g.fillStyle = '#2e7d6b'; g.fillRect(200, 0, 200, 200); return c.toDataURL('image/png').split(',')[1]! })
+  await expect(page.locator('.ProseMirror-focused')).toHaveCount(1)
+  await page.keyboard.type('/图片')
+  const pick = page.waitForEvent('filechooser')
+  await page.keyboard.press('Enter')
+  await (await pick).setFiles({ name: '两色.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  const box = page.locator('.media.image .mbox'), shown = async () => { const b = (await box.boundingBox())!; return [Math.round(b.width), Math.round(b.height)] }
+  await expect.poll(shown).toEqual([400, 200])
+  await expect(page.locator('.media.image .mup')).toHaveCount(0)
+  const openCrop = async () => { await box.hover(); await box.locator('.mtools button').nth(4).click() }
+  await openCrop()
+  const dlg = page.getByRole('dialog', { name: '裁剪图片' }), area = dlg.getByLabel('裁剪范围')
+  await expect(dlg).toContainText('400 × 200')
+  await dlg.evaluate((e) => Promise.all(e.getAnimations({ subtree: true }).map((x) => x.finished)))  // 弹出动画里量出来的尺寸不准
+  // 左边拖到正中：只剩绿色那半
+  const h = (await dlg.locator('.h.w').boundingBox())!, full = (await area.boundingBox())!
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(h.x + h.width / 2 + full.width / 2, h.y + h.height / 2, { steps: 5 })
+  await page.mouse.up()
+  await expect(dlg).toContainText('200 × 200')
+  await dlg.getByRole('button', { name: '完成' }).click()
+  await expect.poll(shown).toEqual([200, 200])
+  await synced(page)
+  await page.reload()
+  await expect.poll(shown).toEqual([200, 200])
+  // 导出的网页里也是裁过的样子
+  const id = page.url().match(/[0-9a-f]{32}|[0-9a-f-]{36}/)![0]
+  await expect.poll(async () => (await page.request.get(`/api/pages/${id}/print`)).text()).toContain('left:-100.000%')
+  // 再打开时停在上次的范围；换成 4:3，再还原整张
+  await openCrop()
+  await expect(dlg).toContainText('200 × 200')
+  await dlg.getByRole('radio', { name: '4:3' }).click()
+  await expect(dlg).toContainText('267 × 200')
+  await dlg.getByRole('button', { name: '还原整张' }).click()
+  await dlg.getByRole('button', { name: '完成' }).click()
+  await expect.poll(shown).toEqual([400, 200])
+})
+
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {
   await signUp(page, 'robot')
   await page.locator('nav.side').getByRole('button', { name: '搜索' }).click()

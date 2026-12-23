@@ -1451,3 +1451,16 @@ def test_link_graph(owner, member, outsider):
     assert names(g(member, root=book, depth=1)) == {"呐喊", "读书笔记"} and names(g(member, root=lu, depth=1)) == {"鲁迅"}
     owner.tx({"op": "page.trash", "id": note})
     assert "读书笔记" not in names(g(owner, root=book, depth=1))
+
+
+def test_image_crop_render():
+    """裁过的图片导出成网页也是裁过的样子；值不对就当没裁，也拼不进别的样式。"""
+    from app import render
+
+    def html(crop):
+        return render.to_html({"type": "doc", "content": [{"type": "image", "attrs": {"src": "https://a.test/x.png", "caption": "图", "crop": crop}}]})
+    good = {"x": 0.5, "y": 0, "w": 0.5, "h": 1, "r": 1, "px": 200}
+    out = html(good)
+    assert "width:200px" in out and "left:-100.000%" in out and out.count("<div") == out.count("</div>") == 1 and "<figcaption>图" in out
+    for bad in (None, "x", [], {**good, "w": 0}, {**good, "x": 0.9}, {**good, "r": float("nan")}, {**good, "px": '1px"><script>'}, {**good, "h": None}):
+        assert html(bad) == html(None) and "overflow" not in html(bad)

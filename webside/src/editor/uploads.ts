@@ -27,7 +27,7 @@ export async function run(editor: Editor, f: File, id: string, pageId: string) {
     const r = await uploadFile(f, pageId, (p) => { const u = uploads.get(id); if (u) uploads.set(id, { ...u, progress: p }) })
     if (editor.isDestroyed) return
     const pos = find(editor, id)
-    if (pos >= 0) editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...editor.state.doc.nodeAt(pos)!.attrs, src: r.url, name: r.name, size: r.size }))
+    if (pos >= 0) editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...editor.state.doc.nodeAt(pos)!.attrs, src: r.url, name: r.name, size: r.size, ...('crop' in editor.state.doc.nodeAt(pos)!.attrs ? { crop: null } : {}) }))
   } catch (e) {
     toastError(e)
     if (!editor.isDestroyed) { const pos = find(editor, id); if (pos >= 0) editor.view.dispatch(editor.state.tr.delete(pos, pos + editor.state.doc.nodeAt(pos)!.nodeSize)) }

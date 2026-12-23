@@ -251,6 +251,18 @@ def safe_url(u: str | None) -> str:
     return escape(u, quote=True) if _SAFE_URL.match(u) else "#"
 
 
+def _crop(c) -> tuple[str, str]:
+    """图片裁剪（前端 editor/crop.ts 的同一套数）：外框与 <img> 的样式。值不对就当没裁。"""
+    try:
+        x, y, w, h, r, px = (float(c[k]) for k in ("x", "y", "w", "h", "r", "px"))
+    except (TypeError, KeyError, ValueError):
+        return "", ""
+    if not (0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1.001 - x and 0 < h <= 1.001 - y and 0 < r < 1e4 and 0 < px < 1e6):
+        return "", ""
+    return (f'<div style="position:relative;overflow:hidden;border-radius:6px;width:{px:.0f}px;max-width:100%;aspect-ratio:{r:.5f}">',
+            f' style="position:absolute;max-width:none;border-radius:0;width:{100 / w:.3f}%;height:{100 / h:.3f}%;left:{-100 * x / w:.3f}%;top:{-100 * y / h:.3f}%"')
+
+
 def _html_inline(nodes, ctx: Ctx) -> str:
     out = []
     for n in nodes or ():
@@ -324,8 +336,8 @@ def to_html(doc: dict, ctx: Ctx | None = None) -> str:
         if t == "mathBlock":
             return f'<pre class="math">{escape(a.get("latex") or "")}</pre>'
         if t == "image":
-            cap = escape(a.get("caption") or "")
-            return f'<figure><img src="{safe_url(ctx.file_href(a.get("src") or ""))}" alt="{escape(a.get("caption") or a.get("name") or "", quote=True)}">{f"<figcaption>{cap}</figcaption>" if cap else ""}</figure>'
+            cap, box, style = escape(a.get("caption") or ""), *_crop(a.get("crop"))
+            return f'<figure>{box}<img{style} src="{safe_url(ctx.file_href(a.get("src") or ""))}" alt="{escape(a.get("caption") or a.get("name") or "", quote=True)}">{"</div>" if box else ""}{f"<figcaption>{cap}</figcaption>" if cap else ""}</figure>'
         if t in ("video", "audio"):
             return f'<{t} controls src="{safe_url(ctx.file_href(a.get("src") or ""))}"></{t}>'
         if t == "file":
