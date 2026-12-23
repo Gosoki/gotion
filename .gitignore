@@ -90,6 +90,8 @@ webside/playwright-report/
 __pycache__/
 .venv/
 backend/mercariDB.db*
+backend/gotion.db*
+backend/gamechar.db*
 backend/imges/
 backend/mercariDB.db-wal
 backend/test_json/
