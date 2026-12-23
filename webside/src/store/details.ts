@@ -6,7 +6,7 @@ import { debounce } from '@/lib/util'
 import { addPeople, bulk, putPage, putProp, putView, rec, dbState, ws } from './records'
 import { onMessage } from './socket'
 import { reapply, unsaved } from './tx'
-import { extraRoles, loadDatabase, openWorkspace, recordVisit } from './workspace'
+import { extraRoles, loadDatabase, openWorkspace, recordVisit, roleOf } from './workspace'
 
 export interface Detail {
   status: 'loading' | 'ready' | 'missing'; role?: Role; trashed: boolean; subscription: 'all' | 'mentions' | 'off'; backlinks: number; openComments: number
@@ -30,7 +30,9 @@ export async function loadDetail(id: string, visit = true): Promise<void> {
     if (d.database && d.page.db_id) {
       if (d.database.page && !rec.has(d.database.page.id)) putPage(d.database.page)
       const st = dbState(d.page.db_id)
+      const had = roleOf(d.page.db_id)
       if (d.database.role) extraRoles[d.page.db_id] = d.database.role
+      if (st.state.status === 'ready' && had !== roleOf(d.page.db_id)) void loadDatabase(d.page.db_id, true).catch(() => {})  // 能看到的列可能不同
       if (st.state.status === 'idle') { d.database.props.forEach(putProp); d.database.views.forEach(putView) }
     }
     if (extraRoles[id] && extraRoles[id] !== d.role && d.page.kind === 'database') void loadDatabase(id, true).catch(() => {})  // 能看到的列可能不同

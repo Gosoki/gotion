@@ -30,11 +30,32 @@ def valid_id(v) -> bool:
     return isinstance(v, str) and bool(ID_RE.match(v))
 
 
+_SPAN = 6  # 追加时按这么多位的整数加减，够排五百多亿条
+
+
+def _step(key: str, d: int) -> str | None:
+    """紧挨在 key 后面（d=1）或前面（d=-1）的键。一条条追加时键长不变；取中点的话每六条就长一位。"""
+    skip = "z" if d > 0 else "0"
+    i = next((i for i, c in enumerate(key) if c != skip), None)
+    if i is None:
+        return None
+    n = d + sum(_B62.index(c) * 62 ** (_SPAN - 1 - k) for k, c in enumerate(key[i:i + _SPAN]))
+    if n % 62 == 0:  # 键不以 0 结尾，否则它前面再也插不进东西
+        n += d
+    out = ""
+    for _ in range(_SPAN):
+        n, r = divmod(n, 62)
+        out = _B62[r] + out
+    return key[:i] + out
+
+
 def pos_between(a: str | None, b: str | None) -> str:
     """返回严格位于 a、b 之间的排序键（base62 小数），插入任意位置都只需改一行。"""
     a = a or ""
     if b is not None and a >= b:
         b = None
+    if not (a and b) and (a or b) and (out := _step(a, 1) if a else _step(b, -1)):
+        return out
     out, i = [], 0
     while True:
         lo = _B62.index(a[i]) if i < len(a) else 0
@@ -56,7 +77,7 @@ def pos_sequence(n: int, after: str | None = None) -> list[str]:
     while 62**width < (n + 1) * 2:
         width += 1
     step = 62**width // (n + 1)
-    prefix = f"{after}V" if after else ""
+    prefix = pos_between(after, None) if after else ""
     out = []
     for i in range(1, n + 1):
         v, s = i * step, ""
