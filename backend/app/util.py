@@ -63,6 +63,38 @@ def tz_of(settings: dict | None) -> int:
         return 0
 
 
+def _odds(raw: bytes, enc: str) -> float:
+    """按这种编码读，常用字占多少：两种编码的字节大量重叠，都解得开，只能看读出来像不像话。"""
+    try:
+        s = raw.decode(enc)
+    except UnicodeDecodeError:
+        return -1
+    good = total = 0
+    for c in s:
+        if ord(c) < 128:
+            continue
+        total += 1
+        b = c.encode(enc)
+        if enc == "cp932":  # 全角标点、假名、第一水准汉字；单字节的半角片假名多半是读错了
+            good += len(b) == 2 and (0x81 <= b[0] <= 0x83 or 0x88 <= b[0] <= 0x97)
+        else:  # 标点和一级汉字
+            good += len(b) == 2 and b[1] >= 0xA1 and (0xA1 <= b[0] <= 0xA3 or 0xB0 <= b[0] <= 0xD7)
+        if total >= 20_000:
+            break
+    return good / total if total else 1
+
+
+def decode(raw: bytes) -> str | None:
+    """文本文件的字节 → 文字。UTF-8 之外，在中文（GB）和日文（Shift-JIS）之间挑更像的那个；都不对就返回 None。"""
+    for enc in ("utf-8-sig", *(("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ())):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    zh, ja = _odds(raw, "gb18030"), _odds(raw, "cp932")
+    return None if zh < 0 and ja < 0 else raw.decode("cp932" if ja > zh else "gb18030")
+
+
 def valid_id(v) -> bool:
     return isinstance(v, str) and bool(ID_RE.match(v))
 

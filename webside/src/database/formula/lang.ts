@@ -26,8 +26,9 @@ export function tokenize(s: string): Tok[] {
     }
     if (c === '"' || c === '“' || c === '”') {
       let v = ''
+      const end = c === '"' ? /"/ : /["“”]/  // 直引号开头的只认直引号结束，里面才写得了“这样的话”
       i++
-      while (i < s.length && !/["“”]/.test(s[i]!)) { if (s[i] === '\\' && i + 1 < s.length) { const n = s[++i]!; v += n === 'n' ? '\n' : n === 't' ? '\t' : n; i++ } else v += s[i++] }
+      while (i < s.length && !end.test(s[i]!)) { if (s[i] === '\\' && i + 1 < s.length) { const n = s[++i]!; v += n === 'n' ? '\n' : n === 't' ? '\t' : n; i++ } else v += s[i++] }
       if (i >= s.length) throw new FormulaError('unterminated_string', p)
       i++
       out.push({ t: 'str', v, p }); continue
@@ -110,5 +111,5 @@ export function parse(src: string): Node {
 
 /** prop("名称") ↔ prop("id")：存 id，改属性名不会弄坏公式；编辑时显示名称。 */
 export function mapProps(src: string, fn: (s: string) => string | undefined): string {
-  return src.replace(/(\bprop\(\s*["“”])((?:\\.|[^"“”\\])*)(["“”]\s*\))/g, (all, a, s, b) => { const r = fn(s.replace(/\\(.)/g, '$1')); return r === undefined ? all : a + r.replace(/["\\]/g, '\\$&') + b })
+  return src.replace(/(\bprop\(\s*)(?:"((?:\\.|[^"\\])*)"|[“”]((?:\\.|[^"“”\\])*)["“”])(\s*\))/g, (all, a, s1, s2, b) => { const s: string = s1 ?? s2; const r = fn(s.replace(/\\(.)/g, '$1')); return r === undefined ? all : `${a}"${r.replace(/["\\]/g, '\\$&')}"${b}` })
 }

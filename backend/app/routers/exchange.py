@@ -24,7 +24,7 @@ from ..models import DbProperty, Doc, Member, Page, User
 from ..models import File as FileRow
 from ..ops import Tx
 from ..perms import EDIT, VIEW, Access, chunks, descendants_cte
-from ..util import new_id, pos_sequence
+from ..util import decode, new_id, pos_sequence
 from ..values import COLORS, LINK, to_plain
 from ..wikilinks import WIKI, Linker, clean_ref, connect
 
@@ -160,11 +160,12 @@ class Exporter:
         w = csv.writer(buf)
         cols = [s for s in self.schema(p.id) if s.type not in ("formula", "rollup", "button")]
         cols.sort(key=lambda s: s.type != "title")
-        w.writerow([s.name for s in cols])
+        # 以 = + - @ 开头的单元格在 Excel 里会被当公式执行，加前导单引号；单纯的负数、日期不用
+        safe = lambda c: "'" + c if re.match(r"^[=+@\t\r]|^-(?![\d.,]+%?$)", c) else c  # noqa: E731
+        w.writerow([safe(s.name) for s in cols])
         for r in self.db.scalars(select(Page).where(Page.db_id == p.id, Page.trashed_at.is_(None), Page.is_template.is_(False)).order_by(Page.position)):
             if self.a.role(r.id) >= VIEW:
-                # 以 = + - @ 开头的单元格在 Excel 里会被当公式执行，加前导单引号
-                w.writerow([("'" + c if re.match(r"^[=+@]|^-(?!\d)", c) else c) for c in (self.cell(r, s, self.paths[p.id]) for s in cols)])
+                w.writerow([safe(self.cell(r, s, self.paths[p.id])) for s in cols])
         return "\ufeff" + buf.getvalue()
 
     def write(self, z: zipfile.ZipFile) -> None:
@@ -338,8 +339,10 @@ class Importer:
         names = [n for n in entries if not n.startswith("__MACOSX") and not any(x.startswith(".") for x in PurePosixPath(n).parts)]
         self.files = {n: entries[n] for n in names}
         self._notes(entries)
-        csvs = [n for n in names if n.lower().endswith(".csv") and not n.lower().endswith("_all.csv")]
-        alls = {n[:-8] + ".csv": n for n in names if n.lower().endswith("_all.csv")}
+        # Notion 给每个数据库导出两份：按视图筛过的「名字.csv」和完整的「名字_all.csv」。只有后者的，就是普通文件
+        have = set(names)
+        alls = {n[:-8] + ".csv": n for n in names if n.lower().endswith("_all.csv") and n[:-8] + ".csv" in have}
+        csvs = [n for n in names if n.lower().endswith(".csv") and n not in alls.values()]
         docs = [n for n in names if n.lower().endswith((".md", ".markdown", ".txt", ".html", ".htm", ".docx"))]
         rows_of: dict[str, dict[str, list[str]]] = {}
         row_at: dict[str, str] = {}  # 属性区变成的表里，每个文件对应的那一行
@@ -354,7 +357,7 @@ class Importer:
                 self._claim(dirs, stem, pid)
                 headers, body = tabular.parse("x.csv", self.files[alls.get(path, path)])
                 held = self._held(path, headers, body)
-                tabular.import_rows(self.tx, pid, headers, body, fresh=True, locale=self.locale, kinds=dict.fromkeys(held, "files"))
+                tabular.import_rows(self.tx, pid, headers, body, fresh=True, locale=self.locale, kinds=dict.fromkeys(held, "files"), tz=self.tz)
                 self.tx.db.flush()
                 self._attach(pid, headers, held)
                 titles: dict[str, list[str]] = {}
@@ -450,7 +453,7 @@ class Importer:
         dirs.setdefault(folder, did)
         stems = [PurePosixPath(n).stem for n in paths]
         cell = lambda m, k: re.sub(r"(^|,\s*)#", r"\1", obsidian_in.plain(m.get(k)).replace(" #", ", #")) if k in lists else obsidian_in.plain(m.get(k))  # noqa: E731
-        tabular.import_rows(self.tx, did, [first, *keys], [[s, *(cell(m, k) for k in keys)] for s, m in zip(stems, metas)], fresh=True, locale=self.locale)
+        tabular.import_rows(self.tx, did, [first, *keys], [[s, *(cell(m, k) for k in keys)] for s, m in zip(stems, metas)], fresh=True, locale=self.locale, tz=self.tz)
         self.tables.append(did)
         self.wiki.add(folder, did)
         ids = dict(self.tx.db.execute(select(Page.title, Page.id).where(Page.db_id == did)).all())
@@ -627,10 +630,8 @@ class Importer:
 
 
 def _decode(raw: bytes) -> str:
-    try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return raw.decode("gb18030", "replace")
+    s = decode(raw)
+    return raw.decode("gb18030", "replace") if s is None else s
 
 
 _EMOJI = re.compile(r"^((?:[\U0001F1E6-\U0001F1FF]{2}|[#*0-9]\uFE0F?\u20E3|[\u203C-\u3299\U0001F000-\U0001FAFF][\uFE0F\U0001F3FB-\U0001F3FF]*(?:\u200D[\u2640-\u2764\U0001F000-\U0001FAFF][\uFE0F\U0001F3FB-\U0001F3FF]*)*))\s+(?=\S)")
@@ -666,18 +667,17 @@ def read_zip(data: bytes, room: int) -> dict[str, bytes]:
             out = {}
             for i in infos:
                 name = i.filename
-                if not i.flag_bits & 0x800:  # 未标 UTF-8 的旧 zip，中文名按 cp437 误读，尝试还原
+                if not i.flag_bits & 0x800:  # 未标 UTF-8 的旧 zip，中文、日文名按 cp437 误读，尝试还原
                     try:
-                        name = name.encode("cp437").decode("utf-8")
-                    except (UnicodeDecodeError, UnicodeEncodeError):
-                        try:
-                            name = i.filename.encode("cp437").decode("gb18030")
-                        except (UnicodeDecodeError, UnicodeEncodeError):
-                            name = i.filename
+                        name = decode(name.encode("cp437")) or name
+                    except UnicodeEncodeError:
+                        pass
                 out[name.replace("\\", "/").lstrip("/")] = z.read(i)
             return out
     except zipfile.BadZipFile as e:
         raise bad("parse_failed", "zip") from e
+    except (RuntimeError, NotImplementedError) as e:  # 加了密码，或用了少见的压缩方式
+        raise bad("zip_locked") from e
 
 
 @router.post("/workspaces/{ws_id}/import")

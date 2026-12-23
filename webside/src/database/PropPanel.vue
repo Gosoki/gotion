@@ -35,7 +35,7 @@ const describing = ref(!!live.value.description), formula = ref<Element | null>(
 const typeItems = (): MenuItem[] => ADDABLE.map((x) => ({ icon: PROP_ICONS[x], label: propLabel(x), checked: x === T.value, run: (e) => convert(x, e) }))
 let anchor: Element | null = null
 function convert(x: PropType, _e?: Event, config?: Record<string, any>) {
-  if (x === T.value) return
+  if (x === T.value && !config) return
   if (x === 'relation' && !config) { pending.value = x; pickDb.value = anchor; return }
   void commit({ op: 'prop.convert', database_id: p.prop.database_id, id: p.prop.id, type: x, config: config ?? (x === 'status' && !options(live.value).length ? { options: defaultOptions.status() } : {}) }, { label: t('更改属性类型') }).then((ok) => { if (ok && x === 'formula') formula.value = anchor })
 }
@@ -138,7 +138,7 @@ function remove() { void commit({ op: 'prop.delete', database_id: p.prop.databas
       </template>
     </template>
     <Popover v-if="formula" :anchor="formula" placement="right-start" width="auto" @close="formula = null"><FormulaEditor :prop="live" :row="row" @close="formula = null" /></Popover>
-    <PagePicker v-if="pickDb" :anchor="pickDb" kind="database" @close="pickDb = null; pending = null" @pick="(id) => { pickDb = null; if (pending || T !== 'relation') convert('relation', undefined, { database_id: id }); else cfg({ database_id: id, mirror_id: undefined }); pending = null }" />
+    <PagePicker v-if="pickDb" :anchor="pickDb" kind="database" @close="pickDb = null; pending = null" @pick="(id) => { pickDb = null; if (pending || T !== 'relation') convert('relation', undefined, { database_id: id }); else if (id !== c.database_id) convert('relation', undefined, { ...c, database_id: id, mirror_id: undefined }); pending = null }" />
   </div>
 </template>
 

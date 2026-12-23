@@ -28,7 +28,17 @@ export function ensureDb(id: string | undefined): DbState | undefined {
   if (d.state.status === 'idle' && !requested.has(id)) { requested.add(id); void loadDatabase(id).catch(() => {}).finally(() => requested.delete(id)) }
   return d
 }
-let depth = 0
+/** 正在算的格子，和这一次计算里已经算好的。
+ *  同一格又绕回自己才算循环，层数再多也照算；算过的不重算，否则几张表互相汇总时要算的次数会成倍翻。
+ *  只在一次计算内有效：留到下次的话，界面就不知道该在什么时候重算。 */
+const busy = new Set<string>(), done = new Map<string, { v?: Val; e?: unknown }>()
+function once(row: Page, p: Prop, loop: () => Val, fn: () => Val): Val {
+  const k = `${row.id}:${p.database_id}:${p.id}`, hit = done.get(k)
+  if (hit) { if ('e' in hit) throw hit.e; return hit.v! }
+  if (busy.has(k) || busy.size > 600) return loop()  // 上限只为不撑爆调用栈
+  busy.add(k)
+  try { const v = fn(); done.set(k, { v }); return v } catch (e) { done.set(k, { e }); throw e } finally { busy.delete(k); if (!busy.size) done.clear() }
+}
 /** 公式、汇总看到的值（选项已翻成名称）。 */
 export function valueOf(row: Page, p: Prop): Val {
   const v = row.props?.[p.id]
@@ -62,20 +72,16 @@ export const tableOf = (id: string): Val => { const d = rec.get(id)?.db_id; retu
 /** 错误以 { error } 抛给单元格显示，不影响其他列 */
 export function formula(row: Page, p: Prop): Val {
   if (!p.config.expression) return null
-  if (depth > 12) throw new Error('cycle')
-  depth++
-  try {
-    return run(p.config.expression, {
-      now: () => new Date(), weekStart: prefs.weekStart, id: () => row.id, table: (pg) => tableOf(pg?.id ?? row.id),
-      prop: (ref, pg) => {
-        const r = pg ? rec.get(pg.id) : row
-        if (!r?.db_id) return pg && (ref === 'title' || ref === 'Name') ? pageTitle(r) : null
-        const x = propByRef(pg ? ensureDb(r.db_id) : dbs.get(r.db_id), ref)
-        if (!x) throw new Error(`unknown_prop:${ref}`)
-        return valueOf(r, x)
-      },
-    })
-  } finally { depth-- }
+  return once(row, p, () => { throw new Error('cycle') }, () => run(p.config.expression, {
+    now: () => new Date(), weekStart: prefs.weekStart, id: () => row.id, table: (pg) => tableOf(pg?.id ?? row.id),
+    prop: (ref, pg) => {
+      const r = pg ? rec.get(pg.id) : row
+      if (!r?.db_id) return pg && (ref === 'title' || ref === 'Name') ? pageTitle(r) : null
+      const x = propByRef(pg ? ensureDb(r.db_id) : dbs.get(r.db_id), ref)
+      if (!x) throw new Error(`unknown_prop:${ref}`)
+      return valueOf(r, x)
+    },
+  }))
 }
 /** 能拿来汇总的列：固定关联、自由链接、反向链接，以及写着 [[链接]] 的文本。 */
 export const LINKS: PropType[] = ['relation', 'page_ref', 'backlinks', 'text']
@@ -93,11 +99,10 @@ export function rollupTarget(p: Prop): { rel: Prop; from: string | null; target:
   return target ? { rel, from, target } : null
 }
 export function rollup(row: Page, p: Prop): Val {
-  const look = depth > 12 ? null : rollupTarget(p)
+  const look = rollupTarget(p)
   if (!look) return null
   const { rel, from, target } = look
-  depth++
-  try {
+  return once(row, p, () => null, () => {
     const rows = linkIds(row, rel).map((id) => page(id)).filter((x): x is Page => !!x && !x.trashed_at && (!from || x.db_id === from))
     const fn = (p.config.fn as string) ?? 'show_original'
     if (fn === 'show_original' || fn === 'show_unique') {
@@ -105,7 +110,7 @@ export function rollup(row: Page, p: Prop): Val {
       return fn === 'show_unique' ? all.filter((v, i) => all.findIndex((o) => text(o) === text(v)) === i) : all
     }
     return calc(fn, rows, target)
-  } finally { depth-- }
+  })
 }
 /** 不抛错的取值，供筛选排序使用 */
 export const safeValue = (row: Page, p: Prop): Val => { try { return valueOf(row, p) } catch { return null } }
@@ -335,6 +340,7 @@ function dateBucket(d: Date, by = 'day'): [string, string] {
 }
 export function groupRows(rows: Page[], p: Prop, g: NonNullable<ViewConfig['group']>): Group[] {
   const map = new Map<string, Group>(), add = (key: string, make: () => Omit<Group, 'key' | 'rows' | 'prop'>) => { let x = map.get(key); if (!x) map.set(key, (x = { key, rows: [], prop: p, ...make() })); return x }
+  const nums = new Set<string>()  // 按数字分的组：按大小排，不按字面排
   const none = () => add(NONE, () => ({ label: t('没有{name}', { name: p.name }), value: null }))
   const T = p.type, byGroup = T === 'status' && g.by === 'group'
   if (T === 'select' || T === 'multi_select') { if (T === 'select' || T === 'multi_select') none(); for (const o of options(p)) add(o.id, () => ({ label: o.name, color: o.color, value: T === 'select' ? o.id : [o.id] })) }
@@ -349,14 +355,14 @@ export function groupRows(rows: Page[], p: Prop, g: NonNullable<ViewConfig['grou
     if (T === 'person' || T === 'created_by' || T === 'updated_by') { const l = ids(r, p); if (!l.length) none().rows.push(r); for (const u of l) add(u, () => ({ label: member(u)?.name ?? t('已离开的成员'), value: [u], user: u })).rows.push(r); continue }
     if (T === 'relation') { const l = ids(r, p); if (!l.length) none().rows.push(r); for (const x of l) add(x, () => ({ label: pageTitle(page(x)), value: [x], page: x })).rows.push(r); continue }
     const v = safeValue(r, p), x = Array.isArray(v) ? (v[0] ?? null) : v
-    if (isEmpty(x)) { none().rows.push(r); continue }
+    if (isEmpty(x) || (typeof x === 'string' && !x.trim())) { none().rows.push(r); continue }
     if (isDate(x)) { const [k, label] = dateBucket(x.start, g.by ?? 'relative'); add(k, () => ({ label, value: T === 'date' ? { start: ymd(x.start) } : undefined })).rows.push(r); continue }
-    if (typeof x === 'number') { const step = Number(g.by) || 0; const lo = step ? Math.floor(x / step) * step : x; add(String(lo), () => ({ label: step ? `${formatNumber(lo, p.config)} – ${formatNumber(lo + step, p.config)}` : formatNumber(x, p.config), value: T === 'number' ? lo : undefined })).rows.push(r); continue }
+    if (typeof x === 'number') { const step = Number(g.by) || 0; const lo = step ? Number((Math.floor(Number((x / step).toPrecision(12))) * step).toPrecision(12)) : x; nums.add(String(lo)); add(String(lo), () => ({ label: step ? `${formatNumber(lo, p.config)} – ${formatNumber(Number((lo + step).toPrecision(12)), p.config)}` : formatNumber(x, p.config), value: T === 'number' ? lo : undefined })).rows.push(r); continue }
     const s = g.by === 'alpha' ? [...text(x).trim()][0]!.toUpperCase() : text(x)
     add(s, () => ({ label: s, value: g.by === 'alpha' || T === 'formula' || T === 'rollup' || T === 'title' ? undefined : s })).rows.push(r)
   }
   let out = [...map.values()]
-  if (!['select', 'multi_select', 'status', 'checkbox'].includes(T)) out.sort((a, b) => (a.key === NONE ? 1 : b.key === NONE ? -1 : T === 'number' || typeof a.value === 'number' ? Number(a.key) - Number(b.key) : collator().compare(a.page || a.user ? a.label : a.key, b.page || b.user ? b.label : b.key)))
+  if (!['select', 'multi_select', 'status', 'checkbox'].includes(T)) out.sort((a, b) => (a.key === NONE ? 1 : b.key === NONE ? -1 : nums.has(a.key) && nums.has(b.key) ? Number(a.key) - Number(b.key) : collator().compare(a.page || a.user ? a.label : a.key, b.page || b.user ? b.label : b.key)))
   if (g.order?.length) { const i = (k: string) => { const n = g.order!.indexOf(k); return n < 0 ? 1e6 : n }; out = out.map((x, n) => ({ x, n })).sort((a, b) => i(a.x.key) - i(b.x.key) || a.n - b.n).map((o) => o.x) }
   if (g.sort === 'desc') out.reverse()
   if (g.hide_empty) out = out.filter((x) => x.rows.length)

@@ -83,12 +83,14 @@ export class Pool {
   ops(): Op[] { return [...this.added.values()].flatMap(({ p, list }) => optionsOp(p, [...options(p), ...list])) }
 }
 export function parseNumber(s: string): number | null {
-  const pct = /%\s*$/.test(s), x = s.replace(/[０-９．－]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[,\s，¥￥$€£₩%円元]/g, '')
-  if (!x) return null
-  // 直接输入算式：=12*3、12+5
-  if (/^=?[\d.()+\-*/]+$/.test(x) && /[+\-*/(]/.test(x.slice(1))) { const v = arith(x.replace(/^=/, '')); if (v !== null) return v }
-  const n = Number(x.replace(/^=/, ''))
-  return Number.isFinite(n) ? (pct ? n / 100 : n) : null
+  const y = s.replace(/[０-９．－％]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[¥￥$€£₩円元]/g, '').trim(), pct = y.endsWith('%')
+  // 算式：=12*3。不写等号的只认加和乘，「2026-12-24」「090-1234」「1/2」不是要算
+  if (/^=/.test(y) || /^[\d.\s]+(?:[+*][\d.\s]+)+$/.test(y)) { const v = arith(y.replace(/^=|[,，\s]/g, '')); if (v !== null) return v }
+  const z = y.replace(/%$/, '').trim().replace(/^([+-])\s+/, '$1')
+  // 逗号、空格只认千分位：「1,2」「123 4567」不是一个数
+  if (!z || !/^[+-]?(?:\d+|\d{1,3}(?:[,，\s]\d{3})+)?(?:\.\d*)?(?:e[+-]?\d+)?$/i.test(z)) return null
+  const n = Number(z.replace(/[,，\s]/g, '') || NaN)
+  return Number.isFinite(n) ? (pct ? Number((n / 100).toPrecision(14)) : n) : null
 }
 function arith(s: string): number | null {
   let i = 0
@@ -158,6 +160,14 @@ export interface Clip { rows: { t: string; type: string; prop: string; db: strin
 export function fromClip(c: Clip['rows'][number][number], p: Prop, pool: Pool): any {
   if (c.db === p.database_id && c.prop === p.id) return c.v
   if (c.type === p.type && !['select', 'multi_select', 'status', 'relation'].includes(p.type)) return c.v
+  // 链接按对方的编号贴，不按名字找：重名时会接到别人身上
+  if (Array.isArray(c.v) && ['relation', 'page_ref'].includes(c.type) && ['relation', 'page_ref'].includes(p.type)) {
+    const ids = (c.v as string[]).filter((i) => rec.has(i) && (p.type === 'page_ref' || rec.get(i)!.db_id === p.config.database_id))
+    if (ids.length) return p.config.limit === 1 ? ids.slice(0, 1) : ids
+  }
+  // 选项逐个对，不拆开文字再认：名字里可能就有逗号
+  const from = dbs.get(c.db)?.props.get(c.prop)
+  if (Array.isArray(c.v) && from?.type === 'multi_select' && p.type === 'multi_select') return [...new Set((c.v as string[]).map((i) => options(from).find((o) => o.id === i)?.name).filter((x): x is string => !!x).map((x) => pool.id(p, x)))]
   return fromText(p, c.t, pool)
 }
 /** 填充柄：两个以上的数字 / 日期按等差延续，其余循环重复 */

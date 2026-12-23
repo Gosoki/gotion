@@ -1,5 +1,6 @@
 """属性值的校验与类型转换。"""
 import re
+from datetime import datetime, timedelta
 from urllib.parse import unquote_plus
 
 from .errors import bad
@@ -150,34 +151,67 @@ def to_plain(type_: str, v, config: dict, users: dict[str, str], titles: dict[st
     return LINK.sub(lambda m: titles.get(m[1], ""), str(v)) if type_ == "text" else str(v)
 
 
+_NUMBER = re.compile(r"[+-]?(?:\d+|\d{1,3}(?:[,，\s]\d{3})+)?(?:\.\d*)?(?:e[+-]?\d+)?", re.I)
+
+
 def parse_number(s: str):
-    s = re.sub(r"[,\s，¥￥$€£%円元]", "", s)
+    s = re.sub(r"[¥￥$€£₩円元]", "", s).strip()
+    pct = s.endswith(("%", "％"))
+    s = re.sub(r"^([+-])\s+", r"\1", s.rstrip("%％").strip())
+    if not s or not _NUMBER.fullmatch(s):  # 逗号、空格只认千分位：「1,2」「123 4567」不是一个数
+        return None
     try:
-        f = float(s)
-        return int(f) if f.is_integer() and abs(f) < 1e15 else (f if f == f and abs(f) != float("inf") else None)
+        f = float(re.sub(r"[,，\s]", "", s))
     except ValueError:
         return None
+    f = round(f / 100, 14) if pct else f
+    return int(f) if f.is_integer() and abs(f) < 1e15 else (f if abs(f) != float("inf") else None)
 
 
-_DATE = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?(?:[T\s]+(\d{1,2}):(\d{2}))?")
-_DATE_EN = re.compile(r"(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s*(\d{4})(?:\s+(\d{1,2}):(\d{2})(?:\s*([AP]M))?)?", re.I)
+_TIME = r"(?:([T\s]\s*)(\d{1,2}):(\d{2})(:\d{2}(?:[.,]\d+)?)?(?:\s*([AP])\.?M\b\.?)?(?:\s*(Z\b|[+-]\d{2}:?\d{2}(?!\d)|\((?:GMT|UTC)(?:[+-]\d{1,2}(?::?\d{2})?)?\)))?)?"
+_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?!\d)(?:\s*日)?" + _TIME, re.I)
+_DATE_EN = re.compile(r"(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s*(\d{4})(?!\d)" + _TIME, re.I)
 _MONTHS = "january february march april may june july august september october november december".split()
 
 
-def parse_date(s: str):
-    found = []
-    for m in _DATE.finditer(s):
-        y, mo, d = int(m[1]), int(m[2]), int(m[3])
-        if 1 <= mo <= 12 and 1 <= d <= 31:
-            found.append(f"{y:04d}-{mo:02d}-{d:02d}" + (f"T{int(m[4]):02d}:{m[5]}:00.000Z" if m[4] else ""))
-    if not found:
-        for m in _DATE_EN.finditer(s):
-            h = int(m[4]) % 12 + (12 if (m[6] or "").upper() == "PM" else 0) if m[4] and m[6] else (int(m[4]) if m[4] else None)
-            found.append(f"{int(m[3]):04d}-{_MONTHS.index(m[1].lower()) + 1:02d}-{int(m[2]):02d}" + (f"T{h:02d}:{m[5]}:00.000Z" if h is not None else ""))
-    found = [f for f in found if parse_when(f)]
+# 「2026-01-05 10:00-11:00」：同一天的一段时间
+_SPAN = re.compile(r"(\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}(?:\s*日)?)\s+(\d{1,2}:\d{2})\s*[-–~〜～→]\s*(\d{1,2}:\d{2})(?![\d:])")
+
+
+def _stamp(y: int, mo: int, d: int, t: tuple, tz: int) -> str | None:
+    sep, h, mi, sec, half, zone = t
+    try:
+        day = datetime(y, mo, d)
+        if h is None:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+        at = day.replace(hour=int(h) % 12 + (12 if half in "Pp" else 0) if half else int(h), minute=int(mi))
+    except ValueError:
+        return None
+    if zone:
+        m = re.search(r"([+-])(\d{1,2}):?(\d{2})?", zone)
+        tz = (int(m[2]) * 60 + int(m[3] or 0)) * (-1 if m[1] == "-" else 1) if m else 0
+    try:
+        at -= timedelta(minutes=tz)
+    except OverflowError:
+        return None
+    return at.strftime("%Y-%m-%dT%H:%M:00.000Z").rjust(24, "0")
+
+
+def parse_date(s: str, tz: int = 0):
+    """tz：没写时区的时刻按这个时区算（比 UTC 早多少分钟）。"""
+    s = _SPAN.sub(r"\1 \2 → \1 \3", s)
+    found = [_stamp(int(m[1]), int(m[2]), int(m[3]), m.groups()[3:], tz) for m in _DATE.finditer(s)]
+    if not any(found):
+        found = [_stamp(int(m[3]), _MONTHS.index(m[1].lower()) + 1, int(m[2]), m.groups()[3:], tz) for m in _DATE_EN.finditer(s)]
+    found = [f for f in found if f and parse_when(f)]
     if not found:
         return None
     return {"start": found[0], **({"end": found[1]} if len(found) > 1 and found[1] > found[0] else {})}
+
+
+def whole_date(s: str) -> bool:
+    """整格就是日期，而不是一句以日期开头的话。"""
+    return len(s) < 100 and re.fullmatch(r"(?:[\s→~〜～–—\-至到()（）]|星期|曜日|[周一二三四五六日月火水木金土])*", _DATE_EN.sub("", _DATE.sub("", _SPAN.sub(r"\1 \2 → \1 \3", s)))) is not None and parse_date(s) is not None
 
 
 class OptionPool:
@@ -205,7 +239,7 @@ class OptionPool:
         return {**self.config, "options": self.options}
 
 
-def from_plain(type_: str, s: str, pool: OptionPool | None = None, users_by_name: dict[str, str] | None = None, titles_by_name: dict[str, str] | None = None):
+def from_plain(type_: str, s: str, pool: OptionPool | None = None, users_by_name: dict[str, str] | None = None, titles_by_name: dict[str, str] | None = None, tz: int = 0):
     s = (s or "").strip()
     if not s:
         return None
@@ -218,7 +252,7 @@ def from_plain(type_: str, s: str, pool: OptionPool | None = None, users_by_name
     if type_ == "multi_select":
         return list(dict.fromkeys(filter(None, (pool.id(x) for x in re.split(r"[,，、;；\n]", s))))) or None if pool else None
     if type_ == "date":
-        return parse_date(s)
+        return parse_date(s, tz)
     if type_ == "person":
         return [users_by_name[x.strip().lower()] for x in re.split(r"[,，]", s) if x.strip().lower() in (users_by_name or {})] or None
     if type_ in ("relation", "page_ref"):
@@ -230,10 +264,14 @@ def from_plain(type_: str, s: str, pool: OptionPool | None = None, users_by_name
     return s
 
 
-def convert(from_type: str, to_type: str, v, config: dict, pool: OptionPool | None, users: dict, titles: dict, users_by_name: dict, titles_by_name: dict):
+def convert(from_type: str, to_type: str, v, config: dict, pool: OptionPool | None, users: dict, titles: dict, users_by_name: dict, titles_by_name: dict, tz: int = 0):
     """尽量保留语义的类型转换；转不过去的值丢弃（前端持有旧值，可撤销）。"""
     if v is None:
         return None
+    if from_type in COMPUTED:  # 没记下原来的类型（旧数据）：看值的样子
+        from_type = "checkbox" if v is True else "number" if isinstance(v, (int, float)) else "date" if isinstance(v, dict) and "start" in v else "text" if isinstance(v, str) else None
+        if from_type is None:
+            return None
     if from_type == to_type:
         return v
     if {from_type, to_type} <= {"select", "status", "multi_select"}:
@@ -251,4 +289,4 @@ def convert(from_type: str, to_type: str, v, config: dict, pool: OptionPool | No
         return True if v else None
     if to_type == "number" and from_type == "checkbox":
         return 1
-    return from_plain(to_type, to_plain(from_type, v, config, users, titles), pool, users_by_name, titles_by_name)
+    return from_plain(to_type, to_plain(from_type, v, config, users, titles), pool, users_by_name, titles_by_name, tz)

@@ -6,8 +6,8 @@ import re
 import zipfile
 
 from .errors import ApiError, bad
-from .util import new_id, pos_sequence
-from .values import OptionPool, clean, from_plain, parse_date, parse_number
+from .util import decode, new_id, pos_sequence
+from .values import OptionPool, clean, from_plain, parse_number, whole_date
 from .wikilinks import Linker, connect, linkish
 
 MAX_ROWS = 100_000
@@ -61,13 +61,7 @@ def parse(filename: str, data: bytes, has_header: bool = True) -> tuple[list[str
             rows, width = _collect(wb.active.iter_rows(values_only=True), _cell)
             wb.close()
         else:
-            for enc in ("utf-8-sig", "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "gb18030", "cp932"):
-                try:
-                    text = data.decode(enc)
-                    break
-                except UnicodeDecodeError:
-                    continue
-            else:
+            if (text := decode(data)) is None:
                 raise bad("parse_failed", "encoding")
             sample = text[:20_000]
             delim = max(",\t;", key=lambda d: sample.split("\n", 1)[0].count(d))
@@ -91,6 +85,7 @@ def parse(filename: str, data: bytes, has_header: bool = True) -> tuple[list[str
 _URL = re.compile(r"^https?://\S+$")
 _MAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _BOOL = {"true", "false", "yes", "no", "是", "否", "はい", "いいえ"}
+_BLANK = {"false", "no", "0", "否", "いいえ", "off", "-", "×", "✗", "n"}  # 勾选列里这些就是没勾
 _STATUS_NAME = {"status", "状态", "狀態", "ステータス"}
 _DONE = re.compile(r"完成|完了|归档|关闭|取消|済|done|complete|closed|archiv|cancel", re.I)
 _DOING = re.compile(r"进行|進行|中$|处理|審査|审核|progress|doing|review|active", re.I)
@@ -101,6 +96,8 @@ def guess_config(type_: str, values: list[str], locale: str) -> dict:
     """数字列都带同一种货币符号时，沿用成列的显示格式；文件里小数位数一致的，也照样保留。"""
     vals = [v.lstrip("-+ ") for v in values if v][:2000]
     sign = vals[0][0] if vals else ""
+    if type_ == "number" and vals and all(v.endswith(("%", "％")) for v in vals):
+        return {"format": "percent"}
     if type_ != "number" or sign not in _CURRENCY or any(not v.startswith(sign) for v in vals):
         return {}
     places = {len(v.partition(".")[2]) for v in vals}
@@ -108,15 +105,15 @@ def guess_config(type_: str, values: list[str], locale: str) -> dict:
 
 
 def guess_type(values: list[str]) -> str:
-    vals = [v for v in values if v][:2000]
+    vals = [v for v in values if v]  # 每一格都要看：只看前面一部分的话，后面对不上类型的会丢
     if not vals:
         return "text"
     if all(v.lower() in _BOOL for v in vals):
         return "checkbox"
     # 前导 0 / 超长数字串（电话、编号）保持文本
-    if all(parse_number(v) is not None and not re.match(r"^0\d", v) and len(re.sub(r"\D", "", v)) < 16 for v in vals):
+    if all(parse_number(v) is not None and not re.match(r"^0\d", v) and len(re.sub(r"\D", "", v)) < 16 for v in vals) and len({v.endswith(("%", "％")) for v in vals}) == 1:
         return "number"
-    if all(parse_date(v) and len(v) < 60 for v in vals):
+    if all(map(whole_date, vals)):
         return "date"
     if all(_URL.match(v) for v in vals):
         return "url"
@@ -144,7 +141,7 @@ def status_options(values: list[str]) -> list[dict]:
     return sorted(out, key=lambda o: ("todo", "doing", "done").index(o["group"]))
 
 
-def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fresh: bool = False, locale: str = "zh", links: Linker | None = None, kinds: dict[int, str] | None = None) -> dict:
+def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fresh: bool = False, locale: str = "zh", links: Linker | None = None, kinds: dict[int, str] | None = None, tz: int = 0) -> dict:
     """kinds：已经知道类型的新列（第几列 -> 类型）。fresh：数据库是这次导入刚建的，标题列直接用文件里的列名。links：给了就把格子里写的链接当场接上。"""
     schema = {k: s for k, s in tx.schema(db_id).items() if not s.deleted_at}
     title = next(s for s in schema.values() if s.type == "title")
@@ -185,6 +182,7 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
     from .models import Page
     last = tx.db.scalar(select(func.max(Page.position)).where(Page.db_id == db_id))
     positions = pos_sequence(len(rows), last)
+    lost, sample = 0, {}  # 认不出来、没放进去的格子：{列名: 例子}
     out, refs = [], {}  # refs：第几行 -> {链接列: 写着的名字}
     for n, (r, pos) in enumerate(zip(rows, positions)):
         name, props = "", {}
@@ -194,9 +192,13 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
             elif raw and s.type in ("page_ref", "relation"):
                 refs.setdefault(n, {})[s.id] = raw
             elif raw:
-                v = clean(s.type, from_plain(s.type, raw, pools.get(s.id)), s.config)
+                v = clean(s.type, from_plain(s.type, raw, pools.get(s.id), tz=tz), s.config)
                 if v is not None:
                     props[s.id] = v
+                if v is None and not (s.type == "checkbox" and raw.lower() in _BLANK) or s.type == "date" and not whole_date(raw):
+                    lost += 1
+                    if len(sample) < 6:
+                        sample.setdefault(s.name, raw[:60])
         out.append((name, props, pos))
     for s in mapping:
         if s.id in pools:
@@ -209,4 +211,4 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
             tx._set_props(tx.page(ids[n], CONTENT), {k: hit for k, raw in cells.items() if (hit := links.refs(raw, (tx.schema(db_id)[k].config or {}).get("database_id")))}, record=False)
         if any(linkish(raw) for r in rows for raw in r):
             connect(tx, db_id, links, ids=ids)
-    return {"rows": len(rows), "columns": created, **({"unlinked": list(links.unlinked)[:20]} if links and links.unlinked else {})}
+    return {"rows": len(rows), "columns": created, **({"lost": {"count": lost, "sample": sample}} if lost else {}), **({"unlinked": list(links.unlinked)[:20]} if links and links.unlinked else {})}

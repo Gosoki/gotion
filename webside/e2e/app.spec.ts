@@ -1873,9 +1873,9 @@ test('存网页：书签按钮挑出正文存进表格，网址归到网址列�
 })
 
 test('时间线依赖：一键建列、拉线、顺延、一次撤销，点线移除', async ({ page }) => {
-  await signUp(page, 'planner')
+  await signUp(page, 'depender')
   const id = await page.evaluate(async () => {
-    const id = (n: number) => `0199adadadad7000800000000000${n.toString().padStart(4, '0')}`, day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('sv')
+    const id = (n: number) => `0199bababbab7000800000000000${n.toString().padStart(4, '0')}`, day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('sv')
     const row = (n: number, title: string, a: number, b: number) => ({ op: 'page.create', id: id(n), db_id: id(1), title, position: `a${n}`, props: { dt: { start: day(a), end: day(b) } } })
     const ops = [{ op: 'page.create', id: id(1), title: '装修', kind: 'database', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'dt', name: '日期', type: 'date' }] }, row(2, '水电', 0, 3), row(3, '贴砖', 5, 8), row(4, '刷漆', 9, 12), { op: 'view.create', id: id(9), database_id: id(1), host_id: null, name: '排期', type: 'timeline', position: 'z', config: { date: 'dt', zoom: 'week' } }]
     await fetch('/api/tx', { method: 'POST', headers: { 'content-type': 'application/json', 'x-gotion': '1' }, body: JSON.stringify({ workspace_id: (await (await fetch('/api/boot')).json()).workspaces[0].id, ops }) })
@@ -1960,7 +1960,8 @@ const P = (s: string) => ({ type: 'paragraph', content: [{ type: 'text', text: s
 const LI = (s: string) => ({ type: 'listItem', content: [P(s)] })
 const markdownOf = (page: Page, id: string) => page.evaluate(async (id) => (await fetch(`/api/pages/${id}/markdown`)).text(), id)
 
-test('没交上去的正文：关掉标签页，重开时不点开那一页也会补交；断网退出后重开仍是退出', async ({ page, context }) => {
+test('没交上去的正文：关掉标签页，重开时不点开那一页也会补交；断网退出后重开仍是退出', async ({ browser }) => {
+  const context = await browser.newContext({ serviceWorkers: 'allow' }), page = await context.newPage()  // 断网还能换页，靠的就是它
   await signUp(page, 'nomad')
   await newPage(page, '路上写的')
   await page.keyboard.type('联网时写的。')
@@ -1982,10 +1983,11 @@ test('没交上去的正文：关掉标签页，重开时不点开那一页也�
   await b.goto('/')
   await expect(b.getByRole('button', { name: '登录', exact: true })).toBeVisible()
   expect((await b.evaluate(async () => (await fetch('/api/boot')).json())).user).toBeNull()
+  await context.close()
 })
 
 test('转成子页面、拖成分栏、粘贴 Markdown：内容一样不少', async ({ page }) => {
-  await signUp(page, 'mover')
+  await signUp(page, 'toucher')
   await newPage(page, '搬家清单')
   await synced(page)
   // 选中的几项变成子页面：列表还是列表，链接和图片留在正文里
@@ -2024,4 +2026,41 @@ test('转成子页面、拖成分栏、粘贴 Markdown：内容一样不少', as
   await page.keyboard.press('Backspace')
   await expect(page.getByText('建议模式下不支持这个操作')).toBeVisible()
   await expect(doc(page)).toContainText('我加的别人写的')
+})
+
+test('大表粘贴一行不少；改类型能撤销；分组里拖动不改值', async ({ page }) => {
+  test.setTimeout(90_000)
+  await signUp(page, 'bulk')
+  const ws = await page.evaluate(async () => (await (await fetch('/api/boot')).json()).workspaces[0].id)
+  const hex = (n: number) => n.toString(16).padStart(32, '0'), D = 'fa' + hex(1).slice(2), v = 'fb' + hex(2).slice(2)
+  const tx = (ops: unknown[]) => page.evaluate(async ([ws, ops]) => (await fetch('/api/tx', { method: 'POST', headers: { 'content-type': 'application/json', 'x-gotion': '1' }, body: JSON.stringify({ workspace_id: ws, ops }) })).status, [ws, ops] as const)
+  const opt = (id: string, name: string) => ({ id, name, color: 'blue' })
+  expect(await tx([{ op: 'page.create', id: D, kind: 'database', title: '大表', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'memo', name: '备注', type: 'text' }, { id: 'tag', name: '标签', type: 'multi_select', config: { options: [opt('a', '甲'), opt('b', '乙')] } }], views: [{ id: v, name: '表', type: 'table', position: 'V' }, { id: 'fc' + v.slice(2), name: '分组', type: 'table', position: 'W', config: { group: { prop: 'tag', hide_empty: true }, filter: { and: [{ prop: 'tag', op: 'not_empty' }] } } }] }])).toBe(200)
+  await page.goto(`/p/${D}`)
+  await page.getByText('新建', { exact: true }).last().click()
+  await page.keyboard.press('Escape')
+  await page.locator('.tr .td').first().click()
+  await paste(page, Array.from({ length: 2600 }, (_, i) => `条目${i}\t备注${i}`).join('\n'))
+  const count = async () => (await page.evaluate(async (D) => { const out = []; for (let c: string | null = ''; c !== null;) { const b = await (await fetch(`/api/databases/${D}/rows${c && '?after=' + encodeURIComponent(c)}`)).json(); out.push(...b.rows); c = b.cursor ?? null } return out }, D)) as { id: string; title: string; props?: Record<string, any> }[]
+  await expect.poll(async () => (await count()).filter((r) => r.props?.memo).length, { timeout: 40_000 }).toBe(2600)
+  // 文字列改成数字：全认不出来；撤销后一条不少
+  await page.locator('.th', { hasText: '备注' }).locator('.hb').click()
+  await page.getByRole('menuitem', { name: '更改类型' }).click()
+  await page.getByRole('menuitemcheckbox', { name: '数字', exact: true }).click()
+  await expect.poll(async () => (await count()).filter((r) => r.props?.memo).length, { timeout: 20_000 }).toBe(0)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(async () => (await count()).filter((r) => r.props?.memo).length, { timeout: 20_000 }).toBe(2600)
+  // 按标签分组：同一组里换个先后，另一个标签还在
+  const [x, y] = (await count()).filter((r) => /^条目[01]$/.test(r.title)).sort((p, q) => p.title.localeCompare(q.title))
+  expect(await tx([{ op: 'page.props', id: x!.id, set: { tag: ['a'] } }, { op: 'page.props', id: y!.id, set: { tag: ['a', 'b'] } }])).toBe(200)
+  await page.goto(`/p/${D}?v=fc${v.slice(2)}`)
+  await page.getByRole('tab', { name: '分组' }).click()
+  const rows = page.locator('.tr', { hasText: /条目[01]\D/ })
+  await expect(rows).toHaveCount(3)
+  await rows.nth(1).hover()
+  await rows.nth(1).locator('[draggable=true]').dragTo(rows.nth(0), { targetPosition: { x: 200, y: 3 } })
+  await expect(rows.nth(0)).toContainText('条目1')
+  await synced(page)
+  expect((await count()).find((r) => r.id === y!.id)!.props?.tag).toEqual(['a', 'b'])
 })

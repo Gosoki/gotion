@@ -8,12 +8,12 @@ from sqlalchemy import and_, delete, func, insert, or_, select, text, update
 
 from . import audit, config, derive, events, fts, merge, serialize, ydoc
 from .errors import ApiError, bad, forbidden, not_found
-from .models import Activity, DbProperty, DbView, Doc, File, Page, PageLink, Teamspace
+from .models import Activity, DbProperty, DbView, Doc, File, Page, PageLink, Teamspace, User
 from .notify import activity, notify
 from .perms import CONTENT, EDIT, FULL, MAX_DEPTH, NONE, ROLE_NAMES, VIEW, Access, chunks, descendants_cte
 from .sources import moved
-from .util import POS_RE, new_id, now, pos_between, tz_of, valid_id
-from .values import LIMITABLE, LINK, OptionPool, clean, convert, to_plain, TYPES
+from .util import POS_RE, dump_json, new_id, now, pos_between, tz_of, valid_id
+from .values import COMPUTED, LIMITABLE, LINK, STORED, OptionPool, clean, convert, to_plain, TYPES
 
 VIEW_TYPES = {"table", "board", "list", "gallery", "calendar", "timeline", "chart", "form", "feed", "map", "dashboard"}
 OPTIONISH = {"select", "status", "multi_select"}
@@ -60,6 +60,14 @@ def _limit(typ: str, conf: dict) -> dict:
     if conf.get("restrict") and (typ not in LIMITABLE or conf["restrict"] not in ("locked", "hidden")):
         raise bad("invalid_value", "restrict")
     return conf
+
+
+def _origin(conf: dict | None) -> tuple[str, dict]:
+    """公式、汇总列原来是什么类型：转换时记在 config.was 里。没有就当还是计算列。"""
+    w = (conf or {}).get("was")
+    if not isinstance(w, dict) or w.get("type") not in STORED:
+        return "formula", {}
+    return w["type"], {**{k: v for k, v in w.items() if k != "type"}, "options": [o for o in w.get("options") or [] if isinstance(o, dict) and isinstance(o.get("id"), str)]}
 
 
 def _pos(v, fallback):
@@ -938,7 +946,8 @@ class Tx:
                 conf.pop("options", None)  # 选项走 prop.options 增量改，整表覆盖会丢掉别人刚加的
             target = conf.get("database_id")
             if p.type == "relation" and target and target != (p.config or {}).get("database_id"):
-                self.database(target, VIEW)
+                self.prop_convert({"database_id": p.database_id, "id": p.id, "type": "relation", "config": _merge(p.config, {"mirror_id": None, **conf})})
+                return
             was, pair = (p.config or {}).get("restrict"), (p.config or {}).get("mirror_id")
             p.config = _limit(p.type, _merge(p.config, conf))
             if p.config.get("restrict") != was:
@@ -1050,8 +1059,10 @@ class Tx:
         if old_type == "person" and self.access.guarded(p.database_id):
             self.reguard = True  # 条目规则可能用着这一列
         config = _check_json(op.get("config") or {})
-        if typ in OPTIONISH and old_type in OPTIONISH and "options" not in config:
-            config["options"] = old_config.get("options", [])
+        # 改成公式、汇总时原来的值留着不动，另记下它是什么类型，改回来时才认得
+        src, src_config = _origin(old_config) if old_type in COMPUTED else (old_type, old_config)
+        if typ in OPTIONISH and src in OPTIONISH and ("options" not in config or old_type in COMPUTED and op.get("values") is None and src_config.get("options")):
+            config["options"] = src_config.get("options", [])
         if old_config.get("restrict") == "hidden" and typ not in LIMITABLE:
             raise bad("restricted_conversion", p.name)  # 这种类型设不了隐藏，换过去等于把历史里的旧值公开
         if old_config.get("restrict") and typ in LIMITABLE:  # 换个类型不等于放开限制
@@ -1059,23 +1070,32 @@ class Tx:
         _limit(typ, config)
         rows = list(self.db.scalars(_locked(select(Page).where(Page.db_id == p.database_id).order_by(Page.id))))
         previous = {r.id: r.props[p.id] for r in rows if p.id in (r.props or {})}
-        from .values import COMPUTED
+        config.pop("was", None)
+        if typ in COMPUTED and src in STORED and previous:
+            config["was"] = {"type": src, **{k: src_config[k] for k in ("options", "database_id") if src_config.get(k)}}
+        moved = typ == "relation" and config.get("database_id") != old_config.get("database_id")
+        if moved and op.get("values") is None:
+            self.database(config.get("database_id"), VIEW)
         if op.get("values") is not None:  # 撤销转换：直接写回原值
             restored = _check_json(op["values"], 20_000_000)
             for r in rows:
                 props = {k: v for k, v in (r.props or {}).items() if k != p.id}
                 if r.id in restored:
-                    v = clean(typ, restored[r.id], config) if typ not in COMPUTED else None
+                    kind, conf = _origin(config) if typ in COMPUTED else (typ, config)
+                    v = clean(kind, restored[r.id], conf) if kind in STORED else None
                     if v is not None:
                         props[p.id] = v
                 r.props = props
         elif typ not in COMPUTED:
-            users, titles, ubn, tbn = self._name_maps(p.database_id, old_type, old_config, typ, config, previous)
+            users, titles, ubn, tbn = self._name_maps(p.database_id, src, src_config, typ, config, previous)
+            tz = tz_of(self.db.scalar(select(User.settings).where(User.id == self.user)))
+            there = self._rows_in(config["database_id"], (i for v in previous.values() for i in (v if isinstance(v, list) else LINK.findall(str(v))))) if moved else None
             pool = OptionPool(config) if typ in OPTIONISH else None
             for r in rows:
                 if p.id not in (r.props or {}):
                     continue
-                nv = clean(typ, convert(old_type, typ, r.props[p.id], old_config, pool, users, titles, ubn, tbn), config)
+                nv = convert(src, typ, r.props[p.id], src_config, pool, users, titles, ubn, tbn, tz)
+                nv = clean(typ, [i for i in nv if i in there] if there is not None and nv else nv, config)
                 props = dict(r.props)
                 if nv is None:
                     props.pop(p.id)
@@ -1085,12 +1105,17 @@ class Tx:
             if pool:
                 config = pool.result()
         p.type, p.config = typ, config
-        if {typ, old_type} & {"text", "relation", "page_ref"}:
+        if typ == "relation" and config.get("mirror_id"):
+            self._pair(p)
+        if {typ, src} & {"text", "relation", "page_ref"}:
             self.db.flush()
             derive.sync_links(self.db, rows, self.schema(p.database_id))
         self.reload.add(p.database_id)
-        if len(previous) <= 20_000:
-            self.previous.append({"index": self._n, "type": old_type, "config": old_config, "values": previous})
+        # 太大的话撤销时传不回来：明说不能撤销，不能让人以为撤销成功、其实整列空了
+        self.previous.append({"index": self._n, "type": old_type, "config": old_config, "values": previous} if len(previous) < 1000 or len(dump_json(previous)) < 20_000_000 else {"index": self._n, "final": True})
+
+    def _rows_in(self, db_id: str, ids) -> set[str]:
+        return {i for part in chunks(set(ids)) for i in self.db.scalars(select(Page.id).where(Page.id.in_(part), Page.db_id == db_id))}
 
     def _name_maps(self, db_id, old_type, old_config, typ, config, previous):
         from .models import Member, User

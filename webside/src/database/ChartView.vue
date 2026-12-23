@@ -2,7 +2,7 @@
 /** 图表：柱、条、折线、面积、环形、数字。悬停看数值，点击钻取到具体条目，可切换成数据表。 */
 import { AreaChart, ChartBar, ChartColumn, ChartLine, ChartPie, Hash, Settings2, Table2 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { addDays, addMonths, fmt, formatDay, ymd } from '@/lib/dates'
+import { addDays, addMonths, diffDays, fmt, formatDay, ymd } from '@/lib/dates'
 import { t } from '@/lib/i18n'
 import type { Page, Prop } from '@/types'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -26,6 +26,7 @@ const show = (n: number) => (yp.value && !/^(count|checked|unchecked)/.test(fn.v
 
 // ── 数据 ─────────────────────────────────────────────────
 const NAMED: Record<string, string> = { blue: 's1', orange: 's2', yellow: 's4', pink: 's5', green: 's6', purple: 's7', red: 's8', gray: 's-gray', brown: 's-brown' }
+const MOST = 1500  // 时间轴最多画多少格
 interface Cat { key: string; label: string; rows: Page[]; color?: string; g?: Group }
 const cats = computed<Cat[]>(() => {
   if (!xp.value) return []
@@ -34,8 +35,10 @@ const cats = computed<Cat[]>(() => {
     // 时间轴补齐没有数据的日期，折线不会「跳」过去
     const real = l.filter((c) => c.key !== '~none'), by_ = new Map(real.map((c) => [c.key, c]))
     if (real.length > 1) {
-      const p = (k: string) => { const [y, m = 1, d = 1] = k.split('-').map(Number); return new Date(y!, m - 1, d) }, end = p(real.at(-1)!.key), out: Cat[] = []
-      for (let d = p(real[0]!.key); d <= end && out.length < 400; d = by.value === 'day' ? addDays(d, 1) : by.value === 'week' ? addDays(d, 7) : addMonths(d, by.value === 'month' ? 1 : 12)) { const k = by.value === 'year' ? String(d.getFullYear()) : by.value === 'month' ? ymd(d).slice(0, 7) : ymd(d); out.push(by_.get(k) ?? { key: k, label: by.value === 'year' ? k : by.value === 'month' ? fmt(d, { year: 'numeric', month: 'long' }) : formatDay(d), rows: [] }) }
+      const p = (k: string) => { const [y, m = 1, d = 1] = k.split('-').map(Number); return new Date(y!, m - 1, d) }, end = p(real.at(-1)!.key), first = p(real[0]!.key), out: Cat[] = []
+      // 太长时从最近的往前留
+      const days = { day: 1, week: 7, month: 31, year: 366 }[by.value as 'day'], from = diffDays(first, end) / days < MOST ? first : p(real.find((c) => diffDays(p(c.key), end) / days < MOST)!.key)
+      for (let d = from; d <= end; d = by.value === 'day' ? addDays(d, 1) : by.value === 'week' ? addDays(d, 7) : addMonths(d, by.value === 'month' ? 1 : 12)) { const k = by.value === 'year' ? String(d.getFullYear()) : by.value === 'month' ? ymd(d).slice(0, 7) : ymd(d); out.push(by_.get(k) ?? { key: k, label: by.value === 'year' ? k : by.value === 'month' ? fmt(d, { year: 'numeric', month: 'long' }) : formatDay(d), rows: [] }) }
       l = out
     }
   } else if (cfg.value.hide_empty !== false) l = l.filter((c) => c.rows.length)

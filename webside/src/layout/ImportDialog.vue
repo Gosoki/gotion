@@ -24,10 +24,11 @@ async function go() {
   try {
     if (intoDb.value) {
       form.append('file', files.value[0]!); form.append('has_header', String(header.value))
-      const r = await upload<{ rows: number; unlinked?: string[] }>(`/databases/${p.place.parent_id}/import`, form, (x) => { ratio.value = x })
+      const r = await upload<{ rows: number; unlinked?: string[]; lost?: { count: number; sample: Record<string, string> } }>(`/databases/${p.place.parent_id}/import`, form, (x) => { ratio.value = x })
       await loadDatabase(p.place.parent_id!, true)
       const lost: string[] = r.unlinked ?? []
-      toast(t('已导入 {n} 条', { n: r.rows }) + (lost.length ? ' · ' + t('没找到这些页面，没有链接上：{names}', { names: lost.slice(0, 6).join('、') + (lost.length > 6 ? '…' : '') }) : ''), { kind: 'success', ...(lost.length ? { ms: 10_000 } : {}) })
+      const more = [r.lost && t('有 {n} 格和列的类型对不上，没能完整放进去：{list}', { n: r.lost.count, list: Object.entries(r.lost.sample).map(([k, v]) => `${k}「${v}」`).join('、') }), lost.length && t('没找到这些页面，没有链接上：{names}', { names: lost.slice(0, 6).join('、') + (lost.length > 6 ? '…' : '') })].filter(Boolean)
+      toast([t('已导入 {n} 条', { n: r.rows }), ...more].join(' · '), { kind: 'success', ...(more.length ? { ms: 15_000 } : {}) })
     } else {
       for (const f of files.value) form.append('upload', f)
       if (p.place.parent_id) form.append('parent_id', p.place.parent_id)

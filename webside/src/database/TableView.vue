@@ -28,6 +28,7 @@ import { askColumn, canShape, colOps } from './addCols'
 import { rowMenu } from './rowMenu'
 import TableRow, { type Col } from './TableRow.vue'
 import ValueEditor from './ValueEditor.vue'
+import { regroup } from './place'
 import { fromClip, fromText, guess, isEditable, limitText, Pool, rawOf, series, setMany, setValue, toText, type Clip } from './values'
 import { useTree } from './tree'
 import { useVirtual } from './virtual'
@@ -356,6 +357,8 @@ function parseTsv(s: string): string[][] {
   out.at(-1)!.push(cell)
   return out
 }
+/** 一次粘贴最多新建这么多行；更多的走导入 */
+const PASTE_ROWS = 10_000
 async function paste(e: ClipboardEvent) {
   // 点一下空格子就在输入状态；还没写字、粘的又是一片表格，那就按表格铺开，不挤进这一格
   if (editing.value && !catcher.value!.value && e.clipboardData && (e.clipboardData.types.includes(MIME) || /[^\n]\t|\t[^\n]/.test(e.clipboardData.getData('text/plain')))) stop(false)
@@ -382,7 +385,7 @@ async function paste(e: ClipboardEvent) {
     const pool = new Pool(), list: { id: string; p: Prop; v: any }[] = []
     let ps = cols.value.slice(r.c0, r.c0 + Math.min(W, room)).map((x) => x.p)
     // 粘贴内容比现有的行、列多：自动补上
-    for (let n = Math.min(2000, r.r0 + rowsN - nav.value.length); n > 0; n--) rowsAt.push(db.create({ group: a.item.g, template: null }))
+    for (let n = Math.min(PASTE_ROWS, r.r0 + rowsN - nav.value.length); n > 0; n--) rowsAt.push(db.create({ group: a.item.g, template: null }))
     // 列名对得上的保留原来的类型；对不上的是还没用过的默认列，改名并按内容换类型
     if (names.length) ps = ps.map((p, k) => {
       if (p.name.trim() === names[k]!.trim()) return p
@@ -402,7 +405,9 @@ async function paste(e: ClipboardEvent) {
     setMany(list, pool.ops())
     if (more) newColumns(rowsAt.map((_, i) => texts[i % texts.length]!.slice(W - more)), rowsAt, names.slice(W - more))
   })
-  if (skipped) toast(t('有 {n} 个单元格的内容与属性类型不符，已跳过', { n: skipped }))
+  const cut = rowsN - rowsAt.length
+  if (cut > 0) toast(t('内容太多，最后 {n} 行没有粘贴进来。这么多行可以存成 CSV 再导入', { n: cut }), { kind: 'error', ms: 12_000 })
+  else if (skipped) toast(t('有 {n} 个单元格的内容与属性类型不符，已跳过', { n: skipped }))
   else if (titled && !head_) toast(t('已粘贴 {n} 行', { n: rowsAt.length }), { ms: 8000, action: { label: t('第一行是列名'), run: () => together(t('第一行作为列名'), () => { real.value.slice(r.c0, r.c0 + W).forEach((x, k) => void commit({ op: 'prop.update', database_id: db.id, id: x.p.id, set: { name: first[k] } })); void commit({ op: 'page.trash', id: rowsAt[0]! }) }) } })
   void nextTick(() => { const x = nav.value[Math.min(r.r0 + H - 1, nav.value.length - 1)], k = real.value[Math.min(r.c0 + W - 1, real.value.length - 1)]; if (x && k) { anc.value = { key: nav.value[r.r0]!.key, col: cols.value[r.c0]!.p.id }; cur.value = { key: x.key, col: k.p.id } } })
 }
@@ -509,7 +514,8 @@ watch(() => db.view.value?.id, () => { picked.value = new Set(); clear() })
 
 // ── 拖放行 ───────────────────────────────────────────────
 const dropAt = ref<{ key: string; side: 'before' | 'after' | 'inside' } | null>(null)
-const dragRow = (x: Item, e: DragEvent) => dragPages(picked.value.has(x.row!.id) ? nav.value.map((y) => y.row!.id).filter((i) => picked.value.has(i)) : [x.row!.id], e)
+let dragFrom: { id: string; key?: string } | undefined  // 从哪一组拖出来的
+const dragRow = (x: Item, e: DragEvent) => { dragFrom = { id: x.row!.id, key: x.g?.key }; dragPages(picked.value.has(x.row!.id) ? nav.value.map((y) => y.row!.id).filter((i) => picked.value.has(i)) : [x.row!.id], e) }
 function dragOver(e: DragEvent) {
   if (!draggedPages.value.length || !db.writable.value) return
   const el = (e.target as Element).closest<HTMLElement>('[data-k],[data-g]')
@@ -539,9 +545,9 @@ function drop(e: DragEvent) {
     if (lo && hi && lo >= hi) hi = null
   } else lo = g?.rows.at(-1)?.position ?? null
   const pos = spots(ids.length, lo, hi), place = (l: string[]) => arrange(db.id, l.map((id) => [id, pos[ids.indexOf(id)]!]), can(db.id, 'edit'))
-  const val = g && g.value !== undefined ? { [g.prop.id]: g.value } : null
+  const val = g && g.value !== undefined ? { [g.prop.id]: g.value } : null, source = dragFrom && ids.includes(dragFrom.id) ? dragFrom.key : undefined
   ops.push(...place(mine))
-  mine.forEach((id) => { if (val && JSON.stringify(as(id)!.props?.[g!.prop.id] ?? null) !== JSON.stringify(g!.value)) ops.push({ op: 'page.props', id, via: db.id, set: val }) })
+  mine.forEach((id) => { const v = regroup(g, as(id)!, source); if (v !== undefined) ops.push({ op: 'page.props', id, via: db.id, set: { [g!.prop.id]: v } }) })
   ops.push(...place(foreign), ...(val ? foreign.map((id) => ({ op: 'page.props', id, via: db.id, set: val })) : []))
   if (!ops.length) { toast(t('能编辑这张合集的人才能调整合并进来的条目的顺序')); return }
   void commit(ops, { label: t('移动行') })

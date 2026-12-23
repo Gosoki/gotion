@@ -1977,3 +1977,77 @@ def test_half_emoji(owner):
     r = owner.http.post("/api/tx", content=body.encode(), headers={"content-type": "application/json"})
     assert r.status_code == 200 and owner.get(f"/pages/{p}")["page"]["title"] == "完成\ufffd"
     assert "".join(n.get("text", "") for n in ydoc.walk(ydoc.to_json(owner.get(f"/docs/{p}").content))) == "👍 \\ud83d\ufffd尾"
+
+
+def test_import_keeps_everything(owner):
+    """导入：日文编码、带时刻的日期、以日期开头的备注、放不进去的格子、奇怪的文件名。"""
+    from app.values import parse_date, parse_number
+    owner.req("PATCH", "/me", json={"settings": {"tz_offset": 540}})
+    send = lambda name, data, expect=200: owner.req("POST", f"/workspaces/{owner.ws}/import", expect, files=[("upload", (name, data))])  # noqa: E731
+
+    def cell(pid):
+        x = owner.get(f"/databases/{pid}")
+        return {s["name"]: (s["type"], [r["props"].get(s["id"]) for r in x["rows"]]) for s in x["props"]}
+    text = "商品名,買った日,メモ,割引\n牛乳とパン,2026-01-05 10:00,2026-01-05 お店が休み,10%\nノート,2026/1/6 9:30,2026-01-07 返品,5%\n"
+    got = cell(send("買い物_all.csv", text.encode("cp932"))["pages"][0])  # 只有 _all 的也是普通文件
+    assert got["買った日"] == ("date", [{"start": "2026-01-05T01:00:00.000Z"}, {"start": "2026-01-06T00:30:00.000Z"}])
+    assert got["メモ"] == ("text", ["2026-01-05 お店が休み", "2026-01-07 返品"])
+    assert got["割引"] == ("number", [0.1, 0.05])
+    # 两千行之后才出现的文字也要算进类型里
+    late = "名,数\n" + "\n".join(f"r{i},{i}" for i in range(1, 2300)) + "\n末,待定\n"
+    assert cell(send("长.csv", late.encode())["pages"][0])["数"][0] == "text"
+    # 导进已有的列：认不出来的说出来
+    d = owner.database()
+    owner.tx({"op": "prop.create", "database_id": d, "id": "amt", "name": "金额", "type": "number", "config": {}}, {"op": "prop.create", "database_id": d, "id": "day", "name": "日子", "type": "date", "config": {}})
+    r = owner.req("POST", f"/databases/{d}/import", files={"file": ("x.csv", "名称,金额,日子\n甲,待定,下周\n乙,\"1,200\",2026-01-05\n".encode())}, data={"has_header": "true"})
+    assert r["lost"] == {"count": 2, "sample": {"金额": "待定", "日子": "下周"}}
+    # 日文 Windows 压的 zip；加了密码的给出说法
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("XXXXXX.md", "本文です".encode("cp932"))
+    raw = buf.getvalue().replace(b"XXXXXX", "買い物".encode("cp932"))
+    assert owner.get(f"/pages/{send('n.zip', raw)['pages'][0]}")["page"]["title"] == "買い物"
+    locked = bytearray(buf.getvalue())
+    for sig, off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        locked[locked.index(sig) + off] |= 1
+    assert send("locked.zip", bytes(locked), 400)["code"] == "zip_locked"
+    assert [parse_date(s, 540) for s in ("2026-01-05T09:00:00+09:00", "2026-01-05 10:00-11:30", "January 5, 2026 1:00 PM", "2026-13-05")] == [
+        {"start": "2026-01-05T00:00:00.000Z"}, {"start": "2026-01-05T01:00:00.000Z", "end": "2026-01-05T02:30:00.000Z"}, {"start": "2026-01-05T04:00:00.000Z"}, None]
+    assert [parse_number(s) for s in ("1,2", "123 4567", "1,234.5", "50%", "- 5")] == [None, None, 1234.5, 0.5, -5]
+
+
+def test_convert_and_back(owner, monkeypatch):
+    """改成公式再改回来值还在；换关联的表时清掉旧链接，都能撤销；太大的明说不能撤销。"""
+    d, a, b = owner.database(), owner.database("甲表"), owner.database("乙表")
+    x, y, row = new_id(), new_id(), new_id()
+    opts = [{"id": "o1", "name": "急", "color": "red"}, {"id": "o2", "name": "缓", "color": "blue"}]
+    owner.tx({"op": "page.create", "id": x, "db_id": a, "title": "x"}, {"op": "page.create", "id": y, "db_id": b, "title": "y"},
+             {"op": "prop.create", "database_id": d, "id": "tags", "name": "标签", "type": "multi_select", "config": {"options": opts}},
+             {"op": "prop.create", "database_id": d, "id": "day", "name": "日", "type": "date", "config": {}},
+             {"op": "prop.create", "database_id": d, "id": "rel", "name": "关", "type": "relation", "config": {"database_id": a}},
+             {"op": "page.create", "id": row, "db_id": d, "title": "r", "props": {"tags": ["o1", "o2"], "day": {"start": "2026-01-05"}, "rel": [x]}})
+    props = lambda: next(r for r in owner.get(f"/databases/{d}")["rows"] if r["id"] == row)["props"]  # noqa: E731
+    conv = lambda i, t, config=None, **kw: owner.tx({"op": "prop.convert", "database_id": d, "id": i, "type": t, "config": config or {}, **kw})["previous"][0]  # noqa: E731
+    conv("tags", "formula", {"expression": "1"})
+    back = conv("tags", "multi_select")
+    names = {o["id"]: o["name"] for s in owner.get(f"/databases/{d}")["props"] if s["id"] == "tags" for o in s["config"]["options"]}
+    assert [names[i] for i in props()["tags"]] == ["急", "缓"]
+    conv("tags", back["type"], back["config"], values=back["values"])  # 撤销回公式，再改成文字，还是原来的名字
+    conv("tags", "text")
+    assert props()["tags"] == "急, 缓"
+    conv("day", "rollup")
+    conv("day", "text")
+    assert props()["day"] == "2026-01-05"
+    was = conv("rel", "relation", {"database_id": b})
+    assert "rel" not in props()
+    conv("rel", "relation", was["config"], values=was["values"])
+    assert props()["rel"] == [x]
+    owner.tx({"op": "prop.update", "database_id": d, "id": "rel", "set": {"config": {"database_id": b}}})
+    assert "rel" not in props()
+    from app import ops
+    owner.tx({"op": "prop.create", "database_id": d, "id": "big", "name": "大", "type": "text", "config": {}},
+             *({"op": "page.create", "id": new_id(), "db_id": d, "title": str(i), "props": {"big": "字"}} for i in range(1000)))
+    monkeypatch.setattr(ops, "dump_json", lambda v: "x" * 20_000_001)
+    assert conv("big", "number") == {"index": 0, "final": True}
+    for i in (d, a, b):
+        owner.tx({"op": "page.trash", "id": i})

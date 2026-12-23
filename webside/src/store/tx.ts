@@ -284,6 +284,13 @@ export function together<T>(label: string, fn: () => T): T {
   const g: Step[] = (group = [])
   try { return fn() } finally { group = null; if (g.length) void record(slim(g), { label }) }
 }
+/** 内容太多、服务端没把旧值传回来：从撤销里拿掉，否则会显示「已撤销」、实际整列变空 */
+function forget(op: Op, e?: Entry) {
+  const i = e?.undoRef ? undoStack.indexOf(e.undoRef) : -1, j = queue.findIndex((x) => x.ops.includes(backs.get(op)!))
+  if (j >= 0) { queue.splice(j, 1)[0]!.done?.(false); void import('./workspace').then((m) => m.loadDatabase(op.database_id, true)) }  // 已经点了撤销、还没发出去
+  if (i >= 0) undoStack.splice(i, 1)
+  if (i >= 0 || j >= 0) toast(t('这一列内容太多，这次改类型不能撤销'), { kind: 'error', ms: 8000 })
+}
 const refs = (o: unknown) => JSON.stringify(o)?.match(/[0-9a-f]{32}/g) ?? []
 /** 新建的行紧接着填值：并进「新建」里一起提交。往后挪，等它用到的新列先建好；后面的操作牵涉到它时就挪到那之前为止。 */
 function slim(steps: Step[]): Step[] {
@@ -363,6 +370,8 @@ async function work() {
     const batch: Entry[] = []
     let n = 0
     for (const e of queue) {
+      // 改类型的撤销要等前一次改类型回来、拿到旧值才能发
+      if (batch.length && e.ops.some((o) => o.op === 'prop.convert' && !o.values) && batch.some((b) => b.ops.some((o) => o.op === 'prop.convert'))) break
       if (e.ws !== queue[0]!.ws || (batch.length && (single > 0 || n + e.ops.length > 1000))) break
       batch.push(e)
       n += e.ops.length
@@ -375,7 +384,10 @@ async function work() {
       stuck.value = 0
       backoff = 1000
       const ops = batch.flatMap((e) => e.ops)
-      for (const { index, ...old } of res.previous ?? []) Object.assign(backs.get(ops[index]!) ?? {}, old)
+      for (const { index, final, ...old } of res.previous ?? []) {
+        if (final) forget(ops[index]!, batch.find((e) => e.ops.includes(ops[index]!)))
+        else Object.assign(backs.get(ops[index]!) ?? {}, old)
+      }
       if (batch[0]!.ws === ws.info?.id) absorb(res)  // 途中切走了的话，别把那边的页面带进来
       for (const e of batch) e.done?.(true)
       persist()

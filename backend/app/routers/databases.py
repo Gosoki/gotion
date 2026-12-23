@@ -14,7 +14,7 @@ from ..errors import ApiError, bad, not_found
 from ..models import Activity, Automation, DbProperty, DbView, Member, Page
 from ..ops import Tx
 from ..perms import CONTENT, EDIT, ROLE_NAMES, VIEW, Access
-from ..util import fast, new_id, now
+from ..util import fast, new_id, now, tz_of
 from ..wikilinks import Linker
 from .pages import database_bundle, live_props
 
@@ -103,7 +103,7 @@ async def import_rows(did: str, user: CurUser, cid: ClientId, file: UploadFile =
             a.require(did, CONTENT)
             ws = a.node(did).workspace_id
             t = Tx(db, ws, user.id, cid)
-            res = tabular.import_rows(t, did, headers, body, links=Linker(db, t.access, ws))
+            res = tabular.import_rows(t, did, headers, body, links=Linker(db, t.access, ws), tz=tz_of(user.settings))
             t.finish()
             return res
     return await run_in_threadpool(work)
