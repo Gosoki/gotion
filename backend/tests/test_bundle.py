@@ -254,3 +254,24 @@ def test_markdown_export_keeps_files(owner):
     col = next(x["id"] for x in t["props"] if x["type"] == "files")
     files = got[3]["props"][col]
     assert owner.http.get(files[0]["url"]).content == b"zipzip" and files[1]["url"] == "https://example.com/a.pdf" and not got[2].get("props")
+
+
+def test_collection_follows_copy(owner, outsider):
+    """复制、搬走一张合集：一起带走的表换成副本自己的，没带走的不留空指向。"""
+    root = owner.page("合集的家")
+    a, b = (owner.database(t, [{"id": "n", "name": "数", "type": "number"}], parent_id=root) for t in ("合集表一", "合集表二"))
+    far = owner.database("别处的表")
+    owner.tx({"op": "page.create", "id": new_id(), "db_id": b, "title": "原件"},
+             {"op": "page.update", "id": a, "set": {"settings": {"sources": [{"db": b, "map": {"n": "n"}}, {"db": far}], "new_in": b}}})
+    of = lambda u, r: {p["title"]: p for p in u.boot()["pages"] if p.get("parent_id") == r}  # noqa: E731
+    nid = new_id()
+    owner.tx({"op": "page.duplicate", "id": root, "new_id": nid})
+    kids = of(owner, nid)
+    s = kids["合集表一"]["settings"]
+    assert s["sources"] == [{"db": kids["合集表二"]["id"], "map": {"n": "n"}}, {"db": far}] and s["new_in"] == kids["合集表二"]["id"] != b
+    kids = of(outsider, _send(outsider, owner.http.get(f"/api/pages/{root}/export?format=gotion").content)["pages"][0])
+    s = kids["合集表一"]["settings"]
+    assert s["sources"] == [{"db": kids["合集表二"]["id"], "map": {"n": "n"}}] and s["new_in"] == kids["合集表二"]["id"]
+    alone = _send(outsider, owner.http.get(f"/api/pages/{a}/export?format=gotion").content)["pages"][0]
+    s = next(p for p in outsider.boot()["pages"] if p["id"] == alone)["settings"]
+    assert s["sources"] == [] and "new_in" not in s

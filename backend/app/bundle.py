@@ -18,6 +18,7 @@ from .notify import activity
 from .ops import OPTIONISH, TITLE_MAX, VIEW_TYPES, _check_json, _limit, _pos
 from .perms import EDIT, MAX_DEPTH, VIEW, Access, chunks, descendants_cte
 from .serialize import prop, view
+from .sources import moved
 from .util import new_id, now, pos_between, valid_id
 from .values import COMPUTED, LINK, TYPES, clean
 
@@ -234,7 +235,7 @@ class Loader:
         for i, p in self.new.items():
             did = p.get("db_id") if p.get("db_id") in self.props else None
             num = p["num"] if isinstance(p.get("num"), int) and 0 < p["num"] < 2**31 else None
-            settings = {k: v for k, v in _check_json(p.get("settings") or {}).items() if k not in ("verified", "row_access") and not k.startswith("_")}
+            settings = moved({k: v for k, v in _check_json(p.get("settings") or {}).items() if k not in ("verified", "row_access") and not k.startswith("_")}, lambda x: x if self.ok(x) else None)
             row = {"id": i, "workspace_id": self.tx.ws, "parent_id": did or p.get("parent_id"), "db_id": did, "kind": "database" if i in self.props else "page", "title": str(p.get("title") or "")[:TITLE_MAX].replace("\x00", ""),
                    "icon": short(p.get("icon")), "cover": short(p.get("cover")), "props": self._values(p) if did else {}, "settings": settings, "position": _pos(p.get("position"), lambda: "V"), "inherit": True,
                    "is_template": bool(p.get("is_template")), "num": num or (1 if did or i in self.props else None), "archived_at": when(p["archived_at"]) if p.get("archived_at") else None,

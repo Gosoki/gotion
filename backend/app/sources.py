@@ -15,6 +15,16 @@ def columns(db, a: Access, did: str) -> list[DbProperty]:
     return [s for s in db.scalars(select(DbProperty).where(DbProperty.database_id == did, DbProperty.deleted_at.is_(None)).order_by(DbProperty.position, DbProperty.id)) if s.id not in hide]
 
 
+def moved(settings: dict, to) -> dict:
+    """复制、导入一张合集之后：合并的表换成 to 给出的新 id，给不出来的去掉。"""
+    if not isinstance(settings.get("sources"), list):
+        return settings
+    out = {**settings, "sources": [{**x, "db": i} for x in settings["sources"] if isinstance(x, dict) and isinstance(x.get("db"), str) and (i := to(x["db"]))]}
+    if isinstance(new_in := out.pop("new_in", None), str) and (i := to(new_in)):
+        out["new_in"] = i
+    return out
+
+
 def _norm(s: str) -> str:
     return (s or "").strip().lower()
 

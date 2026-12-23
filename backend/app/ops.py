@@ -11,6 +11,7 @@ from .errors import ApiError, bad, forbidden, not_found
 from .models import Activity, DbProperty, DbView, Doc, File, Page, PageLink, Teamspace
 from .notify import activity, notify
 from .perms import CONTENT, EDIT, FULL, MAX_DEPTH, NONE, ROLE_NAMES, VIEW, Access, chunks, descendants_cte
+from .sources import moved
 from .util import POS_RE, new_id, now, pos_between, valid_id
 from .values import LIMITABLE, LINK, OptionPool, clean, convert, to_plain, TYPES
 
@@ -816,7 +817,7 @@ class Tx:
                 host.num = (host.num or 1) + 1
                 num = host.num - 1
             n = Page(id=mapping[p.id], workspace_id=ws, kind=p.kind, title=title if is_root and title is not None else p.title, icon=p.icon, cover=p.cover, props=props,
-                     settings={k: v for k, v in (p.settings or {}).items() if k != "verified"}, position=position if is_root and position and POS_RE.match(position) else p.position, inherit=True, is_template=p.is_template and not (is_root and dest.get("db_id") and not p.db_id),
+                     settings=moved({k: v for k, v in (p.settings or {}).items() if k != "verified"}, lambda i: mapping.get(i) or (i if ws == self.ws else None)), position=position if is_root and position and POS_RE.match(position) else p.position, inherit=True, is_template=p.is_template and not (is_root and dest.get("db_id") and not p.db_id),
                      num=num, created_by=self.user, created_at=t, updated_by=self.user, updated_at=t, **place)
             db.add(n)
             out[p.id] = n
