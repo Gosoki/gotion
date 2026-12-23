@@ -53,9 +53,9 @@ onMounted(async () => {
   if (sso_error) toastError(new ApiError(0, String(sso_error), String(detail ?? '')))
   if (router.currentRoute.value.name === 'clip') { panels.clip = source(router.currentRoute.value.query); void router.replace('/') } else if (settings || sso_error) void router.replace({ query: rest })
   await boot()
-  // 空闲时先把编辑器和数据库的代码取回来，第一次打开页面就不用等
+  // 空闲时先把编辑器和数据库的代码取回来，第一次打开页面就不用等；登录页也要，断网时退出才有得显示
   const idle = window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 400))
-  idle(() => { void import('@/editor/Editor.vue'); void import('@/database/DatabaseView.vue') })
+  idle(() => { void import('@/editor/Editor.vue'); void import('@/database/DatabaseView.vue'); void import('@/views/PageRoute.vue'); void import('@/views/Auth.vue') })
 })
 const floating = computed(() => !prefs.sidebarOpen && !isMobile.value)
 watch(() => prefs.sidebarOpen, () => { hoverSide.value = false })

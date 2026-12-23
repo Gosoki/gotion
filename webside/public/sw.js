@@ -9,6 +9,8 @@ async function keep(req, res) {
 }
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())))
+// 页面告诉它有哪些文件是接管之前下载的，缺的补上
+self.addEventListener('message', (e) => e.waitUntil(Promise.all(e.data.map(async (u) => { if (!(await caches.match(u))) { const r = await fetch(u); if (r.ok) await keep(u, r) } })).catch(() => {})))
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url)
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/s/')) return

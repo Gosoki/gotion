@@ -12,4 +12,12 @@ addEventListener('keydown', (e) => { if ((e.isComposing || e.keyCode === 229) &&
 
 await localeReady
 createApp(App).use(router).directive('tip', vTip).mount('#app')
-if (import.meta.env.PROD && 'serviceWorker' in navigator) addEventListener('load', () => void navigator.serviceWorker.register('/sw.js'))
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  addEventListener('load', async () => {
+    const sw = navigator.serviceWorker
+    await sw.register('/sw.js').catch(() => {})
+    if (!sw.controller) await new Promise((r) => sw.addEventListener('controllerchange', r, { once: true }))
+    // 它接管之前就下载好的文件没经过它，不补存的话断网后打开就是空白
+    sw.controller?.postMessage(['/', ...performance.getEntriesByType('resource').map((r) => new URL(r.name)).filter((u) => u.origin === location.origin && u.pathname.startsWith('/assets/')).map((u) => u.pathname)])
+  })
+}
