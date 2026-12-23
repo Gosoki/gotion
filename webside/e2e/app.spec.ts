@@ -1200,6 +1200,56 @@ test('随手记：回车就存，标签日期链接各归各位；沿着自由�
   await expect(row.locator('.td[data-c="sum"]')).toContainText('修 #3号 灯')
 })
 
+test('总日历：各张表的日期放在一起，点一下就记，拖动改时间', async ({ page }) => {
+  await signUp(page, 'scheduler')
+  await page.evaluate(async () => {
+    const h = { 'content-type': 'application/json', 'x-gotion': '1' }, ws = (await (await fetch('/api/boot')).json()).workspaces[0].id, id = (n: number) => String(n).padStart(32, 'c'), iso = (hh: number) => { const d = new Date(); d.setHours(hh, 0, 0, 0); return d.toISOString() }, d = new Date(), day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    const db = (n: number, title: string) => ({ op: 'page.create', id: id(n), kind: 'database', title, properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'when', name: '日期', type: 'date' }], views: [{ id: id(n + 50), name: '日历', type: 'calendar', config: { date: 'when' } }] })
+    const r = await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [db(1, '工作'), db(2, '生活'),
+      { op: 'page.create', id: id(11), db_id: id(1), title: '评审会', props: { when: { start: iso(10), end: iso(11) } } }, { op: 'page.create', id: id(12), db_id: id(1), title: '对账', props: { when: { start: iso(10) } } }, { op: 'page.create', id: id(21), db_id: id(2), title: '还书', props: { when: { start: day } } }] }) })
+    if (!r.ok) throw new Error(await r.text())
+  })
+  await page.locator('nav.side').getByRole('button', { name: '日历' }).click()
+  const main = page.locator('#main')
+  for (const x of ['评审会', '对账', '还书']) await expect(main.getByText(x)).toBeVisible()
+  // 只看某几张表
+  await main.getByRole('button', { name: '显示哪些' }).click()
+  await page.locator('.pop').getByLabel('生活').uncheck()
+  await expect(main.getByText('还书')).toHaveCount(0)
+  await page.locator('.pop').getByLabel('生活').check()
+  await page.keyboard.press('Escape')
+  // 按日看：重叠的并排，拖动改时间，⌘Z 退回
+  await main.getByRole('radio', { name: '日' }).click()
+  const ev = main.locator('.sl').filter({ hasText: '评审会' })
+  await expect(ev).toContainText('10:00 – 11:00')
+  const a = (await ev.boundingBox())!, b = (await main.locator('.sl').filter({ hasText: '对账' }).boundingBox())!
+  expect(a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1).toBe(true)
+  await page.mouse.move(a.x + 30, a.y + 12)
+  await page.mouse.down()
+  await page.mouse.move(a.x + 30, a.y + 40, { steps: 4 })
+  await page.mouse.move(a.x + 30, a.y + 12 + 92, { steps: 4 })  // 一小时 46 像素
+  await page.mouse.up()
+  await expect(ev).toContainText('12:00 – 13:00')
+  await synced(page)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(ev).toContainText('10:00 – 11:00')
+  // 点空白处记一条，时间已经填好；第一次会建好「随手记」表
+  const col = (await main.locator('.cl').boundingBox())!, at = (await main.locator('.bd').boundingBox())!
+  await page.mouse.click(col.x + col.width / 2, at.y + 14 * 46 + 5)
+  await expect(page.locator('.pop .wh')).toContainText('14:00')
+  await page.keyboard.type('剪头发 #生活')
+  await page.keyboard.press('Enter')
+  await expect(main.locator('.sl').filter({ hasText: '剪头发' })).toContainText('14:00 – 15:00')
+  await synced(page)
+  await page.reload()
+  await expect(main.locator('.sl').filter({ hasText: '剪头发' })).toContainText('14:00 – 15:00')
+  // 单张表的日历也能按小时看
+  await page.locator('nav.side').getByText('工作', { exact: true }).first().click()
+  await main.getByRole('button', { name: '月', exact: true }).click()
+  await page.getByRole('menuitemcheckbox', { name: '周（按小时）' }).click()
+  await expect(main.locator('.tg .sl')).toHaveCount(2)
+})
+
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {
   await signUp(page, 'robot')
   await page.locator('nav.side').getByRole('button', { name: '搜索' }).click()

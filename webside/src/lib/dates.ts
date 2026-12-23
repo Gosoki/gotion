@@ -53,7 +53,9 @@ export function formatPoint(s: string, format: DateFormat = 'auto'): string {
 }
 export function formatDate(v: DateValue | null | undefined, format: DateFormat = 'auto'): string {
   if (!v?.start) return ''
-  return formatPoint(v.start, format) + (v.end ? ' → ' + formatPoint(v.end, format) : '')
+  // 同一天里的起止只写一次日期
+  const same = !!v.end && hasTime(v.start) && hasTime(v.end) && ymd(parseDate(v.start)) === ymd(parseDate(v.end))
+  return formatPoint(v.start, format) + (v.end ? ' → ' + (same ? hm(parseDate(v.end)) : formatPoint(v.end, format)) : '')
 }
 export function ago(ms: number): string {
   const s = (Date.now() - ms) / 1000

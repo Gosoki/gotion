@@ -473,6 +473,17 @@ class AuditEntry(Base):
     __table_args__ = (Index("ix_audit_ws", "workspace_id", "id"),)
 
 
+class CalendarSource(Base):
+    """总日历里显示的别处日历。私人日历的网址就是凭据，只给本人看。"""
+    __tablename__ = "calendar_sources"
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    user_id: Mapped[str] = _fk("users.id", index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str] = mapped_column(String(2000))
+    color: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[int] = mapped_column(Ms)
+
+
 class CalendarFeed(Base):
     """把数据库的一列日期订阅到外部日历。网址本身就是凭据，之后还要能再次复制，所以存原文；内容按订阅人的权限给。"""
     __tablename__ = "calendar_feeds"

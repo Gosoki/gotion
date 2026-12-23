@@ -22,6 +22,8 @@ SPEC: dict[str, tuple] = {
     "webhook_allow_private": (bool, False, None, None),    # Webhook/预览是否允许访问内网地址
     "hook_hourly_max": (int, 600, 0, 100_000),             # 每个入站 Webhook 每小时最多触发几次，0 = 全部关闭
     "calendar_past_days": (int, 365, 0, 36_500),           # 日历订阅里保留多少天以前的条目
+    "calendar_refresh_min": (int, 30, 1, 1440),            # 总日历里的外部日历，隔多少分钟重新取一次
+    "calendar_sources_max": (int, 20, 0, 200),             # 每人最多接入几个外部日历，0 = 关闭
     "login_max_attempts": (int, 10, 3, 1000),              # 15 分钟内允许的登录失败次数
     # 单点登录（OpenID Connect）。地址和客户端 ID 都填了才启用
     "oidc_issuer": (str, "", True, 300),                   # 身份服务地址，如 https://auth.example.com/application/o/gotion/

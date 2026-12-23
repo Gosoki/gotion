@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /** 日历：跨天条、拖动改期、拖边改时长、划选新建、待安排列表。 */
-import { CalendarX2, ChevronLeft, ChevronRight, Plus } from '@lucide/vue'
+import { CalendarX2, ChevronDown, ChevronLeft, ChevronRight, Plus } from '@lucide/vue'
 import { computed, ref } from 'vue'
-import { addDays, addMonths, diffDays, fmt, startOfWeek, today, ymd } from '@/lib/dates'
+import { itemTimes, midnight, shows, timesValue, weekBars, type Bar as WeekBar, type CalItem } from '@/lib/calendar'
+import { addDays, addMonths, diffDays, fmt, startOfWeek, today, ymd, type DateValue } from '@/lib/dates'
 import { t } from '@/lib/i18n'
 import { dragPages, draggedPages, endDrag } from '@/layout/drag'
 import { rec } from '@/store/records'
@@ -12,51 +13,39 @@ import { pageTitle } from '@/store/workspace'
 import type { Page } from '@/types'
 import PageIcon from '@/ui/PageIcon.vue'
 import Popover from '@/ui/Popover.vue'
+import TimeGrid from '@/ui/TimeGrid.vue'
 import Cell from './Cell.vue'
 import { useDb } from './ctx'
 import { isDone, safeValue } from './engine'
 import { isEmpty } from './formula/run'
 import { isEditable } from './values'
 import { rowMenu } from './rowMenu'
-import { midnight, spanOf, writeSpan, type Span } from './span'
+import { spanOf, writeSpan, type Span } from './span'
 
 defineProps<{ comments: Record<string, number> }>()
 const db = useDb(), c = db.config
 const prop = computed(() => (c.value.date ? db.d.props.get(c.value.date) : db.props.value.find((p) => p.type === 'date')))
 const movable = computed(() => db.writable.value && prop.value?.type === 'date' && isEditable(prop.value))
-const mode = computed<'month' | 'week'>(() => c.value.cal_mode ?? 'month'), cursor = ref(new Date())
+const mode = computed<'month' | 'week' | 'time'>(() => c.value.cal_mode ?? 'month'), cursor = ref(new Date())
 const status = computed(() => db.props.value.find((p) => p.type === 'status'))
 const weeks = computed(() => {
-  const first = mode.value === 'week' ? startOfWeek(cursor.value, prefs.weekStart) : startOfWeek(new Date(cursor.value.getFullYear(), cursor.value.getMonth(), 1), prefs.weekStart)
-  const last = mode.value === 'week' ? first : new Date(cursor.value.getFullYear(), cursor.value.getMonth() + 1, 0)
+  const first = mode.value !== 'month' ? startOfWeek(cursor.value, prefs.weekStart) : startOfWeek(new Date(cursor.value.getFullYear(), cursor.value.getMonth(), 1), prefs.weekStart)
+  const last = mode.value !== 'month' ? first : new Date(cursor.value.getFullYear(), cursor.value.getMonth() + 1, 0)
   const out: Date[][] = []
   for (let d = first; d <= last || !out.length; d = addDays(d, 7)) out.push(Array.from({ length: 7 }, (_, i) => addDays(d, i)).filter((x) => !c.value.hide_weekends || x.getDay() % 6))
   // 只看工作日时，月初或月末可能剩下一整行都是别的月份
-  return mode.value === 'week' ? out : out.filter((w) => w.some((d) => d.getMonth() === cursor.value.getMonth()))
+  return mode.value !== 'month' ? out : out.filter((w) => w.some((d) => d.getMonth() === cursor.value.getMonth()))
 })
 const cols = computed(() => weeks.value[0]!.length), pct = (n: number) => (n / cols.value) * 100
 const names = computed(() => weeks.value[0]!.map((d) => fmt(d, { weekday: 'short' })))
 const spans = computed(() => db.rows.value.map((r) => spanOf(r, prop.value)).filter((s): s is Span => !!s)), unscheduled = computed(() => db.rows.value.filter((r) => !spanOf(r, prop.value)))
 const MAX = computed(() => (mode.value === 'week' ? 99 : isMobile.value ? 3 : 4))
-interface Bar { s: Span; col: number; len: number; lane: number; head: boolean; tail: boolean }
-/** 这一条在这一周里占哪几格（周末可能不显示，不能直接用天数差） */
-const firstIn = (w: Date[], s: Span) => w.findIndex((d) => diffDays(s.start, d) >= 0), lastIn = (w: Date[], s: Span) => w.findLastIndex((d) => diffDays(d, s.end) >= 0)
-const layout = computed(() => weeks.value.map((w) => {
-  const list = spans.value.filter((s) => { const i = firstIn(w, s); return i >= 0 && i <= lastIn(w, s) }).sort((x, y) => x.start.getTime() - y.start.getTime() || y.end.getTime() - y.start.getTime() - (x.end.getTime() - x.start.getTime()) || (x.time < y.time ? -1 : 1))
-  const lanes: number[] = [], bars: Bar[] = [], more = Array(w.length).fill(0) as number[]
-  for (const s of list) {
-    const col = firstIn(w, s), end = lastIn(w, s)
-    let lane = lanes.findIndex((x) => x < col)
-    if (lane < 0) lane = lanes.push(-1) - 1
-    lanes[lane] = end
-    if (lane < MAX.value) bars.push({ s, col, len: end - col + 1, lane, head: diffDays(w[col]!, s.start) === 0, tail: diffDays(w[end]!, s.end) === 0 }); else for (let i = col; i <= end; i++) more[i]!++
-  }
-  return { bars, more, rows: Math.min(MAX.value, lanes.length) }
-}))
-const lost = computed(() => (c.value.hide_weekends ? spans.value.filter((s) => { const a = weeks.value[0]![0]!, b = weeks.value.at(-1)!.at(-1)!; return s.end >= a && s.start <= addDays(b, 2) && !weeks.value.some((w) => { const i = firstIn(w, s); return i >= 0 && i <= lastIn(w, s) }) }).length : 0))
+type Bar = WeekBar<Span>
+const layout = computed(() => weeks.value.map((w) => weekBars(w, spans.value, MAX.value)))
+const lost = computed(() => (c.value.hide_weekends ? spans.value.filter((s) => { const a = weeks.value[0]![0]!, b = weeks.value.at(-1)!.at(-1)!; return s.end >= a && s.start <= addDays(b, 2) && !weeks.value.some((w) => shows(w, s)) }).length : 0))
 const LH = computed(() => (mode.value === 'week' ? 24 + db.shown.value.length * 0 : isMobile.value ? 20 : 25))
 const extra = computed(() => db.shown.value.filter((p) => p.type !== 'title').slice(0, 2))
-const go = (n: number) => { cursor.value = mode.value === 'week' ? addDays(cursor.value, n * 7) : addMonths(new Date(cursor.value.getFullYear(), cursor.value.getMonth(), 1), n) }
+const go = (n: number) => { cursor.value = mode.value !== 'month' ? addDays(cursor.value, n * 7) : addMonths(new Date(cursor.value.getFullYear(), cursor.value.getMonth(), 1), n) }
 
 // ── 拖动与新建 ───────────────────────────────────────────
 const grab = ref(0), overDay = ref(''), sel = ref<[string, string] | null>(null), stretch = ref<{ id: string; end: Date } | null>(null)
@@ -102,6 +91,15 @@ const create = (d: Date, end?: Date) => db.create({ values: prop.value?.type ===
 const listAt = ref<{ el: Element; day: Date } | null>(null), poolAt = ref<Element | null>(null)
 const onDay = (d: Date) => spans.value.filter((s) => s.start <= d && s.end >= midnight(d)).map((s) => s.row)
 const has = (r: Page) => extra.value.filter((p) => !isEmpty(safeValue(r, p)))
+// ── 按小时看 ─────────────────────────────────────────────
+const timed = computed<CalItem[]>(() => (mode.value !== 'time' ? [] : spans.value.map((s) => {
+  const x = safeValue(s.row, prop.value!) as { start: Date; end?: Date; time: boolean }, tint = db.tint(s.row)?.row
+  return { key: s.row.id, title: pageTitle(s.row), icon: s.row.icon, color: tint ?? 'blue', ...(s.raw ? itemTimes(s.raw) : { start: x.time ? x.start : s.start, end: x.time ? x.end ?? x.start : s.end, allDay: !x.time }), movable: movable.value, done: isDone(s.row, status.value) }
+})))
+function retime(x: CalItem, start: Date, end: Date | null, allDay: boolean) { const old = rec.get(x.key)?.props?.[prop.value!.id] as DateValue | undefined; void commit({ op: 'page.props', id: x.key, set: { [prop.value!.id]: timesValue(old, start, end, allDay) } }, { label: t('调整日期') }) }
+const createAt = (start: Date, end: Date | null, allDay: boolean) => db.create({ values: { [prop.value!.id]: timesValue(undefined, start, end, allDay) }, open: true })
+const MODES = () => [['month', t('月')], ['week', t('周')], ['time', t('周（按小时）')]] as const
+const pickMode = (e: MouseEvent) => openMenu(e, () => MODES().map(([m, label]) => ({ label, checked: mode.value === m, run: () => db.set({ cal_mode: m === 'month' ? undefined : m }) })))
 defineExpose({ insertRow: () => create(new Date()) })
 </script>
 
@@ -109,8 +107,9 @@ defineExpose({ insertRow: () => create(new Date()) })
   <div class="cal" :class="{ inline: !db.full }" :style="{ '--n': cols }">
     <div v-if="!prop" class="empty"><span>{{ t('在视图设置里选择日期属性，即可显示日历。') }}</span></div>
     <template v-else>
-      <div class="bar"><b>{{ fmt(cursor, { year: 'numeric', month: 'long' }) }}</b><span class="grow" /><button v-if="lost" v-tip="t('点击显示周末')" class="btn sm ghost" @click="db.set({ hide_weekends: undefined })">{{ t('周末还有 {n} 项', { n: lost }) }}</button><button v-if="unscheduled.length" class="btn sm ghost" @click="poolAt = $event.currentTarget as Element"><CalendarX2 :size="14" />{{ t('待安排 {n}', { n: unscheduled.length }) }}</button><button class="btn sm ghost" @click="db.set({ cal_mode: mode === 'week' ? undefined : 'week' })">{{ mode === 'week' ? t('周') : t('月') }}</button><button class="icon-btn" :aria-label="t('上一页')" @click="go(-1)"><ChevronLeft :size="17" /></button><button class="btn sm ghost" @click="cursor = new Date()">{{ t('今天') }}</button><button class="icon-btn" :aria-label="t('下一页')" @click="go(1)"><ChevronRight :size="17" /></button></div>
-      <div class="names"><span v-for="(n, i) in names" :key="i">{{ n }}</span></div>
+      <div class="bar"><b>{{ fmt(cursor, { year: 'numeric', month: 'long' }) }}</b><span class="grow" /><button v-if="lost" v-tip="t('点击显示周末')" class="btn sm ghost" @click="db.set({ hide_weekends: undefined })">{{ t('周末还有 {n} 项', { n: lost }) }}</button><button v-if="unscheduled.length" class="btn sm ghost" @click="poolAt = $event.currentTarget as Element"><CalendarX2 :size="14" />{{ t('待安排 {n}', { n: unscheduled.length }) }}</button><button class="btn sm ghost" aria-haspopup="menu" @click="pickMode">{{ MODES().find((m) => m[0] === mode)![1] }}<ChevronDown :size="13" /></button><button class="icon-btn" :aria-label="t('上一页')" @click="go(-1)"><ChevronLeft :size="17" /></button><button class="btn sm ghost" @click="cursor = new Date()">{{ t('今天') }}</button><button class="icon-btn" :aria-label="t('下一页')" @click="go(1)"><ChevronRight :size="17" /></button></div>
+      <TimeGrid v-if="mode === 'time'" :key="ymd(weeks[0]![0]!)" :days="weeks[0]!" :items="timed" :writable="movable" @open="(x, e) => db.open(x.key, 'button' in e ? e : undefined)" @menu="(x, e) => openMenu(e, () => rowMenu(db, rec.get(x.key)!), { width: 236 })" @change="retime" @create="createAt" />
+      <template v-else><div class="names"><span v-for="(n, i) in names" :key="i">{{ n }}</span></div>
       <div class="grid" :class="mode">
         <div v-for="(w, wi) in weeks" :key="ymd(w[0]!)" class="week" :style="{ minHeight: Math.max(mode === 'week' ? 420 : isMobile ? 78 : 112, 32 + layout[wi]!.rows * LH + (layout[wi]!.more.some(Boolean) ? 22 : 8)) + 'px' }">
           <div v-for="d in w" :key="ymd(d)" class="day" :data-day="ymd(d)" :class="{ out: mode === 'month' && d.getMonth() !== cursor.getMonth(), over: overDay === ymd(d), sel: sel && ymd(d) >= sel[0] && ymd(d) <= sel[1], we: d.getDay() % 6 === 0 }" @pointerdown="down($event, d)" @click="tap($event, d)" @dblclick.self="movable && mouse && create(d)" @dragover="movable && draggedPages.length && ($event.preventDefault(), overDay = ymd(d))" @dragleave="overDay = ''" @drop.prevent="drop(d)">
@@ -121,7 +120,7 @@ defineExpose({ insertRow: () => create(new Date()) })
           </div>
           <template v-for="(n, i) in layout[wi]!.more" :key="'m' + i"><button v-if="n" class="mo" :style="{ left: `calc(${pct(i)}% + 6px)`, top: 30 + layout[wi]!.rows * LH + 'px' }" @click="listAt = { el: $event.currentTarget as Element, day: w[i]! }">{{ t('还有 {n} 项', { n }) }}</button></template>
         </div>
-      </div>
+      </div></template>
     </template>
     <Popover v-if="listAt" :anchor="listAt.el" :width="260" @close="listAt = null"><div class="lh">{{ fmt(listAt.day, { month: 'long', day: 'numeric', weekday: 'long' }) }}</div><div class="ll scroll"><button v-for="r in onDay(listAt.day)" :key="r.id" @click="db.open(r.id, $event)"><PageIcon :icon="r.icon" :size="16" /><span class="ellipsis">{{ pageTitle(r) }}</span></button><button v-if="movable" class="nw" @click="create(listAt.day); listAt = null"><Plus :size="16" />{{ t('新建') }}</button></div></Popover>
     <Popover v-if="poolAt" :anchor="poolAt" :width="280" placement="bottom-end" @close="poolAt = null"><div class="lh">{{ t('没有日期的条目，拖到日历上即可安排') }}</div><div class="ll scroll"><button v-for="r in unscheduled.slice(0, 200)" :key="r.id" :draggable="movable" @dragstart="grab = 0; dragPages([r.id], $event)" @click="db.open(r.id, $event)"><PageIcon :icon="r.icon" :size="16" /><span class="ellipsis">{{ pageTitle(r) }}</span></button></div></Popover>

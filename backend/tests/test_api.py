@@ -432,6 +432,110 @@ def test_template(owner):
     assert ydoc.to_json(owner.get(f"/docs/{r}").content)["content"][1]["type"] == "taskList"
 
 
+def test_all_tables_on_one_calendar(owner, member):
+    a = owner.database("排期", [{"id": "w", "name": "日期", "type": "date"}, {"id": "due", "name": "截止", "type": "date"}, {"id": "s", "name": "状态", "type": "status", "config": {"options": [{"id": "x", "name": "好", "group": "done"}]}}, {"id": "n", "name": "数", "type": "number"}])
+    owner.req("PUT", f"/pages/{a}/share", json={"principal": f"user:{member.id}", "role": "content"})
+    b, plain = owner.database("私事", [{"id": "d", "name": "哪天", "type": "date"}]), owner.database("没日期的")
+    one, two = row(owner, a, "开会", w={"start": "2026-05-10"}, n=3), row(owner, a, "出差", w={"start": "2026-04-20", "end": "2026-05-02"})
+    three, late = row(owner, a, "交稿", due={"start": "2026-05-31T14:30:00.000Z"}), row(owner, b, "看牙", d={"start": "2026-05-12"})
+    row(owner, a, "六月的", w={"start": "2026-06-20"})
+    gone = row(owner, a, "扔掉的", w={"start": "2026-05-10"})
+    owner.tx({"op": "page.trash", "id": gone})
+    url = f"/workspaces/{owner.ws}/calendar?start=2026-05-01&end=2026-05-31"
+    got = owner.get(url)
+    assert {r["id"] for r in got["rows"]} == {one, two, three, late} and got["full"] is False
+    assert {t["title"]: [p["id"] for p in t["props"]] for t in got["tables"]}["排期"] == ["w", "due", "s"] and plain not in {t["id"] for t in got["tables"]}
+    assert {r["id"] for r in member.get(url)["rows"]} == {one, two, three}  # 别人私人区的表看不到
+    owner.tx({"op": "prop.update", "database_id": a, "id": "w", "set": {"config": {"restrict": "hidden"}}})
+    seen = member.get(url)
+    assert {r["id"] for r in seen["rows"]} == {three} and "w" not in json.dumps([t["props"] for t in seen["tables"]])
+    for q in ("start=2026-05-01&end=2027-05-01", "start=x&end=y", "start=2026-05-02&end=2026-05-01"):
+        owner.req("GET", f"/workspaces/{owner.ws}/calendar?{q}", 400)
+
+
+ICS = """BEGIN:VCALENDAR
+X-WR-CALNAME:公司\\, 日程
+BEGIN:VTIMEZONE
+TZID:Asia/Tokyo
+BEGIN:STANDARD
+DTSTART:19700101T000000
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:weekly
+DTSTART;TZID=Asia/Tokyo:20260504T093000
+DTEND;TZID=Asia/Tokyo:20260504T100000
+RRULE:FREQ=WEEKLY;UNTIL=20260525T003000Z
+EXDATE;TZID=Asia/Tokyo:20260511T093000
+SUMMARY:周会
+ \\; 全员
+LOCATION:三楼
+BEGIN:VALARM
+DESCRIPTION:不该出现
+TRIGGER:-PT5M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:weekly
+RECURRENCE-ID;TZID=Asia/Tokyo:20260518T093000
+DTSTART;TZID=Asia/Tokyo:20260519T150000
+DURATION:PT1H
+SUMMARY:周会（改期）
+END:VEVENT
+BEGIN:VEVENT
+UID:holiday
+DTSTART;VALUE=DATE:20200503
+DTEND;VALUE=DATE:20200506
+RRULE:FREQ=YEARLY
+SUMMARY:连休
+END:VEVENT
+BEGIN:VEVENT
+UID:bad
+DTSTART:乱写
+SUMMARY:坏的
+END:VEVENT
+BEGIN:VEVENT
+UID:evil
+DTSTART:19010101T000000Z
+RRULE:FREQ=SECONDLY
+SUMMARY:每秒
+END:VEVENT
+BEGIN:VEVENT
+UID:off
+DTSTART:20260506T000000Z
+STATUS:CANCELLED
+SUMMARY:取消的
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+def test_outside_calendars(owner, member, monkeypatch):
+    from app import net
+    calls, body = [], [ICS]
+
+    def fake(method, url, **kw):
+        calls.append(url)
+        return url, {}, body[0].replace("\n", "\r\n").encode(), 200
+    monkeypatch.setattr(net, "fetch", fake)
+    s = owner.req("POST", "/calendar-sources", json={"url": "webcal://cal.example.com/a.ics", "color": "blue"})
+    assert calls == ["https://cal.example.com/a.ics"] and s["name"] == "公司, 日程"
+    owner.req("POST", "/calendar-sources", 400, json={"url": "https://cal.example.com/a.ics"})
+    owner.req("POST", "/calendar-sources", 422, json={"url": "https://x.example.com", "color": "url(x)"})
+    ev = owner.get(f"/calendar-sources/{s['id']}/events?start=2026-05-01&end=2026-05-31&tz=Asia/Tokyo")
+    assert [(e["title"], e["start"], e.get("end")) for e in ev] == [
+        ("连休", "2026-05-03", "2026-05-05"), ("周会; 全员", "2026-05-04T00:30:00Z", "2026-05-04T01:00:00Z"),
+        ("周会（改期）", "2026-05-19T06:00:00Z", "2026-05-19T07:00:00Z"), ("周会; 全员", "2026-05-25T00:30:00Z", "2026-05-25T01:00:00Z")]
+    assert ev[1]["place"] == "三楼" and "note" not in ev[1] and len(calls) == 1  # 半小时内不重复去取
+    member.req("GET", f"/calendar-sources/{s['id']}/events?start=2026-05-01&end=2026-05-31", 404)
+    member.req("DELETE", f"/calendar-sources/{s['id']}", 404)
+    assert member.get("/calendar-sources") == [] and owner.req("PATCH", f"/calendar-sources/{s['id']}", json={"name": "公司"})["name"] == "公司"
+    body[0] = "<html>登录</html>"
+    owner.req("POST", "/calendar-sources", 400, json={"url": "https://b.example.com/x"})
+    owner.req("DELETE", f"/calendar-sources/{s['id']}")
+    assert owner.get("/calendar-sources") == []
+
+
 def test_calendar_feed(owner, member, outsider, monkeypatch):
     ts = owner.boot()["teamspaces"][0]["id"]
     d = owner.database("排期, 春季", [{"id": "when", "name": "日期", "type": "date"}, {"id": "n", "name": "数", "type": "number"}], teamspace_id=ts)
@@ -1068,6 +1172,11 @@ def test_backlinks_quote_the_sentence(owner):
     cell = row(owner, d, "读书会", note=f"下次聊[[{a}]]的结尾")
     got = {x["page"]["id"]: x.get("text") for x in owner.get(f"/pages/{a}/backlinks")}
     assert got == {body: ["昨晚读完了", "沙丘", "，很过瘾"], bare: None, cell: ["下次聊", "沙丘", "的结尾"]}
+    # 两列都提到时取靠前的那一列，和存进去的先后、列 id 的长短都无关
+    two = owner.database("摘抄", [{"id": "longer_id", "name": "甲", "type": "text"}, {"id": "b", "name": "乙", "type": "text"}])
+    r = row(owner, two, "一条", b=f"乙里的[[{a}]]", longer_id=f"甲里的[[{a}]]")
+    hit = next(x for x in owner.get(f"/pages/{a}/backlinks") if x["page"]["id"] == r)
+    assert (hit["via"], hit["text"][0]) == (["甲", "乙"], "甲里的")
 
 
 def test_backlinks(owner):

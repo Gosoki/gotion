@@ -411,7 +411,7 @@ def backlinks(pid: str, db: Db, user: CurUser):
     ids = [i for i in kinds if a.role(i) >= VIEW and not a.trashed(i)]
     pages = a.mask(serialize.pages_where(db, Page.id.in_(ids), order=Page.updated_at.desc())) if ids else []
     schemas: dict[str, dict] = {}
-    for s in db.scalars(select(DbProperty).where(DbProperty.database_id.in_({p["db_id"] for p in pages if p.get("db_id")}), DbProperty.deleted_at.is_(None))):
+    for s in db.scalars(select(DbProperty).where(DbProperty.database_id.in_({p["db_id"] for p in pages if p.get("db_id")}), DbProperty.deleted_at.is_(None)).order_by(DbProperty.position, DbProperty.id)):
         schemas.setdefault(s.database_id, {})[s.id] = s
     out, title = [], db.scalar(select(Page.title).where(Page.id == pid)) or ""
     quote = lambda x, y: ["…" * (len(x) > 40) + x[-40:], title, y[:80] + "…" * (len(y) > 80)] if (x + y).strip() else None  # noqa: E731
@@ -420,10 +420,10 @@ def backlinks(pid: str, db: Db, user: CurUser):
     for d, i in db.execute(select(Doc.id, Doc.page_id).where(Doc.page_id.in_(first)).order_by(Doc.id != Doc.page_id)):
         docs.setdefault(i, []).append(d)
     for p in pages:
-        sc = schemas.get(p.get("db_id"), {})
-        via = [sc[k].name for k, v in (p.get("props") or {}).items() if k in sc and pid in link_ids({k: v}, sc)]
+        sc, props = schemas.get(p.get("db_id"), {}), p.get("props") or {}  # 按列的顺序找：PostgreSQL 存的 JSON 不保留键的先后
+        via = [s.name for k, s in sc.items() if k in props and pid in link_ids({k: props[k]}, sc)]
         if via or "page" in kinds[p["id"]]:  # 只剩已删除的属性在引用，就不算
-            cell = next((v for k, v in (p.get("props") or {}).items() if k in sc and sc[k].type == "text" and f"[[{pid}" in str(v)), None)
+            cell = next((props[k] for k, s in sc.items() if s.type == "text" and f"[[{pid}" in str(props.get(k))), None)
             text = quote(*(LINK.sub(" ", x) for x in cell.split(f"[[{pid}]]", 1))) if cell and f"[[{pid}]]" in cell else None
             for d in docs.get(p["id"], ()) if not text else ():
                 if (s := ydoc.load_state(db, d)) and pid.encode() in s and (hit := ydoc.around(ydoc.to_json(s), pid)):

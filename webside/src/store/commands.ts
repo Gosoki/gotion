@@ -1,5 +1,5 @@
 /** 命令面板里可执行的全部动作。新增功能时在这里登记一条，键盘用户就能用到。 */
-import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Merge, Moon, Package, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users, Waypoints } from '@lucide/vue'
+import { Archive, ALargeSmall, CalendarDays, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Merge, Moon, Package, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users, Waypoints } from '@lucide/vue'
 import { VIEW_ICONS } from '@/database/icons'
 import { LOCALES, t } from '@/lib/i18n'
 import { copyText, download, keyLabel } from '@/lib/util'
@@ -58,6 +58,7 @@ export function commands(): Command[] {
   add(t('前往'), [
     { id: 'home', icon: Home, label: t('首页'), words: 'home', run: () => router.push('/') },
     { id: 'library', icon: Files, label: t('所有页面'), words: 'library all pages', run: () => router.push('/library') },
+    { id: 'calendar', icon: CalendarDays, label: t('日历'), words: 'calendar agenda schedule rili カレンダー', run: () => router.push('/calendar') },
     { id: 'graph', icon: Waypoints, label: t('关系图'), words: 'graph links network guanxi', run: () => router.push('/graph') },
     { id: 'inbox', icon: Inbox, label: t('收件箱'), hint: keyLabel('alt+i'), words: 'inbox notification', run: () => { panels.inbox = true } },
     { id: 'bin', icon: Trash2, label: t('回收站'), words: 'trash', run: () => { panels.trash = true } },

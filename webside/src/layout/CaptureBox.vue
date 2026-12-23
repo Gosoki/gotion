@@ -6,11 +6,11 @@ import { Draft } from '@/database/links'
 import LinkMenu from '@/database/LinkMenu.vue'
 import { linkColumn, linkRow, Pool } from '@/database/values'
 import { paragraph, split } from '@/lib/capture'
-import { formatDate } from '@/lib/dates'
+import { formatDate, type DateValue } from '@/lib/dates'
 import { t } from '@/lib/i18n'
 import { newId, posBetween, shortId } from '@/lib/ids'
 import { openPage } from '@/store/nav'
-import { dbRows, dbState, isLocked, liveProps, rec, ws } from '@/store/records'
+import { dbRows, dbs, dbState, isLocked, liveProps, rec, ws } from '@/store/records'
 import { commit, together } from '@/store/tx'
 import { toastError, type Anchor } from '@/store/ui'
 import { can, createPage, databaseOp, loadDatabase, page, pageTitle } from '@/store/workspace'
@@ -18,8 +18,9 @@ import type { Op } from '@/types'
 import PageIcon from '@/ui/PageIcon.vue'
 import PagePicker from '@/ui/PagePicker.vue'
 
-defineProps<{ focus?: boolean }>()
-const emit = defineEmits<{ leave: [] }>()
+/** when：从日历上点进来的，日期已经定了；话里又写了别的日期就以写的为准 */
+const p = defineProps<{ focus?: boolean; when?: DateValue }>()
+const emit = defineEmits<{ leave: []; saved: [id: string] }>()
 const KEY = `gotion:capture-to:${ws.info!.id}`, DRAFT = `gotion:capture:${ws.info!.id}`
 const el = ref<HTMLTextAreaElement | null>(null), text = ref(localStorage.getItem(DRAFT) ?? ''), draft = new Draft(), keep = ref(new Set<string>()), at = ref<Anchor | null>(null), busy = ref(false)
 const saved = ref<{ id: string; title: string; to: string } | null>(null)
@@ -73,7 +74,14 @@ async function save() {
         title = [title, ...g.tags.filter((x) => !fit.includes(x)).map((x) => '#' + x)].filter(Boolean).join(' ')
         if (fit.length) props[tagCol.value.id] = fit.map((x) => pool.id(tagCol.value!, x))
       }
-      if (g.date && dateCol.value) props[dateCol.value.id] = g.date.value
+      const when = g.date?.value ?? p.when
+      let day = dateCol.value
+      if (when && !day && p.when && can(db, 'edit') && !target.value?.settings?.locked) {  // 从日历上记到一张没有日期的表：补一列，不然记完就找不到了
+        const col = shortId()
+        void commit({ op: 'prop.create', database_id: db, id: col, name: t('日期'), type: 'date', config: {}, position: posBetween(cols.value.at(-1)?.position, null) })
+        day = dbs.get(db)!.props.get(col)
+      }
+      if (when && day) props[day.id] = when
       const hold = !g.links.length || linkColumn(db), content = [...(hold ? [] : [paragraph(g.links.map((i) => `[[${i}]]`).join(' '), nameOf)]), ...rest]
       const last = dbRows(dbState(db)).reduce((m, r) => (r.position > m ? r.position : m), '')
       const ops: Op[] = [...pool.ops(), { op: 'page.create', id, kind: 'page', db_id: db, title, position: posBetween(last || undefined, null), ...(Object.keys(props).length ? { props } : {}), ...(content.length ? { content: { type: 'doc', content } } : {}) }]
@@ -83,6 +91,7 @@ async function save() {
     saved.value = { id, title: g.title || t('无标题'), to: pageTitle(target.value) }
     text.value = ''
     keep.value = new Set()
+    emit('saved', id)
     el.value?.focus()
   } catch (e) { toastError(e) } finally { busy.value = false }
 }
@@ -105,6 +114,7 @@ defineExpose({ focus: () => el.value?.focus() })
         <span v-if="saved" class="ok">{{ t('已记到「{name}」', { name: saved.to }) }}<button type="button" @click="open">{{ t('打开') }}</button></span>
         <template v-else>
           <span v-for="x in got.tags" :key="'t' + x" class="k"><Hash :size="12" />{{ x }}<button type="button" :aria-label="t('不是标签：{name}', { name: x })" @click="refuse('#' + x)"><X :size="11" /></button></span>
+          <span v-if="when && isDb && !dateCol && !can(to, 'edit')" class="dimmer">{{ t('这里没有日期列，日历上看不到') }}</span>
           <span v-if="got.date" class="k"><CalendarDays :size="12" />{{ formatDate(got.date.value) }}<button type="button" :aria-label="t('不是日期：{name}', { name: got.date.word })" @click="refuse(got.date.word)"><X :size="11" /></button></span>
           <span v-for="i in got.links" :key="i" class="k"><Link2 :size="12" />{{ nameOf(i) }}</span>
         </template>

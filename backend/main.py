@@ -22,7 +22,7 @@ from app.errors import ApiError
 from app.models import Page, PageText, Publish, User
 from app.perms import VIEW, Access
 from app.realtime import hub
-from app.routers import admin, ai, auth, comments, databases, exchange, feeds, files, geo, inbox, mcp, pages, public_api, search, signin, workspaces
+from app.routers import admin, agenda, ai, auth, comments, databases, exchange, feeds, files, geo, inbox, mcp, pages, public_api, search, signin, workspaces
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -132,7 +132,7 @@ async def on_validation(_: Request, e: RequestValidationError):
     return JSONResponse({"code": "invalid_value", "detail": f"{'.'.join(map(str, first.get('loc', ())))}: {first.get('msg', '')}"}, 422)
 
 
-for r in (auth, signin, workspaces, pages, databases, feeds, comments, search, geo, ai, files, inbox, exchange, admin, public_api, mcp):
+for r in (auth, signin, workspaces, pages, databases, feeds, agenda, comments, search, geo, ai, files, inbox, exchange, admin, public_api, mcp):
     app.include_router(r.router)
 
 
