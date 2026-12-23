@@ -1,5 +1,6 @@
 """密码以外的登录方式：通行密钥（WebAuthn）与单点登录（OIDC）。"""
 import json
+import re
 import secrets
 from urllib.parse import quote, urlsplit
 
@@ -152,7 +153,7 @@ def passkey_login(body: PasskeyLogin, request: Request, response: Response):
 # ── 单点登录 ─────────────────────────────────────────────
 def _local(path: str) -> str:
     """只允许跳回本站。"""
-    return path if path.startswith("/") and not path.startswith(("//", "/\\")) else "/"
+    return path if path.startswith("/") and not path.startswith("//") and not re.search(r"[\x00-\x20\\\x7f]", path) else "/"  # 浏览器会忽略制表符和换行：/<TAB>/x 等于 //x
 
 
 def _begin(request: Request, response: Response, **data) -> str:

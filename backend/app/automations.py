@@ -14,11 +14,12 @@ from .errors import ApiError
 from .models import Automation, DbProperty, Member, Page, User
 from .notify import notify
 from .perms import CONTENT, EDIT, VIEW
-from .util import new_id, now
+from .util import new_id, now, tz_of
 from .values import OptionPool, from_plain, to_plain
 
 log = logging.getLogger("gotion.automations")
 VAR = re.compile(r"\{\{([^{}]{1,200})\}\}")
+BROKEN = (ApiError, LookupError, TypeError, ValueError, AttributeError, ArithmeticError)  # 自动化配错了会抛的
 MAX_EDIT = 2000  # 一次最多改这么多条，防止一条自动化把服务拖住
 
 
@@ -34,7 +35,11 @@ def run_triggers(tx) -> None:
         for a in autos:
             if a.database_id != page.db_id or (a.id, page.id) in done or not any(_matches(t, kind, diff) for t in [a.trigger, *(a.trigger.get("or") or [])]):
                 continue
-            if not hits(page, a.trigger.get("where"), tx.schema(page.db_id)):
+            try:
+                if not hits(page, a.trigger.get("where"), tx.schema(page.db_id)):
+                    continue
+            except BROKEN as e:  # 条件写坏了：记在这条自动化上，别连累正在保存的人
+                a.last_error = f"{type(e).__name__}: {e}"[:500]
                 continue
             done.add((a.id, page.id))  # 同一次修改同时命中几个触发条件，也只执行一次
             execute(tx, a, page)
@@ -88,8 +93,8 @@ class Vars:
 
     def today(self, days: int = 0) -> str:
         """「今天」按自动化创建者所在的时区算，服务器多半跑在 UTC。"""
-        tz = (self.tx.db.scalar(select(User.settings).where(User.id == self.tx.user)) or {}).get("tz_offset")
-        t = datetime.now() if tz is None else datetime.now(timezone.utc) + timedelta(minutes=int(tz))
+        s = self.tx.db.scalar(select(User.settings).where(User.id == self.tx.user)) or {}
+        t = datetime.now() if s.get("tz_offset") is None else datetime.now(timezone.utc) + timedelta(minutes=tz_of(s))
         return (t + timedelta(days=days)).strftime("%Y-%m-%d")
 
     def text(self, s) -> str:
@@ -120,7 +125,7 @@ class Vars:
         else:
             kind = prop.type
         users = dict(db.execute(select(User.id, User.name).where(User.id.in_(v))).all()) if kind == "person" and v else {}
-        titles = {i: t for i, t in db.execute(select(Page.id, Page.title).where(Page.id.in_(v)))} if kind in ("relation", "page_ref") and v else {}
+        titles = {i: t for i, t in db.execute(select(Page.id, Page.title).where(Page.id.in_(v))) if self.tx.access.role(i) >= VIEW} if kind in ("relation", "page_ref") and v else {}
         return to_plain(kind, v, prop.config, users, titles)
 
     def value(self, v, prop: DbProperty, actor: str | None, row: Page | None):
@@ -172,6 +177,9 @@ def execute(tx, a: Automation, page: Page | None, payload=None) -> None:
     sub = Tx(tx.db, tx.ws, a.created_by, None, automated=True)
     sub._pages, sub._schemas, sub.trusted = tx._pages, tx._schemas, tx.trusted
     a.last_run_at, a.last_error = now(), None
+    if a.trigger and sub.access.role(a.database_id) < EDIT:  # 创建者离开了工作区，或不再能改这张表：不再替他往外发东西（按钮没有触发条件，由点的人自己负责）
+        a.enabled, a.last_error = False, "creator_no_access"
+        return
     var = Vars(sub, page, payload)
 
     def fill(values: dict | None, db_id: str, row: Page | None) -> tuple[dict, str | None]:
@@ -216,7 +224,7 @@ def execute(tx, a: Automation, page: Page | None, payload=None) -> None:
                     payload = chat_message(act["url"], var.text(act.get("message")) or (page.title if page else a.name)) if t == "message" else {
                         "automation": a.name, "database_id": a.database_id, "page": {"id": page.id, "title": page.title, "props": page.props} if page else None, "at": now()}
                     tx.db.info.setdefault("webhooks", []).append((a.id, act["url"], payload, settings.get(tx.db, "webhook_allow_private")))
-    except (ApiError, KeyError, TypeError, ValueError) as e:
+    except BROKEN as e:
         a.last_error = f"{type(e).__name__}: {getattr(e, 'code', e)} {getattr(e, 'detail', '')}"[:500]
         log.warning("自动化 %s 执行失败: %s", a.id, a.last_error)
     for k, v in sub.touched.items():
@@ -279,6 +287,15 @@ def _send_webhooks(hooks) -> None:
             log.warning("Webhook 发送失败 %s: %s", urlsplit(url).hostname, why)
             with write_session() as db:
                 db.execute(update(Automation).where(Automation.id == aid).values(last_error=f"Webhook: {why}"[:500]))
+
+
+def check_schedule(t: dict) -> None:
+    try:
+        ok = t.get("every", "day") in ("day", "week", "month") and re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", str(t.get("at") or "09:00")) and 0 <= int(t.get("weekday") or 0) <= 6 and 1 <= int(t.get("day") or 1) <= 31
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise ApiError(400, "invalid_value", "schedule")
 
 
 def due(trigger: dict, last_run: int | None, tz_offset_min: int) -> bool:

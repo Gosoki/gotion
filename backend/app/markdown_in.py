@@ -7,7 +7,6 @@ _md = MarkdownIt("commonmark", {"html": True, "linkify": False}).enable(["table"
 _MARKS = {"strong": "bold", "em": "italic", "s": "strike"}
 _TASK = re.compile(r"^\[([ xX])\]\s+")
 _EMBED = re.compile(r"^!\[\[([0-9a-f]{32})\]\]$")  # 单独一行 ![[数据库 id]]：把数据库放进正文
-_BLOCK_MATH = re.compile(r"^\$\$\s*\n?(.*?)\n?\s*\$\$$", re.S)
 _INLINE_MATH = re.compile(r"(?<![\\$\w])\$(?=\S)([^$\n]+?)(?<=\S)\$(?![\w$])")
 
 
@@ -107,9 +106,9 @@ class _Parser:
         if ty == "paragraph_open":
             inline = self.t[self.i]
             self.i += 2
-            m = _BLOCK_MATH.match(inline.content.strip())
-            if m:
-                return [{"type": "mathBlock", "attrs": {"latex": m.group(1).strip()}}]
+            m = _block_math(inline.content.strip())
+            if m is not None:
+                return [{"type": "mathBlock", "attrs": {"latex": m}}]
             m = _EMBED.match(inline.content.strip())
             if m:
                 return [{"type": "database", "attrs": {"databaseId": m.group(1)}}]
@@ -224,7 +223,7 @@ class _Parser:
             return [{"type": "callout", "attrs": {"icon": icon}, "content": body or [{"type": "paragraph"}]}]
         m = re.match(r"\s*<details[^>]*>\s*(?:<summary>(.*?)</summary>)?(.*)", raw, re.S | re.I)
         if m:
-            title = re.sub(r"<[^>]+>", "", m.group(1) or "").strip()
+            title = re.sub(r"<[^<>]+>", "", m.group(1) or "").strip()
             lv = re.search(r"<h([1-4])", m.group(1) or "", re.I)
             rest = m.group(2)
             body = []
@@ -243,7 +242,7 @@ class _Parser:
             return [{"type": "toggle", "attrs": {"level": int(lv.group(1)) if lv else 0, "open": True}, "content": [
                 {"type": "toggleSummary", **({"content": [{"type": "text", "text": title}]} if title else {})},
                 {"type": "toggleContent", "content": body or [{"type": "paragraph"}]}]}]
-        txt = re.sub(r"<[^>]+>", "", raw).strip()
+        txt = re.sub(r"<[^<>]+>", "", raw).strip()
         return [{"type": "paragraph", "content": [{"type": "text", "text": txt}]}] if txt else []
 
 
@@ -259,10 +258,24 @@ def _breaks(tokens, keep: bool) -> None:
                     c.type, c.content = "text", ""
 
 
+def _block_math(s: str) -> str | None:
+    """整段都是 $$…$$ 时，中间的公式。"""
+    return s[2:-2].strip() if len(s) >= 4 and s.startswith("$$") and s.endswith("$$") else None
+
+
+def _unclosed(md: str) -> str:
+    """成堆没有收尾的「<!--」这类开头，解析器会从每一个起往后扫到底：把它们当普通文字。"""
+    for a, z in (("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>"), ("<!", ">")):
+        cut = md.rfind(z) + 1
+        if md.count(a, cut) > 100:
+            md = md[:cut] + md[cut:].replace(a, "&lt;" + a[1:])
+    return md
+
+
 def parse(md: str, breaks: bool = False) -> dict:
     # $$ 块内的反斜杠和换行会被 CommonMark 改写，先换成代码围栏再还原
     md = re.sub(r"^\$\$[ \t]*\n(.*?)\n[ \t]*\$\$[ \t]*$", lambda m: f"```__math__\n{m.group(1)}\n```", md.replace("\r\n", "\n"), flags=re.S | re.M)
-    tokens = _md.parse(md)
+    tokens = _md.parse(_unclosed(md))
     _breaks(tokens, breaks)
     nodes = _Parser(tokens).until(None)
     out = []

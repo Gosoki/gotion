@@ -2,13 +2,13 @@
 import time
 from contextlib import contextmanager
 
-import orjson
 from sqlalchemy import BigInteger, JSON, String, create_engine, event
 from sqlalchemy.exc import DBAPIError, DisconnectionError, OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Session
 
 from . import config
+from .util import dump_json, load_json
 
 JSONType = JSON().with_variant(JSONB(), "postgresql")
 Id = String(32)
@@ -17,16 +17,12 @@ Ms = BigInteger()
 Pos = String(255).with_variant(String(255, collation="C"), "postgresql")
 
 
-def _loads(v):
-    return orjson.loads(v) if isinstance(v, (str, bytes)) else v  # SQLite 会把单个数字读成数字而不是字符串
-
-
 class Base(DeclarativeBase):
     pass
 
 
 if config.IS_SQLITE:
-    engine = create_engine(config.DATABASE_URL, json_deserializer=_loads, pool_size=20, max_overflow=40, connect_args={"timeout": 30, "check_same_thread": False})
+    engine = create_engine(config.DATABASE_URL, json_serializer=dump_json, json_deserializer=load_json, pool_size=20, max_overflow=40, connect_args={"timeout": 30, "check_same_thread": False})
 
     @event.listens_for(engine, "connect")
     def _on_connect(dbapi, _):
@@ -44,7 +40,7 @@ if config.IS_SQLITE:
     _read_engine = engine
 else:
     # 请求在 40 个工作线程里执行，每个线程同时最多占一条连接；多出来的留给后台任务
-    engine = create_engine(config.DATABASE_URL, json_deserializer=orjson.loads, pool_size=20, max_overflow=30, connect_args={"connect_timeout": 5})
+    engine = create_engine(config.DATABASE_URL, json_serializer=dump_json, json_deserializer=load_json, pool_size=20, max_overflow=30, connect_args={"connect_timeout": 5})
     # 只读会话不开事务：每条语句本来就各取最新快照，省掉 BEGIN / ROLLBACK 两次往返
     _read_engine = engine.execution_options(isolation_level="AUTOCOMMIT")
 

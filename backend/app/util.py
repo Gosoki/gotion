@@ -26,6 +26,43 @@ def new_id() -> str:
     return f"{value:032x}"
 
 
+HALF = re.compile(rb"\\\\|\\u[dD][89abAB]..\\u[dD][c-fC-F]..|\\u[dD][89a-fA-F]..", re.S)
+_RAW_HALF = re.compile(rb"\xed[\xa0-\xbf].", re.S)  # 正常的 UTF-8 里不会出现，标准库的 json 却照收
+
+
+def whole(body: bytes) -> bytes:
+    """JSON 文字里被截断的半个表情（转义写法和原始字节两种）换成替代符「\\ufffd」。前后一样长。"""
+    if b"\\ud" in body or b"\\uD" in body:
+        body = HALF.sub(lambda x: rb"\ufffd" if len(x[0]) == 6 else x[0], body)
+    return _RAW_HALF.sub(b"\xef\xbf\xbd", body) if b"\xed" in body else body
+
+
+def dump_json(v) -> str:
+    """写进数据库的 JSON。NaN 和半个表情一旦存进去，读的时候整张表都会打不开，所以在这里统一挡住。"""
+    try:
+        s = json.dumps(v, allow_nan=False)
+    except ValueError:
+        s = json.dumps(json.loads(json.dumps(v), parse_constant=lambda _: None))
+    return whole(s.encode()).decode() if "\\ud" in s else s
+
+
+def load_json(v):
+    if not isinstance(v, (str, bytes)):
+        return v  # SQLite 会把单个数字读成数字而不是字符串
+    try:
+        return orjson.loads(v)
+    except ValueError:  # 以前存进去的坏内容：修好再读，不能让整张表打不开
+        return orjson.loads(dump_json(json.loads(v)))
+
+
+def tz_of(settings: dict | None) -> int:
+    """用户时区相对 UTC 的分钟数。值由客户端写入，坏的当没设。"""
+    try:
+        return max(-840, min(840, int((settings or {}).get("tz_offset") or 0)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def valid_id(v) -> bool:
     return isinstance(v, str) and bool(ID_RE.match(v))
 

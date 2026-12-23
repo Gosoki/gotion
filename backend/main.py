@@ -5,6 +5,7 @@ import hashlib
 import logging
 import re
 import sys
+import threading
 from contextlib import asynccontextmanager
 from html import escape
 
@@ -19,11 +20,14 @@ from starlette.middleware.gzip import GZipMiddleware
 from app import config, events, jobs, migrate, security, settings
 from app.db import read_session, unavailable, write_session
 from app.errors import ApiError
-from app.models import Page, PageText, Publish, User
+from app.models import ApiToken, Page, PageText, Publish, User
 from app.perms import VIEW, Access
 from app.realtime import hub
 from app.routers import admin, agenda, ai, auth, comments, databases, exchange, feeds, files, geo, inbox, mcp, pages, public_api, search, signin, workspaces
+from app.util import whole
 
+# 正文引擎删除节点时是递归的，线程默认的栈（macOS 只有 512 KB）遇到嵌套很深的正文会让整个进程崩掉。只占地址空间，用到才真占内存
+threading.stack_size(64 << 20)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("gotion")
@@ -47,26 +51,44 @@ app.add_middleware(GZipMiddleware, minimum_size=1500, compresslevel=3)
 HEADERS = ((b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"strict-origin-when-cross-origin"))
 
 
-_HALF = re.compile(rb"\\\\|\\u[dD][89abAB]..\\u[dD][c-fC-F]..|\\u[dD][89a-fA-F]..", re.S)
+BODY_ANON, BODY_USER = 1 << 20, 64 << 20  # 上传文件之外的请求最多收多少字节：没登录的 / 登录的。安全上限，不是可调的规则
 
 
-def whole_emoji(receive):
-    """文字被截断时可能留下半个表情，数据库和正文引擎都不收，这次修改就永远存不上：换成替代符「\ufffd」。"""
-    parts: list[bytes] = []
+async def read_body(scope, receive):
+    """把请求体收齐再往下交，超过上限就不收了（返回 None）。JSON 里的半个表情顺便换掉：数据库和正文引擎都不收，这次修改会永远存不上。"""
+    headers, parts, size, cap = dict(scope["headers"]), [], 0, BODY_ANON
+    while True:
+        m = await receive()
+        if m["type"] != "http.request":
+            return receive  # 对方断开了
+        parts.append(m.get("body", b""))
+        size += len(parts[-1])
+        if size > cap:
+            if cap == BODY_USER or not await run_in_threadpool(known, Request(scope)):
+                return None
+            cap = BODY_USER
+            if size > cap:
+                return None
+        if not m.get("more_body"):
+            break
+    body, sent = b"".join(parts), False
+    if b"json" in headers.get(b"content-type", b"").lower():
+        body = await run_in_threadpool(whole, body) if size > BODY_ANON else whole(body)  # 前后一样长，Content-Length 不用改
 
     async def read():
-        while True:
-            m = await receive()
-            if m["type"] != "http.request":
-                return m
-            parts.append(m.get("body", b""))
-            if m.get("more_body"):
-                continue
-            body = b"".join(parts)
-            parts.clear()
-            # 前后一样长，Content-Length 不用改
-            return {**m, "body": _HALF.sub(lambda x: rb"\ufffd" if len(x[0]) == 6 else x[0], body) if b"\\ud" in body or b"\\uD" in body else body}
+        nonlocal sent
+        if sent:
+            return await receive()
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
     return read
+
+
+def known(request: Request) -> bool:
+    """登录了，或带着有效的 API 令牌。"""
+    with read_session() as db:
+        token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        return bool(security.user_from_token(db, request.cookies.get(security.COOKIE)) or token and db.scalar(select(ApiToken.id).where(ApiToken.token_hash == security.sha(token))))
 
 
 class Guard:
@@ -86,8 +108,10 @@ class Guard:
                 m["headers"] = [*m["headers"], *(h for h in HEADERS if h[0] not in names), *([(b"cache-control", b"no-store")] if api and b"cache-control" not in names else [])]
             await send(m)
         denied = await deny(Request(scope))
-        json = any(k == b"content-type" and v.startswith(b"application/json") for k, v in scope["headers"])
-        await (denied or self.app)(scope, whole_emoji(receive) if json else receive, out)
+        if not denied and scope["method"] in ("POST", "PUT", "PATCH", "DELETE") and not dict(scope["headers"]).get(b"content-type", b"").lower().startswith(b"multipart/"):
+            receive = await read_body(scope, receive)
+            denied = None if receive else JSONResponse({"code": "too_large"}, 413)
+        await (denied or self.app)(scope, receive, out)
 
 
 app.add_middleware(Guard)
@@ -98,7 +122,7 @@ async def deny(request: Request) -> JSONResponse | None:
     # CSRF：跨站表单/脚本无法带自定义头；公开 API 用 Bearer 令牌，不依赖 cookie
     if request.method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/") and not path.startswith(("/api/v1/", "/api/hooks/")) and request.headers.get("x-gotion") != "1":
         return JSONResponse({"code": "csrf"}, 403)
-    if request.headers.get("content-type", "").startswith("multipart/"):
+    if request.headers.get("content-type", "").lower().startswith("multipart/"):
         # 框架会先把整个请求体收完才轮到接口验身份，所以上传在这里就要挡：没登录的、超过上限的都不收
         def limit() -> int | None:
             with read_session() as db:

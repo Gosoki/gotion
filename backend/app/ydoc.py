@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 
 from pycrdt import Doc as YDoc
 from pycrdt import XmlElement, XmlFragment, XmlText, get_state, get_update, merge_updates
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, literal, select
 
 from .errors import ApiError
 from .models import Doc, DocUpdate
@@ -28,7 +28,10 @@ def _num(v):
     return v
 
 
-def _node_json(el) -> list[dict]:
+DEEPEST = 200  # 正文最多嵌套几层。正常写作到不了十层，再深就是故意的，会把递归处理撑爆
+
+
+def _node_json(el, depth: int = 0) -> list[dict]:
     if isinstance(el, XmlText):
         out = []
         for chunk, attrs in el.diff():
@@ -50,7 +53,7 @@ def _node_json(el) -> list[dict]:
     attrs = {k: _num(v) for k, v in dict(el.attributes).items()}
     if attrs:
         node["attrs"] = attrs
-    content = [n for c in el.children for n in _node_json(c)]
+    content = [n for c in el.children for n in _node_json(c, depth + 1)] if depth < DEEPEST else []
     if content:
         node["content"] = content
     return [node]
@@ -172,11 +175,9 @@ def map_attrs(node: dict, fn: Callable[[str, dict], dict]) -> dict:
 # ── 存取 ─────────────────────────────────────────────────
 def load_state(db, doc_id: str) -> bytes | None:
     """快照 + 增量合并成一个 update；无状态，任何进程都能独立算出最新内容。"""
-    row = db.execute(select(Doc.state).where(Doc.id == doc_id)).first()
-    if row is None:
-        return None
-    parts = [row[0]] if row[0] else []
-    parts += list(db.scalars(select(DocUpdate.data).where(DocUpdate.doc_id == doc_id).order_by(DocUpdate.id)))
+    # 必须一条语句读完：分两次读，中间正好有别的进程把增量并进快照，两边就都读不到那些内容
+    both = select(literal(0).label("n"), Doc.state.label("data")).where(Doc.id == doc_id).union_all(select(DocUpdate.id, DocUpdate.data).where(DocUpdate.doc_id == doc_id)).subquery()
+    parts = [x for x in db.scalars(select(both.c.data).order_by(both.c.n)) if x]
     if not parts:
         return None
     return parts[0] if len(parts) == 1 else merge_updates(*parts)
@@ -196,10 +197,18 @@ def ensure_doc(db, doc_id: str, page_id: str) -> Doc:
 def valid_update(data: bytes) -> bool:
     """坏掉的增量一旦入库，这篇正文就再也合并不出来，所以先在空文档上试一遍。"""
     try:
-        YDoc().apply_update(data)
-        return True
+        d = YDoc()
+        frag = d.get(FIELD, type=XmlFragment)
+        d.apply_update(data)
     except Exception:
         return False
+    if len(data) > DEEPEST * 20:  # 嵌套一层至少占二十来个字节，短的不用查
+        level, depth = [frag], 0
+        while level := [c for x in level if not isinstance(x, XmlText) for c in x.children]:
+            depth += 1
+            if depth > DEEPEST:
+                return False
+    return True
 
 
 def append_update(db, doc_id: str, data: bytes, user_id: str | None) -> int:

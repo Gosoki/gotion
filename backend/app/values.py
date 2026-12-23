@@ -52,7 +52,7 @@ def _latlng(lat, lng) -> dict:
 
 def parse_place(s: str) -> dict | None:
     """文字 → 地点：「东京站 (35.68, 139.76)」、纯坐标、带坐标的地图网址，其余只当地名。"""
-    s = s.strip()
+    s = re.sub(r"\s+", " ", s[:5000].strip())[:2000]  # 先压掉成片的空白：下面的正则遇到它会慢成平方级
     m = _MAP_URL.match(s)
     if m and _latlng(m[1], m[2]):
         name = re.search(r"/place/([^/@?]+)/", s)

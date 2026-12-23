@@ -127,6 +127,12 @@ def _check(body: AutomationBody, old: dict | None = None):
         raise bad("invalid_value", "trigger")
     if any(x.get("type") not in ("set_props", "edit_rows", "create_row", "archive", "trash", "notify", "webhook", "message") for x in body.actions):
         raise bad("invalid_value", "action")
+    if t["type"] == "schedule":
+        from ..automations import check_schedule
+        check_schedule(t)
+    for l in [t.get("where"), *(x.get("where") for x in body.actions)]:
+        if l is not None and (not isinstance(l, list) or any(not isinstance(c, dict) for c in l)):
+            raise bad("invalid_value", "where")
     if t["type"] == "webhook":  # 网址里的密钥由服务端生成，改别的设置时保持不变
         t["secret"] = (old or {}).get("secret") or secrets.token_urlsafe(24)
 

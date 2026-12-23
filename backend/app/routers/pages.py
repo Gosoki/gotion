@@ -109,7 +109,7 @@ def lookup(body: Ids, db: Db, user: OptUser):
     a = Access(db, user.id if user else None)
     ids = [i for i in body.ids if valid_id(i)]
     a.preload(ids)
-    ok = [i for i in ids if a.role(i) >= VIEW]
+    ok = [i for i in ids if (r := a.role(i)) >= CONTENT or r >= VIEW and not (a.outsider(i) and a.trashed(i))]
     out = a.mask([p for part in chunks(ok) for p in serialize.pages_where(db, Page.id.in_(part))])
     for p in out:
         if a.outsider(p["id"]):

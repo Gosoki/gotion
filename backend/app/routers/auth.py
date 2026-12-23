@@ -283,6 +283,9 @@ def valid_invite(db, token: str, lock: bool = False) -> Invite:
     inv = db.scalars(q.with_for_update() if lock else q).first()  # 加锁：限定次数的邀请不会被同时用超
     if inv is None or inv.expires_at < now() or (inv.max_uses and inv.uses >= inv.max_uses):
         raise bad("invalid_invite")
+    by = db.get(Member, (inv.workspace_id, inv.created_by))  # 发邀请的人已经离开或降级：链接跟着失效
+    if by is None or by.role not in (("owner", "admin", "member") if inv.page_id and inv.role == "guest" else ("owner", "admin")):
+        raise bad("invalid_invite")
     return inv
 
 

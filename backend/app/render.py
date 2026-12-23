@@ -127,7 +127,8 @@ def _md_inline(nodes: list[dict], ctx: Ctx) -> str:
             if "code" in marks:
                 s = f"`{raw}`"
             else:
-                lead, core, tail = re.match(r"^(\s*)(.*?)(\s*)$", raw, re.S).groups()
+                core = raw.strip()
+                lead, tail = (raw[:raw.index(core)], raw[raw.index(core) + len(core):]) if core else (raw, "")
                 s = _MD_ESC.sub(r"\\\1", core)
                 if s:
                     if "bold" in marks:

@@ -15,7 +15,7 @@ from .perms import VIEW, chunks
 WIKI = re.compile(r"\[\[([^\[\]|\n]{1,300})(?:\|([^\[\]\n]*))?\]\]")
 ID = re.compile(r"[0-9a-f]{32}")
 # Notion 导出的 CSV 把关联写成「标题 (网址)」或「标题 (相对路径.md)」，末尾都带对方的 32 位编号
-NOTION = re.compile(r"\s*\((?:https?://(?:www\.|app\.)?notion\.(?:so|com)/[^\s()]*?([0-9a-f]{32})(?:\?[^\s()]*)?|[^\s()]*?([0-9a-f]{32})\.(?:md|html))\)")
+NOTION = re.compile(r"(?<!\s)\s*\((?:https?://(?:www\.|app\.)?notion\.(?:so|com)/[^\s()]*?([0-9a-f]{32})(?:\?[^\s()]*)?|[^\s()]*?([0-9a-f]{32})\.(?:md|html))\)")
 _ONLY_LINKS = re.compile(r"\s*\[\[[0-9a-f]{32}\]\](?:[\s,，;；、]*\[\[[0-9a-f]{32}\]\])*\s*")
 
 

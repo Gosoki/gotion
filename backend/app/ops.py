@@ -4,7 +4,7 @@
 """
 import re
 
-from sqlalchemy import and_, delete, func, insert, select, text, update
+from sqlalchemy import and_, delete, func, insert, or_, select, text, update
 
 from . import audit, config, derive, events, fts, merge, serialize, ydoc
 from .errors import ApiError, bad, forbidden, not_found
@@ -12,7 +12,7 @@ from .models import Activity, DbProperty, DbView, Doc, File, Page, PageLink, Tea
 from .notify import activity, notify
 from .perms import CONTENT, EDIT, FULL, MAX_DEPTH, NONE, ROLE_NAMES, VIEW, Access, chunks, descendants_cte
 from .sources import moved
-from .util import POS_RE, new_id, now, pos_between, valid_id
+from .util import POS_RE, new_id, now, pos_between, tz_of, valid_id
 from .values import LIMITABLE, LINK, OptionPool, clean, convert, to_plain, TYPES
 
 VIEW_TYPES = {"table", "board", "list", "gallery", "calendar", "timeline", "chart", "form", "feed", "map", "dashboard"}
@@ -21,11 +21,18 @@ MAX_OPS = 5000
 TITLE_MAX = 2000
 
 
+CLONE_MAX = 20_000
+
+
 def _check_json(v, limit=200_000):
     import json
     if not isinstance(v, dict):
         raise bad("invalid_value", "expected object")
-    if len(json.dumps(v, ensure_ascii=False)) > limit:
+    try:
+        size = len(json.dumps(v, ensure_ascii=False, allow_nan=False))
+    except ValueError:
+        raise bad("invalid_value", "number") from None  # NaN 推给浏览器解析不了
+    if size > limit:
         raise bad("too_large")
     return v
 
@@ -78,6 +85,7 @@ class Tx:
         self._n = 0
         self.triggers: list[tuple] = []
         self._last_pos: dict[str, str | None] = {}
+        self.cloned = 0  # 这次提交一共复制出多少页
         self.unassigned: set[str] = set()  # 从人员属性里移走的人：条目规则可能因此收回他们的权限
         self.hidden: list[str] = []
         self.reguard = False  # 改了条目规则或列限制
@@ -491,6 +499,8 @@ class Tx:
                 if single and cur:  # 对面只能选一项：归到这边，就从原来那边移走
                     self.prefetch(cur)
                     for o in filter(None, map(self._pages.get, cur)):
+                        if checked and self.access.role(o.id) < VIEW:  # 那一条他看不到，不能悄悄把它的关联拿走
+                            raise forbidden("taken")
                         left = [x for x in (o.props or {}).get(prop.id) or [] if x != tid]
                         o.props = {**{k: x for k, x in (o.props or {}).items() if k != prop.id}, **({prop.id: left} if left else {})}
                         self.touch(o)
@@ -516,7 +526,7 @@ class Tx:
         people = [u for k, s in schema.items() if s.type == "person" for u in props.get(k) or []] or [self.user]
         from .models import User
         u = self.db.get(User, self.user)
-        tz = int((u.settings or {}).get("tz_offset", 0)) if u else 0
+        tz = tz_of(u.settings) if u else 0
         wanted = {}
         for k, s in schema.items():
             v = props.get(k)
@@ -778,6 +788,9 @@ class Tx:
         pages = {p.id: p for p in db.scalars(select(Page).where(Page.id.in_(select(sub.c.id))))}
         self.access.preload(pages)
         keep = {i for i, p in pages.items() if (i in {r.id for r in roots}) or (self.access.role(i) >= VIEW and not self.access.trashed(i))}
+        self.cloned += len(keep)
+        if self.cloned > max(CLONE_MAX, len(keep)):  # 一次只复制一份再大也行；在同一次提交里反复「复制、挪进去、再复制」会翻倍地长
+            raise bad("too_large")
         for i in keep:
             mapping.setdefault(i, new_id())
         root_ids = {r.id for r in roots}
@@ -831,6 +844,8 @@ class Tx:
             nd = mapping[d]
             for s in schemas[d]:
                 cfg = dict(s.config or {})
+                if self.access.outsider(d):
+                    cfg.pop("actions", None)  # 按钮动作里可能有 Webhook 地址和密钥，外人查看时就不给，复制也不带
                 if cfg.get("target_db") in mapping:  # 汇总自由链接时选定的那张表
                     cfg["target_db"] = mapping[cfg["target_db"]]
                 if s.type == "relation":
@@ -843,15 +858,27 @@ class Tx:
                 db.add(DbView(id=new_id(), database_id=nd, host_id=None, name=v.name, type=v.type, config=self._copy_config(v, mapping), position=v.position, created_by=self.user))
         db.flush()
         for old_id, n in out.items():
+            fmap = None
+            if ws != self.ws:
+                used = {f["url"] for v in (n.props or {}).values() if isinstance(v, list) for f in v if isinstance(f, dict) and isinstance(f.get("url"), str)} | {n.cover, n.icon} - {None}
+                fmap = self._copy_files(old_id, n.id, ws, used)
+            if fmap:
+                n.cover, n.icon = fmap.get(n.cover, n.cover), fmap.get(n.icon, n.icon)
+                files = [s.id for s in schemas.get(pages[old_id].db_id, ()) if s.type == "files" and n.props.get(s.id)]
+                if files:
+                    n.props = {**n.props, **{k: [{**f, "url": fmap.get(f.get("url"), f.get("url"))} for f in n.props[k]] for k in files}}
             if db.get(Doc, old_id):
-                fmap = self._copy_files(old_id, n.id, ws) if ws != self.ws else None
                 self._clone_doc(old_id, n.id, mapping, self._hosts(old_id, mapping), fmap)
             self.to_index.add(n.id)
             self.touch(n, stamp=False)
 
-    def _copy_files(self, src_page: str, dst_page: str, ws: str) -> dict[str, str]:
-        out = {}
-        for f in list(self.db.scalars(select(File).where(File.page_id == src_page))):
+    def _copy_files(self, src_page: str, dst_page: str, ws: str, used: set[str]) -> dict[str, str]:
+        """这一页自己的附件，以及格子和封面里用到、上传在别处的（成员本来就看得到工作区的附件；外人只带走这一页的）。"""
+        out, ids = {}, {m[1] for u in used if (m := re.match(r"/api/files/([0-9a-f]{32})/", u))}
+        where = File.page_id == src_page
+        if ids and self.access.member_role(self.ws):
+            where = or_(where, and_(File.id.in_(ids), File.workspace_id == self.ws))
+        for f in list(self.db.scalars(select(File).where(where))):
             nf = File(id=new_id(), workspace_id=ws, page_id=dst_page, name=f.name, mime=f.mime, size=f.size, sha256=f.sha256, created_by=self.user, created_at=now())
             self.db.add(nf)
             from urllib.parse import quote
@@ -1150,7 +1177,13 @@ class Tx:
 
     def view_create(self, op: dict) -> None:
         d = self.database(op.get("database_id"), VIEW if op.get("host_id") else EDIT)
+        self._may_publish(d.id, op.get("config"))
         self._add_view(d.id, op)
+
+    def _may_publish(self, db_id: str, config) -> None:
+        """公开表单让没登录的人往表里写，还看得到列名：只有能改这张表的人能开，借引用块也不行。"""
+        if isinstance(config, dict) and config.get("public"):
+            self.access.require(db_id, EDIT)
 
     def _view(self, op: dict) -> DbView:
         v = self.db.get(DbView, op.get("id")) if valid_id(op.get("id")) else None
@@ -1158,6 +1191,9 @@ class Tx:
             raise not_found("view")
         # 链接视图属于放置它的页面，创建者无需拥有源数据库的结构编辑权
         self.database(v.database_id, VIEW if v.host_id and v.created_by == self.user else EDIT)
+        if v.id not in self.views:  # 上面一步锁住了数据库，等锁期间别人可能刚改过这个视图：换成最新的再合并
+            self.db.flush()
+            self.db.refresh(v)
         return v
 
     def view_update(self, op: dict) -> None:
@@ -1171,6 +1207,7 @@ class Tx:
         if "position" in patch and POS_RE.match(str(patch["position"])):
             v.position = patch["position"]
         if "config" in patch:
+            self._may_publish(v.database_id, patch["config"])
             v.config = _merge(v.config, patch["config"])
         self.views[v.id] = v
 

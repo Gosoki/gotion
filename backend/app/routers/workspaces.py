@@ -11,7 +11,7 @@ from ..db import write_session
 from ..deps import CurUser, Db
 from ..errors import ApiError, bad, forbidden, not_found
 from ..files import url_of
-from ..models import (CustomEmoji, Favorite, File, Group, GroupMember, Invite, Member, Page, PagePermission, Teamspace, TeamspaceMember, User, Visit, Workspace)
+from ..models import (Automation, CustomEmoji, Favorite, File, Group, GroupMember, Invite, Member, Page, PagePermission, Teamspace, TeamspaceMember, User, Visit, Workspace)
 from ..notify import unread_count
 from ..perms import NONE, ROLE_NAMES, ROLES, Access, chunks
 from ..util import fast, new_id, now, pos_between
@@ -231,6 +231,8 @@ def member_update(ws_id: str, uid: str, body: MemberPatch, user: CurUser):
         if m.role != body.role:
             audit.log(db, ws_id, user.id, "member.role", user=uid, role=body.role, old=m.role)
         m.role = body.role
+        if body.role not in ("owner", "admin"):
+            db.execute(delete(Invite).where(Invite.workspace_id == ws_id, Invite.created_by == uid, Invite.page_id.is_(None)))
         events.emit(db, f"ws:{ws_id}", {"type": "members"})
         events.emit(db, f"ws:{ws_id}", {"type": "perms"})
     return {"ok": True}
@@ -254,6 +256,9 @@ def member_remove(ws_id: str, uid: str, user: CurUser):
         heir = user.id if uid != user.id else db.scalar(select(Member.user_id).where(Member.workspace_id == ws_id, Member.role == "owner", Member.user_id != uid).order_by(Member.created_at).limit(1))
         db.execute(update(Page).where(Page.workspace_id == ws_id, Page.owner_id == uid, Page.parent_id.is_(None), Page.id.in_(select(PagePermission.page_id).where(PagePermission.principal != f"user:{uid}"))).values(owner_id=heir, rev=Page.rev + 1)
                    .execution_options(synchronize_session=False))
+        # 他发出的邀请链接一起作废，免得自己再用它进来；他建的自动化停用，不再往他填的地址发东西
+        db.execute(delete(Invite).where(Invite.workspace_id == ws_id, Invite.created_by == uid))
+        db.execute(update(Automation).where(Automation.created_by == uid, Automation.enabled.is_(True), Automation.database_id.in_(select(Page.id).where(Page.workspace_id == ws_id))).values(enabled=False, last_error="creator_no_access").execution_options(synchronize_session=False))
         # 清掉所有残留授权，重新加入时不会意外恢复旧权限
         ws_pages = select(Page.id).where(Page.workspace_id == ws_id)
         db.execute(delete(PagePermission).where(PagePermission.principal == f"user:{uid}", PagePermission.page_id.in_(ws_pages)))

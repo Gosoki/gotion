@@ -8,7 +8,7 @@ from .models import DbProperty, Doc, DocUpdate, Page, PageLink, PageText, PageVe
 from .notify import activity, notify
 from .perms import VIEW, Access, chunks
 from .render import Refs, extract_refs, parse_when, to_text
-from .util import new_id, now
+from .util import new_id, now, tz_of
 from .values import LINK, link_ids
 
 MIN = 60_000
@@ -136,14 +136,15 @@ def sync_reminders(db, page_id: str, prefix: str, wanted: dict[str, int]) -> Non
             db.delete(r)
 
 
-def derive(db, doc_id: str, actor: str | None, *, force_version: bool = False, quiet: bool = False) -> None:
+def derive(db, doc_id: str, actor: str | None, *, force_version: bool = False, quiet: bool = False, again: bool = False) -> None:
     doc = db.get(Doc, doc_id)
     if doc is None:
         return
     page = db.get(Page, doc.page_id)
     if page is None:
         return
-    seq = db.scalar(select(func.max(DocUpdate.id)).where(DocUpdate.doc_id == doc_id)) or 0
+    newest = lambda: db.scalar(select(func.max(DocUpdate.id)).join(Doc, Doc.id == DocUpdate.doc_id).where(Doc.page_id == page.id)) or 0  # noqa: E731
+    seq = newest()
     state = ydoc.load_state(db, page.id)
     js = ydoc.original(ydoc.to_json(state))
     refs, body = extract_refs(js), to_text(js)
@@ -157,6 +158,8 @@ def derive(db, doc_id: str, actor: str | None, *, force_version: bool = False, q
     body = body.replace("\x00", "")
     # 解析正文很慢，做完才锁住这一页；同时换成最新内容，免得把别人刚改的标题按旧值推出去
     db.refresh(page, with_for_update=True)
+    if not again and newest() != seq:  # 读完到锁上之间又有人写了：锁着重读一遍，免得旧内容盖掉别的进程刚写好的索引
+        return derive(db, doc_id, actor, force_version=force_version, quiet=quiet, again=True)
 
     row = db.get(PageText, page.id)
     text_changed = row is None or row.text != body
@@ -177,7 +180,7 @@ def derive(db, doc_id: str, actor: str | None, *, force_version: bool = False, q
     if actor:
         from .models import User
         u = db.get(User, actor)
-        tz = int((u.settings or {}).get("tz_offset", 0)) if u else 0
+        tz = tz_of(u.settings) if u else 0
         targets = refs.users or {actor}
         wanted = {}
         for key, start, remind in refs.reminders:

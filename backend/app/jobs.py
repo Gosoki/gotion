@@ -13,7 +13,7 @@ from .models import (Activity, AuditEntry, AuthFlow, Automation, CustomEmoji, Db
                      UserSession)
 from .notify import notify
 from .perms import Access, chunks
-from .util import now, pos_fill
+from .util import now, pos_fill, tz_of
 
 log = logging.getLogger("gotion.jobs")
 DAY = 86_400_000
@@ -51,8 +51,14 @@ def run_scheduled() -> None:
     from .automations import due
     with read_session() as db:
         autos = [(x.id, x.last_run_at, x.trigger, x.created_by) for x in db.scalars(select(Automation).where(Automation.enabled.is_(True), Automation.trigger["type"].as_string() == "schedule"))]
-        tz = {u: int((s or {}).get("tz_offset", 0)) for u, s in db.execute(select(User.id, User.settings).where(User.id.in_({a[3] for a in autos})))} if autos else {}
-    _each([(aid, last) for aid, last, trigger, owner in autos if due(trigger, last, tz.get(owner, 0))], _run_auto, _auto_failed)
+        tz = {u: tz_of(s) for u, s in db.execute(select(User.id, User.settings).where(User.id.in_({a[3] for a in autos})))} if autos else {}
+
+    def ready(trigger, last, owner) -> bool:
+        try:
+            return due(trigger, last, tz.get(owner, 0))
+        except (TypeError, ValueError, OverflowError):  # 一条配坏了，别的照常
+            return False
+    _each([(aid, last) for aid, last, trigger, owner in autos if ready(trigger, last, owner)], _run_auto, _auto_failed)
 
 
 def _run_auto(db, item: tuple) -> None:

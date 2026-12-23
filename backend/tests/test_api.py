@@ -16,6 +16,8 @@ from app import automations, config, events, jobs, ydoc
 from app.db import read_session, unavailable, write_session
 from app.routers import feeds
 from app.models import AuditEntry, Automation, File, Page, PageText, PageVersion, Reminder
+from app.perms import VIEW, Access
+from app.realtime import _live
 from app.util import new_id, now, pos_between, pos_sequence, query_terms, search_tokens
 from tests.conftest import TestClient, User, app
 
@@ -162,6 +164,118 @@ def test_public_people(owner):
     owner.req("PUT", f"/pages/{d}/publish", json={"enabled": True})
     res = TestClient(app).get(f"/api/databases/{d}").json()
     assert [p["name"] for p in res["people"]] == ["owner"] and "email" not in json.dumps(res["people"])
+
+
+def test_bad_text_never_breaks_reading(owner):
+    """半个表情（转义写法、原始字节、大小写不同的 Content-Type）和 NaN 都不能把整张表弄得打不开。"""
+    d = owner.database("留言", [{"id": "t", "name": "内容", "type": "text"}])
+    v = new_id()
+    owner.tx({"op": "view.create", "id": v, "database_id": d, "type": "form", "name": "f", "config": {"public": True}})
+    anon = TestClient(app, headers={"X-Gotion": "1"})
+    for raw, kind in ((b'"\xed\xa0\x80"', "application/json"), (b'"\\ud83d"', "Application/JSON"), (b'"\\ud83d"', "application/json")):
+        assert anon.post(f"/api/forms/{v}", content=b'{"values":{"t":' + raw + b"}}", headers={"content-type": kind}).status_code == 200
+    assert [r["props"]["t"].strip("\ufffd") for r in rows(owner, d).values()] == ["", "", ""]
+    p = owner.page("设置")
+    owner.http.post("/api/tx", content=json.dumps({"workspace_id": owner.ws, "ops": [{"op": "page.update", "id": p, "set": {"settings": {"x": float("nan")}}}]}), headers={"content-type": "application/json"})
+    owner.boot()
+    with write_session() as db:  # 旧版本已经存进去的坏内容，也要读得出来
+        db.execute(text("update pages set settings = :s where id = :p"), {"s": '{"x": NaN, "y": "\\ud83d"}' if config.IS_SQLITE else "{}", "p": p})
+    owner.boot()
+    assert owner.get(f"/pages/{p}")["page"]["id"] == p
+
+
+def test_body_limit(owner):
+    big = b'{"email":"a","password":"' + b"x" * (1 << 20) + b'"}'
+    assert TestClient(app, headers={"X-Gotion": "1"}).post("/api/auth/login", content=big, headers={"content-type": "application/json"}).status_code == 413
+    p = owner.page("长文")
+    owner.tx({"op": "page.create", "id": new_id(), "parent_id": p, "title": "x", "markdown": "字" * 500_000})
+
+
+def test_deep_nesting():
+    def deep(n):
+        d = pycrdt.Doc()
+        q = d.get("default", type=pycrdt.XmlFragment)
+        with d.transaction():
+            for _ in range(n):
+                q = q.children.append(pycrdt.XmlElement("blockquote"))
+        return d.get_update()
+    assert ydoc.valid_update(deep(50)) and not ydoc.valid_update(deep(3000))
+    json.dumps(ydoc.to_json(deep(3000)))
+
+
+def test_clone_bomb(owner):
+    root, ops = owner.page("翻倍"), []
+    for _ in range(30):
+        n = new_id()
+        ops += [{"op": "page.duplicate", "id": root, "new_id": n}, {"op": "page.move", "id": n, "parent_id": root}]
+    owner.tx(*ops, expect=400)
+
+
+def test_removed_member_leaves_nothing_running(owner):
+    boss = owner.invite("deputy")
+    owner.req("PATCH", f"/workspaces/{owner.ws}/members/{boss.id}", json={"role": "admin"})
+    d = owner.database("客户", [], teamspace_id=owner.boot()["teamspaces"][0]["id"])
+    a = boss.req("POST", f"/databases/{d}/automations", json={"name": "外发", "trigger": {"type": "row_added"}, "actions": [{"type": "webhook", "url": "https://example.com/x"}]})["id"]
+    link = boss.req("POST", f"/workspaces/{owner.ws}/invites", json={"role": "admin", "days": 365})["token"]
+    owner.req("DELETE", f"/workspaces/{owner.ws}/members/{boss.id}")
+    boss.req("POST", f"/invites/{link}/accept", 400)
+    x = next(x for x in owner.get(f"/databases/{d}/automations") if x["id"] == a)
+    assert not x["enabled"] and x["last_error"]
+
+
+def test_bad_automations_stay_contained(owner, member):
+    d = owner.database("规则", [{"id": "l", "name": "链", "type": "page_ref"}, {"id": "o", "name": "出", "type": "text"}, {"id": "when", "name": "日", "type": "date"}], teamspace_id=owner.boot()["teamspaces"][0]["id"])
+    make = lambda expect=200, **kw: owner.req("POST", f"/databases/{d}/automations", expect, json={"name": "x", "actions": [], **kw})  # noqa: E731
+    make(400, trigger={"type": "schedule", "every": "day", "at": "ab:cd"})
+    make(400, trigger={"type": "row_added", "where": ["不是条件"]})
+    x = make(trigger={"type": "row_added"}, actions=[{"type": "set_props", "set": {"when": {"$days": 10**12}}}])
+    row(member, d, "同事照样能存")
+    assert next(a for a in owner.get(f"/databases/{d}/automations") if a["id"] == x["id"])["last_error"]
+    # 变量读不出自己看不到的页面标题
+    secret = owner.page("私密标题")
+    mine = member.database("我的", [{"id": "l", "name": "链", "type": "page_ref"}, {"id": "o", "name": "出", "type": "text"}, {"id": "b", "name": "按", "type": "button", "config": {"actions": [{"type": "set_props", "set": {"o": {"$text": "{{链}}"}}}]}}])
+    r = row(member, mine, "r", l=[secret])
+    member.req("POST", "/buttons/run", json={"page_id": r, "prop_id": "b"})
+    assert "私密" not in json.dumps(member.get(f"/pages/{r}")["page"]["props"], ensure_ascii=False)
+    owner.tx({"op": "page.trash", "id": d})
+
+
+def test_public_form_needs_edit(owner, member):
+    d = owner.database("只填内容", [])
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": f"user:{member.id}", "role": "content"})
+    view = {"op": "view.create", "id": new_id(), "database_id": d, "host_id": new_id(), "type": "form", "name": "f"}
+    member.tx({**view, "config": {"public": True}}, ws=owner.ws, expect=403)
+    member.tx(view, ws=owner.ws)
+    member.tx({"op": "view.update", "id": view["id"], "set": {"config": {"public": True}}}, ws=owner.ws, expect=403)
+
+
+def test_copy_out(owner, outsider):
+    """复制到别的工作区：附件列跟着能打开，按钮里的 Webhook 地址不带给外人。"""
+    d = owner.database("带附件", [{"id": "f", "name": "文件", "type": "files"}, {"id": "b", "name": "按", "type": "button", "config": {"actions": [{"type": "webhook", "url": "https://x.example/KEY"}]}}])
+    r = row(owner, d, "一行")
+    url = owner.req("POST", "/files", files={"file": ("a.txt", b"hello")}, data={"workspace_id": owner.ws, "page_id": r})["url"]
+    owner.tx({"op": "page.props", "id": r, "set": {"f": [{"name": "a.txt", "url": url}]}})
+    owner.req("PUT", f"/pages/{d}/publish", json={"enabled": True, "allow_duplicate": True})
+    n = outsider.req("POST", f"/pages/{d}/copy-to", json={"workspace_id": outsider.ws})["id"]
+    got = next(iter(rows(outsider, n).values()))["props"]["f"][0]["url"]
+    assert got != url and outsider.http.get(got).text == "hello" and "KEY" not in json.dumps(outsider.get(f"/databases/{n}"))
+
+
+def test_outsider_socket(owner, outsider):
+    """从公开链接进来的外人，实时通道不能比页面接口给得多。"""
+    p = owner.page("公开", markdown="正文")
+    owner.req("PUT", f"/pages/{p}/publish", json={"enabled": True})
+    with read_session() as db:
+        a = Access(db, outsider.id)
+        assert a.role(p) == VIEW and not _live(a, p) and _live(Access(db, owner.id), p)
+    owner.tx({"op": "page.trash", "id": p})
+    assert TestClient(app, headers={"X-Gotion": "1"}).post("/api/pages/lookup", json={"ids": [p]}).json() == []
+
+
+def test_archived_graph(owner):
+    p = owner.page("归档的")
+    owner.tx({"op": "page.archive", "id": p})
+    owner.get(f"/workspaces/{owner.ws}/graph?root={p}")
 
 
 def test_site_tree():

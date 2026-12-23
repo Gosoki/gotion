@@ -16,7 +16,7 @@ from . import derive, events, ydoc
 from .db import read_session, write_session
 from .errors import ApiError
 from .models import Doc, Member, Page, User, UserSession
-from .perms import CONTENT, NONE, ROLE_NAMES, VIEW, Access, chunks
+from .perms import COMMENT, CONTENT, NONE, ROLE_NAMES, VIEW, Access, chunks
 from .util import now, valid_id
 
 log = logging.getLogger("gotion.realtime")
@@ -51,6 +51,13 @@ class Conn:
             except RuntimeError:  # 已经在关闭
                 pass
         asyncio.ensure_future(close())
+
+
+def _live(a: Access, pid: str) -> bool:
+    """实时通道给不给看，和打开页面的接口一致：移进回收站的只有能恢复的人还看得到；
+    从公开链接进来的外人只有能评论的才接进来（里面有内部讨论和没采纳的建议），只能看的走只读快照。"""
+    r = a.role(pid)
+    return (r >= CONTENT or not a.trashed(pid)) and (r >= COMMENT or not a.outsider(pid))
 
 
 class Hub:
@@ -219,7 +226,8 @@ class Hub:
         def check(uid, docs, dbs):
             with read_session() as db:
                 a = Access(db, uid)
-                return {d: a.role(p) for d, p in docs.items()}, {t: a.role(t.split(":", 1)[1]) for t in dbs}
+                level = lambda p: a.role(p) if _live(a, p) else NONE  # noqa: E731
+                return {d: level(p) for d, p in docs.items()}, {t: level(t.split(":", 1)[1]) for t in dbs}
         for c in targets:
             docs = {d: p for d, (p, _) in c.docs.items()}
             dbs = [t for t in c.topics if t.startswith(("db:", "page:"))]
@@ -291,7 +299,8 @@ class Hub:
             def check():
                 with read_session() as db:
                     a = Access(db, c.user_id)
-                    return a.node(pid).workspace_id if a.role(pid) >= VIEW else None
+                    ok = a.role(pid) >= VIEW and _live(a, pid) and (not a.outsider(pid) or kind == "page")
+                    return a.node(pid).workspace_id if ok else None
             home = await run_in_threadpool(check)
             if home:
                 self.join(c, f"perm:{home}")
@@ -325,12 +334,13 @@ class Hub:
                     d = db.get(Doc, doc_id)
                     page_id = d.page_id if d else doc_id
                     a = Access(db, c.user_id)
-                    role = a.role(page_id)
+                    role = a.role(page_id) if _live(a, page_id) else NONE
                     return page_id, role, a.node(page_id).workspace_id if role >= VIEW else None
 
             def load():
                 with read_session() as db:
-                    return Access(db, c.user_id).role(page_id), ydoc.load_state(db, doc_id)
+                    a = Access(db, c.user_id)
+                    return a.role(page_id) if _live(a, page_id) else NONE, ydoc.load_state(db, doc_id)
             page_id, role, home = await run_in_threadpool(allowed)
             if role >= VIEW:
                 # 确认有权限才订阅；订阅之后再读正文（并复查一次权限），两者之间到达的增量就不会丢

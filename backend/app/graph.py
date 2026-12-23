@@ -44,8 +44,8 @@ def build(db, a: Access, ws: str, root: str | None, depth: int) -> dict:
                 more = True
                 return
             a.preload(part)
-            ok = [i for i in part if a.role(i) >= VIEW and not a.trashed(i) and not a.archived(i)]
-            rows = {r[0]: tuple(r) for r in db.execute(select(Page.id, Page.title, Page.icon, Page.kind, Page.db_id).where(Page.id.in_(ok), Page.workspace_id == ws, Page.is_template.is_(False)))}
+            ok = [i for i in part if a.role(i) >= VIEW and not a.trashed(i) and (i == root or not a.archived(i))]
+            rows = {r[0]: tuple(r) for r in db.execute(select(Page.id, Page.title, Page.icon, Page.kind, Page.db_id).where(Page.id.in_(ok), Page.workspace_id == ws, or_(Page.is_template.is_(False), Page.id == root)))}
             for i in ok:
                 if i in rows and len(info) < NODES:
                     info[i] = rows.pop(i)
