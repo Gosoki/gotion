@@ -3,7 +3,7 @@ import hmac
 import json
 import secrets
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select
 
@@ -11,7 +11,7 @@ from .. import security, serialize, settings, tabular
 from ..db import write_session
 from ..deps import ClientId, CurUser, Db, OptUser
 from ..errors import ApiError, bad, not_found
-from ..models import Automation, DbProperty, DbView, Member, Page
+from ..models import Activity, Automation, DbProperty, DbView, Member, Page
 from ..ops import Tx
 from ..perms import CONTENT, EDIT, ROLE_NAMES, VIEW, Access
 from ..util import fast, new_id, now
@@ -62,6 +62,31 @@ def _rows(db, a: Access, did: str, after: str | None, bundle: dict | None = None
         live_props(out, b["props"])
         res["people"] = serialize.people(db, out, b["props"], b["views"])
     return res
+
+
+@router.get("/databases/{did}/activity")
+def database_activity(did: str, db: Db, user: CurUser, before: str = "", by: str = Query("", alias="user"), size: int = Query(100, ge=1, le=200)):
+    """整张表的改动记录，新的在前。看不到的条目和列不列出来，所以一页可能不满；next 为空才是到头。"""
+    a = Access(db, user.id)
+    a.require_live(did, CONTENT)
+    where = [Activity.db_id == did]
+    if by:
+        where.append(Activity.user_id == by)
+    if before:
+        ts, _, aid = before.partition("~")
+        if not ts.isdigit():
+            raise bad("bad_cursor")
+        where.append(or_(Activity.created_at < int(ts), and_(Activity.created_at == int(ts), Activity.id < aid)))
+    acts = list(db.scalars(select(Activity).where(*where).order_by(Activity.created_at.desc(), Activity.id.desc()).limit(size)))
+    ids = {x.page_id for x in acts}
+    a.preload(ids)
+    pages = {p.id: p for p in db.execute(select(Page.id, Page.title, Page.icon, Page.trashed_at).where(Page.id.in_(ids)))}
+    hide, out = a.hidden(did), []
+    for x in acts:
+        p, item = pages[x.page_id], serialize.activity(x, hide)
+        if item and a.role(p.id) >= (CONTENT if p.trashed_at else VIEW):
+            out.append({**item, "page_id": p.id, "title": p.title, "icon": p.icon, "trashed": p.trashed_at is not None})
+    return {"items": out, "next": f"{acts[-1].created_at}~{acts[-1].id}" if len(acts) == size else None}
 
 
 # ── 导入 CSV / Excel ─────────────────────────────────────

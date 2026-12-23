@@ -6,7 +6,7 @@ import { ago, formatStamp } from '@/lib/dates'
 import { t } from '@/lib/i18n'
 import { activeThread, editComment, mute, react, removeComment, reply, resolve } from '@/store/discussions'
 import { copyLink } from '@/store/pageMenu'
-import { member } from '@/store/records'
+import { dbs, member, rec } from '@/store/records'
 import { session } from '@/store/session'
 import { openMenu, type Anchor, type MenuItem } from '@/store/ui'
 import { can } from '@/store/workspace'
@@ -24,6 +24,8 @@ const writable = computed(() => can(p.pageId, 'comment')), me = computed(() => s
 const editing = ref(''), emoji = ref<{ at: Anchor; id: string } | null>(null), all = ref(false)
 /** 很长的讨论只先显示首尾，中间折起来 */
 const shown = computed(() => (all.value || p.d.comments.length <= 4 ? p.d.comments : [p.d.comments[0]!, ...p.d.comments.slice(-2)]))
+/** 挂在某个属性上的讨论：显示属性名 */
+const column = computed(() => (p.d.anchor?.prop ? dbs.get(rec.get(p.pageId)?.db_id ?? '')?.props.get(p.d.anchor.prop) : undefined))
 const who = (id: string) => member(id) ?? { id, name: t('已离开的成员') }
 const more = (e: Event, c: CommentItem) => openMenu(e, [
   { icon: Link2, label: t('复制评论链接'), run: () => copyLink(p.pageId, 'd-' + p.d.id) },
@@ -36,7 +38,7 @@ const names = (l: string[]) => l.map((i) => (i === me.value ? t('我') : who(i).
 
 <template>
   <div class="th" :class="{ on: activeThread === d.id && !inline, inline, done: d.resolved_at }" :data-d="d.id" @pointerenter="activeThread = d.id" @pointerleave="!open && (activeThread = '')">
-    <button v-if="d.quote" class="q" @click="emit('locate')">{{ d.quote }}</button>
+    <button v-if="d.quote || (column && !inline)" class="q" @click="emit('locate')">{{ d.quote || column!.name }}</button>
     <template v-for="(c, i) in shown" :key="c.id">
       <button v-if="i === 1 && shown.length < d.comments.length" class="mid" @click="all = true">{{ t('还有 {n} 条回复', { n: d.comments.length - shown.length }) }}</button>
       <div class="c">

@@ -14,6 +14,8 @@ export interface PageSettings {
   open_in?: 'side' | 'center' | 'full'
   default_template?: string
   subitems?: { parent: string; child: string }
+  /** 视图标签只显示图标或只显示文字；默认都显示 */
+  tabs?: 'icon' | 'text'
   /** 数据库：条目规则。by 是某个人员属性的 id 或 created_by；restrict 时不能改结构的人只看得到命中的条目 */
   row_access?: { restrict: boolean; rules: { by: string; role: Role }[] }
   [k: string]: unknown
@@ -85,6 +87,8 @@ export interface ViewConfig {
   wrap?: boolean
   /** 个别列与整个视图的换行设置不同时记在这里 */
   wraps?: Record<string, boolean>
+  /** 子项怎么显示：默认按层级；parents 只用筛选挑上级、子项全部带出；flat 不分层级 */
+  sub_show?: 'parents' | 'flat'
   /** 连同已归档的条目一起显示 */
   archived?: boolean
   freeze?: number
@@ -127,7 +131,7 @@ export interface WsInfo { id: string; name: string; icon?: string | null; role: 
 export interface CommentSeg { t: 'text' | 'user' | 'page' | 'file'; v?: string; id?: string; url?: string; name?: string; mime?: string }
 export interface CommentItem { id: string; author_id: string; body: CommentSeg[]; created_at: number; edited_at?: number | null; reactions: Record<string, string[]> }
 export interface Discussion {
-  id: string; page_id: string; anchor: { from: any; to: any; doc?: string } | null; quote?: string | null; created_by: string; created_at: number
+  id: string; page_id: string; anchor: { from?: any; to?: any; doc?: string; prop?: string } | null; quote?: string | null; created_by: string; created_at: number
   resolved_at?: number | null; resolved_by?: string | null; comments: CommentItem[]; muted?: boolean
 }
 export interface Notice {

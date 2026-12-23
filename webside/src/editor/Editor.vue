@@ -77,7 +77,7 @@ const binding = () => ySyncPluginKey.getState(editor.value!.state)?.binding
 function absolute(a: any): number | null { const b = binding(); return b ? relativePositionToAbsolutePosition(doc, b.type, Y.createRelativePositionFromJSON(a), b.mapping) : null }
 function anchored(): { id: string; from: number; to: number }[] {
   const out: { id: string; from: number; to: number }[] = []
-  const add = (id: string, a: any) => { if (!a || (a.doc ?? pid) !== p.id) return; const from = absolute(a.from), to = absolute(a.to); if (from !== null && to !== null && to > from) out.push({ id, from, to }) }
+  const add = (id: string, a: any) => { if (!a?.from || (a.doc ?? pid) !== p.id) return; const from = absolute(a.from), to = absolute(a.to); if (from !== null && to !== null && to > from) out.push({ id, from, to }) }
   for (const d of threads.value) if (!d.resolved_at) add(d.id, d.anchor)
   if (draft.value?.pageId === pid) add('draft', draft.value.anchor)
   return out

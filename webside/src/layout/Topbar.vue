@@ -66,7 +66,7 @@ function more(e: Event) {
       { divider: true },
       { icon: Undo2, label: t('撤销'), hint: keyLabel('mod+z'), disabled: !canUndo(), run: undo },
       ...(isDoc ? [{ icon: Presentation, label: t('演示'), hint: keyLabel('mod+alt+p'), run: () => { panels.presenting = p.id } }] : []),
-      ...(isDoc ? [{ icon: Clock, label: t('历史版本'), disabled: !can(p.id, 'content'), run: () => { panels.history = p.id } }] : []),
+      { icon: Clock, label: isDoc ? t('历史版本') : t('改动记录'), disabled: !can(p.id, 'content'), run: () => { panels.history = p.id } },
       { icon: Eye, label: t('谁看过'), disabled: !can(p.id, 'content'), run: () => { panels.viewers = p.id } },
       { icon: Bell, label: t('通知'), children: ([['all', t('全部评论')], ['mentions', t('仅提及我')], ['off', t('不通知')]] as const).map(([k, label]) => ({ label, checked: detail.value?.subscription === k, run: () => { patchDetail(p.id, { subscription: k }); put(`/pages/${p.id}/subscription`, { level: k }).catch(toastError) } })) },
       { icon: Import, label: t('导入到此页…'), disabled: !edit, run: () => { panels.importer = { parent_id: p.id } } },
@@ -109,7 +109,7 @@ const status = computed(() => (stuck.value || offline.value ? 'offline' : saving
     <div v-if="others.length" class="faces"><span v-for="u in others.slice(0, 4)" :key="u.id" v-tip="t('{name} 正在看', { name: u.name })"><Avatar :user="u" :size="24" ring /></span><small v-if="others.length > 4">+{{ others.length - 4 }}</small></div>
     <span v-if="page && !isMobile && !peek" class="edited">{{ t('编辑于 {time}', { time: ago(page.updated_at) }) }}</span>
     <button class="btn ghost sm" @click="share = share ? null : ($event.currentTarget as Element)">{{ t('分享') }}</button>
-    <button v-tip="t('评论')" class="icon-btn" :class="{ active: commentsOpen }" @click="emit('comments')"><MessageSquareText :size="17" /><b v-if="detail?.openComments" class="n">{{ detail.openComments }}</b></button>
+    <button v-tip="t('评论')" :aria-label="t('评论')" class="icon-btn" :class="{ active: commentsOpen }" @click="emit('comments')"><MessageSquareText :size="17" /><b v-if="detail?.openComments" class="n">{{ detail.openComments }}</b></button>
     <button v-tip="isFavorite(id) ? t('取消收藏') : t('收藏')" class="icon-btn" @click="toggleFavorite(id)"><Star :size="17" :class="{ fav: isFavorite(id) }" /></button>
     <button v-tip="t('更多')" class="icon-btn" @click="more"><Ellipsis :size="18" /></button>
     <ShareMenu v-if="share" :id="id" :anchor="share" @close="share = null" />

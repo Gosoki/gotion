@@ -610,3 +610,64 @@ def test_column_limits_on_two_way_relation(owner):
     assert owner.get(f"/databases/{a}")["props"][1]["config"]["restrict"] == "locked"
     ann.tx({"op": "page.props", "id": rb, "set": {"y": []}}, expect=403)
     assert owner.get(f"/pages/{ra}")["page"]["props"] == {"x": [rb]}
+
+
+def test_property_discussions_follow_column_limits(owner):
+    """可以对某个属性留言；那一列对谁隐藏，讨论、推送、通知就对谁隐藏。"""
+    ann = owner.invite("cols-talk")
+    ts = owner.boot()["teamspaces"][0]["id"]
+    d = owner.database("留言", [{"id": "pay", "name": "底价", "type": "text"}, {"id": "memo", "name": "备注", "type": "text"}], teamspace_id=ts)
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "content"})
+    owner.req("PUT", f"/pages/{d}/inherit", json={"inherit": False})
+    a = row(owner, d, "甲")
+    say = lambda u, k, text, expect=200: u.req("POST", f"/pages/{a}/discussions", expect, json={"id": (i := new_id()), "anchor": {"prop": k}, "body": [{"t": "text", "v": text}, {"t": "user", "id": ann.id}]}) and i  # noqa: E731
+    say(owner, "nope", "x", 400)
+    owner.req("POST", f"/pages/{d}/discussions", 400, json={"id": new_id(), "anchor": {"prop": "pay"}, "body": [{"t": "text", "v": "x"}]})
+    old = say(ann, "pay", "这价格对吗")
+    owner.tx({"op": "prop.update", "database_id": d, "id": "pay", "set": {"config": {"restrict": "hidden"}}})
+    with ws(ann, owner.ws, "ta") as wa:
+        wa.send_text(json.dumps({"t": "sub", "topic": f"page:{a}"}))
+        time.sleep(0.3)
+        drain(wa)
+        say(owner, "pay", "暗号留言")
+        shown = say(owner, "memo", "看得到的留言")
+        time.sleep(0.3)
+        x = str(drain(wa))
+        assert "看得到的留言" in x and "暗号留言" not in x
+    assert [t["id"] for t in ann.get(f"/pages/{a}/discussions")] == [shown] and len(owner.get(f"/pages/{a}/discussions")) == 3
+    assert "暗号留言" not in ann.http.get(f"/api/workspaces/{owner.ws}/inbox").text
+    ann.req("POST", f"/discussions/{old}/comments", 404, json={"body": [{"t": "text", "v": "x"}]})
+    say(ann, "pay", "x", 400)
+
+
+def test_database_activity(owner):
+    """整张表的改动记录：看不到的列和条目不出现，移走的条目不带着原来那张表的隐藏列一起露出去。"""
+    ann = owner.invite("log-ann")
+    ts = owner.boot()["teamspaces"][0]["id"]
+    d, other = owner.database("流水", [{"id": "pay", "name": "底价", "type": "text"}, {"id": "memo", "name": "备注", "type": "text"}], teamspace_id=ts), owner.database("别处", teamspace_id=ts)
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "content"})
+    owner.req("PUT", f"/pages/{d}/inherit", json={"inherit": False})
+    a, private = row(owner, d, "甲"), row(owner, d, "只给自己看")
+    owner.tx({"op": "page.props", "id": a, "set": {"pay": "300", "memo": "先记着"}})
+    owner.tx({"op": "page.props", "id": private, "set": {"memo": "悄悄话"}})
+    owner.req("PUT", f"/pages/{private}/inherit", json={"inherit": False})
+    log = lambda u, q="": u.get(f"/databases/{d}/activity{q}")  # noqa: E731
+    changes = lambda u: [(x["page_id"], x["data"]) for x in log(u)["items"] if x["type"] == "props"]  # noqa: E731
+    assert changes(ann) == [(a, {"pay": [None, "300"], "memo": [None, "先记着"]})] and len(changes(owner)) == 2
+    owner.tx({"op": "prop.update", "database_id": d, "id": "pay", "set": {"config": {"restrict": "hidden"}}})
+    assert changes(ann) == [(a, {"memo": [None, "先记着"]})] and "300" in str(changes(owner))
+    # 一页一页取，不重不漏
+    got, cur = [], ""
+    while cur is not None:
+        r = log(owner, f"?size=2&before={cur}")
+        got, cur = got + [x["id"] for x in r["items"]], r["next"]
+    assert got == [x["id"] for x in log(owner)["items"]] and len(set(got)) == len(got) >= 5
+    assert log(owner, f"?user={ann.id}")["items"] == [] and owner.req("GET", f"/databases/{d}/activity?before=x~y", 400)
+    # 移到别的表：原来那张表里的隐藏列仍然不给看
+    owner.tx({"op": "page.move", "id": a, "db_id": other})
+    assert "300" not in str(ann.get(f"/pages/{a}/activity")) and "300" in str(owner.get(f"/pages/{a}/activity"))
+    # 只能看的人看不了；进回收站的条目只有能恢复的人看得到
+    owner.tx({"op": "page.trash", "id": a})
+    assert next(x for x in log(ann)["items"] if x["page_id"] == a)["trashed"]
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": "workspace", "role": "view"})
+    ann.req("GET", f"/databases/{d}/activity", 403)

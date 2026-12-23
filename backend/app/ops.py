@@ -316,8 +316,9 @@ class Tx:
                      "position": pos, "inherit": True, "is_template": False, "num": first + i + n, "created_by": self.user, "updated_by": self.user, "updated_at": t}
                     for n, (title, props, pos) in enumerate(rows[i:i + 1000])]
             self.db.execute(insert(Page), part)
-            self.db.execute(insert(Activity), [{**common, "id": new_id(), "page_id": p["id"], "user_id": self.user, "type": "created", "data": {}} for p in part])
+            self.db.execute(insert(Activity), [{**common, "id": new_id(), "page_id": p["id"], "db_id": None, "user_id": self.user, "type": "created", "data": {}} for p in part])
             fts.index_new(self.db, self.ws, [(p["id"], p["title"], derive.props_text(p["props"], schema)) for p in part])
+        activity(self.db, self.ws, db_id, self.user, "imported", {"count": len(rows)}, merge_ms=0)  # 整张表的记录里只写一条，不逐行刷屏
         self.reload.add(db_id)  # 行数可能很大，不逐行推送，通知前端整体重载
 
     def _init_database(self, p: Page, op: dict) -> None:

@@ -15,6 +15,7 @@ export const router = createRouter({
       path: '/', component: () => import('@/layout/Shell.vue'),
       children: [
         { path: '', name: 'home', component: () => import('@/views/Home.vue') },
+        { path: 'library', name: 'library', component: () => import('@/views/Library.vue') },
         { path: 'clip', name: 'clip', component: () => import('@/views/Home.vue') },
         { path: 'p/:id', name: 'page', component: () => import('@/views/PageRoute.vue'), props: true },
       ],

@@ -27,6 +27,7 @@ const TemplatesDialog = defineAsyncComponent(() => import('./TemplatesDialog.vue
 const ImportDialog = defineAsyncComponent(() => import('./ImportDialog.vue'))
 const ClipDialog = defineAsyncComponent(() => import('./ClipDialog.vue'))
 const HistoryDialog = defineAsyncComponent(() => import('./HistoryDialog.vue'))
+const ChangesDialog = defineAsyncComponent(() => import('@/database/ChangesDialog.vue'))
 const Presenter = defineAsyncComponent(() => import('./Presenter.vue')), ViewersDialog = defineAsyncComponent(() => import('./ViewersDialog.vue'))
 const RecorderBar = defineAsyncComponent(() => import('@/ai/RecorderBar.vue'))
 const ShortcutsDialog = defineAsyncComponent(() => import('./ShortcutsDialog.vue'))
@@ -109,7 +110,8 @@ watch(unread, (n) => { if ('setAppBadge' in navigator) void (n ? navigator.setAp
     <TemplatesDialog v-if="panels.templates" :place="panels.templates" @close="panels.templates = null" />
     <ImportDialog v-if="panels.importer" :place="panels.importer" @close="panels.importer = null" />
     <ClipDialog v-if="panels.clip && ws.loaded" :from="panels.clip" @close="panels.clip = null" />
-    <HistoryDialog v-if="panels.history" :id="panels.history" @close="panels.history = null" />
+    <ChangesDialog v-if="panels.history && rec.get(panels.history)?.kind === 'database'" :id="panels.history" @close="panels.history = null" />
+    <HistoryDialog v-else-if="panels.history" :id="panels.history" @close="panels.history = null" />
     <ViewersDialog v-if="panels.viewers" :id="panels.viewers" @close="panels.viewers = null" />
     <Presenter v-if="panels.presenting" :id="panels.presenting" @close="panels.presenting = null" />
     <RecorderBar v-if="panels.recording" />

@@ -413,12 +413,13 @@ class Activity(Base):
     id: Mapped[str] = mapped_column(Id, primary_key=True)
     workspace_id: Mapped[str] = _fk("workspaces.id")
     page_id: Mapped[str] = _fk("pages.id")
+    db_id: Mapped[str | None] = mapped_column(Id)  # 当时所在的数据库；条目移走后，旧记录里的列仍属于原来那张表
     user_id: Mapped[str | None] = mapped_column(Id)
     type: Mapped[str] = mapped_column(String(32))
     data: Mapped[dict] = mapped_column(JSONType, default=dict)
     created_at: Mapped[int] = mapped_column(Ms)
 
-    __table_args__ = (Index("ix_activity_page", "page_id", "created_at"),)
+    __table_args__ = (Index("ix_activity_page", "page_id", "created_at"), Index("ix_activity_db", "db_id", "created_at"))
 
 
 # ── 文件 / 集成 / 实例设置 ───────────────────────────────

@@ -23,6 +23,7 @@ import Backlinks from './Backlinks.vue'
 import Starter from './Starter.vue'
 import TitleInput from './TitleInput.vue'
 
+import type { Discussion } from '@/types'
 const Editor = defineAsyncComponent(() => import('@/editor/Editor.vue'))
 const DatabaseView = defineAsyncComponent(() => import('@/database/DatabaseView.vue'))
 const RowProps = defineAsyncComponent(() => import('@/database/RowProps.vue'))
@@ -82,6 +83,7 @@ function reposition(e: PointerEvent) {
 
 // ── 评论 ─────────────────────────────────────────────────
 const showComments = ref(false), composing = ref(false), empty = ref(false), referenced = ref<Set<string> | null>(null), focusThread = ref('')
+const locate = (d: Discussion) => (d.anchor?.prop ? scroller.value?.querySelector(`[data-p="${d.anchor.prop}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }) : editor.value?.locate(d))
 function openThread(id: string) { focusThread.value = id; showComments.value = true }
 watch(() => router.currentRoute.value.hash, async (h) => {
   if (h.startsWith('#d-')) openThread(h.slice(3))
@@ -148,7 +150,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
           <div class="ticks"><i v-for="h in toc" :key="h.id" :class="{ on: active === h.id }" :style="{ width: 20 - h.level * 4 + 'px' }" /></div>
           <div class="full"><button v-for="h in toc" :key="h.id" :class="{ on: active === h.id }" :style="{ paddingLeft: 10 + (h.level - 1) * 12 + 'px' }" @click="editor?.scrollToBlock(h.id)">{{ h.text }}</button></div>
         </nav>
-        <CommentsPanel v-if="showComments" :id="id" :focus="focusThread" @close="showComments = false; focusThread = ''" @locate="(d) => editor?.locate(d)" />
+        <CommentsPanel v-if="showComments" :id="id" :focus="focusThread" @close="showComments = false; focusThread = ''" @locate="locate" />
       </div>
       <IconPicker v-if="iconAt" :anchor="iconAt" :current="page.icon" :page-id="id" @close="iconAt = null" @pick="set({ icon: $event }, t('更改图标'))" />
       <CoverPicker v-if="coverAt" :anchor="coverAt" :page-id="id" :current="page.cover" @close="coverAt = null" @pick="set({ cover: $event, settings: { cover_pos: null } }, t('更改封面'))" />

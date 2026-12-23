@@ -7,7 +7,7 @@ from .. import events
 from ..db import write_session
 from ..deps import CurUser, Db
 from ..errors import bad, forbidden, not_found
-from ..models import Comment, CustomEmoji, Discussion, DiscussionMute, Member, Page, Reaction
+from ..models import Comment, CustomEmoji, DbProperty, Discussion, DiscussionMute, Member, Page, Reaction
 from ..notify import notify
 from ..perms import COMMENT, EDIT, VIEW, Access
 from ..util import new_id, now, valid_id
@@ -51,10 +51,22 @@ def load(db, page_id: str, ids: list[str] | None = None) -> list[dict]:
              "comments": by.get(d.id, [])} for d in ds]
 
 
+def _column(db, page_id: str, anchor: dict | None) -> tuple[str, str] | None:
+    """挂在某个属性上的讨论 → (数据库, 列)。那一列对谁隐藏，讨论也对谁隐藏。"""
+    did = db.get(Page, page_id).db_id if anchor and anchor.get("prop") else None
+    return (did, anchor["prop"]) if did else None
+
+
+def _hidden(db, a: Access, page_id: str, anchor: dict | None) -> bool:
+    on = _column(db, page_id, anchor)
+    return bool(on) and on[1] in a.hidden(on[0])
+
+
 def _push(db, page_id: str, did: str) -> dict | None:
     db.flush()
     d = (load(db, page_id, [did]) or [None])[0]
-    events.emit(db, f"page:{page_id}", {"type": "discussion", "page_id": page_id, "id": did, "discussion": d})
+    on = _column(db, page_id, d and d["anchor"])
+    events.emit(db, f"page:{page_id}", {"type": "discussion", "page_id": page_id, "id": did, "discussion": d, **({"mask": on[0], "prop": on[1]} if on else {})})
     return d
 
 
@@ -63,7 +75,7 @@ def discussions(pid: str, db: Db, user: CurUser):
     a = Access(db, user.id)
     a.require_live(pid, COMMENT if a.outsider(pid) else VIEW)  # 公开页面的内部讨论不给外部访客看
     muted = set(db.scalars(select(DiscussionMute.discussion_id).join(Discussion, Discussion.id == DiscussionMute.discussion_id).where(DiscussionMute.user_id == user.id, Discussion.page_id == pid)))
-    return [{**d, "muted": d["id"] in muted} for d in load(db, pid)]
+    return [{**d, "muted": d["id"] in muted} for d in load(db, pid) if not _hidden(db, a, pid, d["anchor"])]
 
 
 @router.get("/databases/{did}/comment-counts")
@@ -85,11 +97,12 @@ def _notify(db, page: Page, d: Discussion, c: Comment, reply: bool) -> None:
     mentioned = {x["id"] for x in c.body if x["t"] == "user"}
     members = set(db.scalars(select(Member.user_id).where(Member.workspace_id == page.workspace_id)))
     data = {"title": page.title, "text": plain(c.body), "discussion_id": d.id}
-    for u in mentioned & members:
+    sees = lambda u: not _hidden(db, Access(db, u), page.id, d.anchor)  # noqa: E731
+    for u in filter(sees, mentioned & members):
         notify(db, user_id=u, workspace_id=page.workspace_id, type="mention", page_id=page.id, actor_id=c.author_id, data=data)
     others = set(db.scalars(select(Comment.author_id).where(Comment.discussion_id == d.id))) | {page.created_by}
     muted = set(db.scalars(select(DiscussionMute.user_id).where(DiscussionMute.discussion_id == d.id)))
-    for u in (others & members) - mentioned - muted:
+    for u in filter(sees, (others & members) - mentioned - muted):
         notify(db, user_id=u, workspace_id=page.workspace_id, type="reply" if reply else "comment", page_id=page.id, actor_id=c.author_id, data=data)
 
 
@@ -100,8 +113,11 @@ def discussion_create(pid: str, body: DiscussionCreate, user: CurUser):
     if body.anchor is not None and len(str(body.anchor)) > 4000:
         raise bad("too_large")
     with write_session() as db:
-        Access(db, user.id).require(pid, COMMENT)
-        page = db.get(Page, pid)
+        a = Access(db, user.id)
+        a.require(pid, COMMENT)
+        page, prop = db.get(Page, pid), (body.anchor or {}).get("prop")
+        if prop is not None and (not page.db_id or db.get(DbProperty, (page.db_id, str(prop))) is None or _hidden(db, a, pid, body.anchor)):
+            raise bad("unknown_property")
         d = Discussion(id=body.id, page_id=pid, anchor=body.anchor, quote=body.quote, created_by=user.id, created_at=now())
         db.add(d)
         db.flush()
@@ -118,6 +134,8 @@ def _disc(db, did: str, user, need: int) -> tuple[Discussion, Page, Access]:
         raise not_found("discussion")
     a = Access(db, user.id)
     a.require(d.page_id, need)
+    if _hidden(db, a, d.page_id, d.anchor):
+        raise not_found("discussion")
     return d, db.get(Page, d.page_id), a
 
 

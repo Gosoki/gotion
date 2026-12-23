@@ -343,10 +343,7 @@ def page_activity(pid: str, db: Db, user: CurUser):
     a = Access(db, user.id)
     a.require(pid, CONTENT if a.outsider(pid) else VIEW)  # 动态里有属性的新旧值，公开页的外部访客不该看到
     rows = db.scalars(select(Activity).where(Activity.page_id == pid).order_by(Activity.created_at.desc()).limit(200))
-    did = a.node(pid).db_id
-    hide = a.hidden(did) if did else set()
-    out = [{"id": x.id, "type": x.type, "user_id": x.user_id, "data": {k: v for k, v in x.data.items() if k not in hide} if x.type == "props" else x.data, "created_at": x.created_at} for x in rows]
-    return [x for x in out if x["type"] != "props" or x["data"]]
+    return [x for x in (serialize.activity(r, a.hidden(r.db_id) if r.db_id else set()) for r in rows) if x]
 
 
 @router.get("/pages/{pid}/viewers")

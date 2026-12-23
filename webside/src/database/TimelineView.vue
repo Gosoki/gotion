@@ -17,6 +17,7 @@ import { isEditable } from './values'
 import GroupLabel from './GroupLabel.vue'
 import { rowMenu } from './rowMenu'
 import { midnight, spanOf, writeSpan, type Span } from './span'
+import { useTree } from './tree'
 import { useVirtual } from './virtual'
 
 defineProps<{ comments: Record<string, number> }>()
@@ -34,17 +35,20 @@ const total = computed(() => diffDays(from.value, to.value) + 1), width = comput
 const xOf = (d: Date) => diffDays(from.value, d) * px.value
 
 // ── 行 ───────────────────────────────────────────────────
-interface Item { k: 'row' | 'group' | 'new'; key: string; row?: Page; g?: Group }
+const { sub, expand, reveal, walk } = useTree(db)
+interface Item { k: 'row' | 'group' | 'new'; key: string; row?: Page; g?: Group; depth?: number; kids?: number; open?: boolean }
+const LW = computed(() => (isMobile.value ? 0 : c.value.hide_list ? 0 : 230))
 const shut = computed(() => new Set((c.value.collapsed ?? []) as string[]))
 const items = computed<Item[]>(() => {
   const o: Item[] = [], w = db.writable.value
-  if (db.groups.value) for (const g of db.groups.value) { o.push({ k: 'group', key: 'g' + g.key, g }); if (!shut.value.has(g.key)) { for (const row of g.rows) o.push({ k: 'row', key: g.key + row.id, row, g }); if (w) o.push({ k: 'new', key: 'n' + g.key, g }) } } else { for (const row of db.rows.value) o.push({ k: 'row', key: row.id, row }); if (w) o.push({ k: 'new', key: 'new' }) }
+  // 收起左侧列表（或在手机上）时没有展开按钮，直接全部列出
+  const push = (rows: Page[], pre = '', g?: Group) => { if (LW.value) walk(rows, (x) => o.push({ k: 'row', key: pre + x.row.id, g, ...x })); else for (const row of rows) o.push({ k: 'row', key: pre + row.id, row, g }) }
+  if (db.groups.value) for (const g of db.groups.value) { o.push({ k: 'group', key: 'g' + g.key, g }); if (!shut.value.has(g.key)) { push(g.rows, g.key, g); if (w) o.push({ k: 'new', key: 'n' + g.key, g }) } } else { push(db.rows.value); if (w) o.push({ k: 'new', key: 'new' }) }
   return o
 })
 const RH = 38, body = ref<HTMLElement | null>(null), rows = ref<HTMLElement | null>(null), head = ref<HTMLElement | null>(null), left = ref(0), view = ref(1000)
 const v = useVirtual({ count: () => items.value.length, key: (i) => items.value[i]!.key, size: () => RH, el: rows, scroller: () => scroller.value })
 const toggle = (g: Group) => db.set({ collapsed: shut.value.has(g.key) ? [...shut.value].filter((x) => x !== g.key) : [...shut.value, g.key] }, t('折叠分组'))
-const LW = computed(() => (isMobile.value ? 0 : c.value.hide_list ? 0 : 230))
 function sync() { const b = body.value!; left.value = b.scrollLeft; view.value = b.clientWidth; if (head.value) head.value.scrollLeft = b.scrollLeft; if (b.scrollLeft < 200) { more.value = [more.value[0]! + pad.value, more.value[1]!]; void nextTick(() => { b.scrollLeft += pad.value * px.value }) } else if (b.scrollLeft + b.clientWidth > width.value - 200) more.value = [more.value[0]!, more.value[1]! + pad.value] }
 const center = (d: Date, smooth = false) => body.value?.scrollTo({ left: xOf(d) - (view.value - LW.value) * 0.3, behavior: smooth ? 'smooth' : 'auto' })
 onMounted(() => { view.value = body.value?.clientWidth ?? 1000; void nextTick(() => center(now)) })
@@ -119,8 +123,8 @@ defineExpose({ insertRow: () => db.create({ values: p1.value?.type === 'date' ? 
           <div v-for="(x, i) in items.slice(v.range.value[0], v.range.value[1])" :key="x.key" class="r" :class="x.k" :style="{ top: (v.range.value[0] + i) * RH + 'px' }" @pointermove="movable && x.k !== 'group' && !(x.row && spans.has(x.row.id)) ? (ghost = { key: x.key, x: Math.floor(($event.clientX - rows!.getBoundingClientRect().left - LW) / px) * px }) : (ghost = null)" @pointerleave="ghost = null" @click.self="schedule($event, x)">
             <template v-if="x.k === 'group'"><div class="gl"><button class="icon-btn sm" :aria-label="t('折叠')" @click="toggle(x.g!)"><component :is="shut.has(x.g!.key) ? ChevronRight : ChevronDown" :size="16" /></button><GroupLabel :group="x.g!" /><span class="dimmer num">{{ x.g!.rows.length }}</span></div></template>
             <template v-else>
-              <div v-if="LW" class="nm" :style="{ width: LW + 'px' }"><button v-if="x.row" class="ti" @click="db.open(x.row.id, $event)"><PageIcon :icon="x.row.icon" :size="16" /><span class="ellipsis">{{ pageTitle(x.row) }}</span></button><button v-else class="ti dimmer" @click="db.create({ group: x.g, open: true })"><Plus :size="15" />{{ t('新建') }}</button><button v-if="x.row && spans.has(x.row.id)" class="icon-btn sm go" :aria-label="t('跳到时间条')" @click="jump(spans.get(x.row.id)!)"><ChevronRight :size="14" /></button></div>
-              <div v-if="x.row && spans.has(x.row.id)" class="ev" :class="{ done: isDone(x.row, status), live: live?.id === x.row.id }" :style="{ '--bg-raise': db.tint(x.row)?.row ? `var(--b-${db.tint(x.row)!.row})` : undefined, left: geo(spans.get(x.row.id)!).x + LW + 'px', width: geo(spans.get(x.row.id)!).w - 2 + 'px' }" tabindex="0" @pointerdown="down($event, spans.get(x.row.id)!, 'move')" @click="!suppress && db.open(x.row.id, $event)" @keydown.enter="db.open(x.row.id)" @contextmenu="openMenu($event, () => rowMenu(db, x.row!), { width: 236 })"><i v-if="movable" class="ha" @pointerdown="down($event, spans.get(x.row.id)!, 'a')" /><span class="tx"><PageIcon v-if="x.row.icon && LW === 0" :icon="x.row.icon" :size="15" /><b>{{ pageTitle(x.row) }}</b><Cell v-for="q in has(x.row)" :key="q.id" :row="x.row" :prop="q" /></span><i v-if="movable" class="hb" @pointerdown="down($event, spans.get(x.row.id)!, 'b')" /></div>
+              <div v-if="LW" class="nm" :style="{ width: LW + 'px' }"><button v-if="x.row && sub" class="tw" :class="{ open: x.open, off: !x.kids }" :style="{ marginLeft: 4 + Math.min(x.depth!, 6) * 14 + 'px' }" :aria-label="t('展开子项')" :aria-expanded="x.kids ? x.open : undefined" @click="expand(x.row.id)"><ChevronRight :size="14" /></button><button v-if="x.row" class="ti" @click="db.open(x.row.id, $event)"><PageIcon :icon="x.row.icon" :size="16" /><span class="ellipsis">{{ pageTitle(x.row) }}</span></button><button v-else class="ti dimmer" @click="db.create({ group: x.g, open: true })"><Plus :size="15" />{{ t('新建') }}</button><button v-if="x.row && spans.has(x.row.id)" class="icon-btn sm go" :aria-label="t('跳到时间条')" @click="jump(spans.get(x.row.id)!)"><ChevronRight :size="14" /></button></div>
+              <div v-if="x.row && spans.has(x.row.id)" class="ev" :class="{ done: isDone(x.row, status), live: live?.id === x.row.id }" :style="{ '--bg-raise': db.tint(x.row)?.row ? `var(--b-${db.tint(x.row)!.row})` : undefined, left: geo(spans.get(x.row.id)!).x + LW + 'px', width: geo(spans.get(x.row.id)!).w - 2 + 'px' }" tabindex="0" @pointerdown="down($event, spans.get(x.row.id)!, 'move')" @click="!suppress && db.open(x.row.id, $event)" @keydown.enter="db.open(x.row.id)" @contextmenu="openMenu($event, () => rowMenu(db, x.row!, { reveal }), { width: 236 })"><i v-if="movable" class="ha" @pointerdown="down($event, spans.get(x.row.id)!, 'a')" /><span class="tx"><PageIcon v-if="x.row.icon && LW === 0" :icon="x.row.icon" :size="15" /><b>{{ pageTitle(x.row) }}</b><Cell v-for="q in has(x.row)" :key="q.id" :row="x.row" :prop="q" /></span><i v-if="movable" class="hb" @pointerdown="down($event, spans.get(x.row.id)!, 'b')" /></div>
               <div v-else-if="ghost?.key === x.key" class="slot" :style="{ left: ghost.x + LW + 'px', width: (span0 + 1) * px + 'px' }"><Plus :size="14" /></div>
             </template>
           </div>
@@ -144,6 +148,7 @@ defineExpose({ insertRow: () => db.create({ values: p1.value?.type === 'date' ? 
 .deps { position: absolute; top: 0; z-index: 2; pointer-events: none; overflow: visible; } .deps path[d^=M] { fill: none; stroke: var(--fg-3); stroke-width: 1.4; } .deps .bad { stroke: var(--danger) !important; } marker path { fill: var(--fg-3) !important; stroke: none !important; }
 .r { position: absolute; left: 0; right: 0; height: 38px; } .r.row:hover, .r.new:hover { background: var(--bg-hover); }
 .nm { position: sticky; left: 0; z-index: 4; height: 38px; display: inline-flex; align-items: center; background: var(--bg); border-right: 1px solid var(--line-2); border-bottom: 1px solid var(--line); } .ti { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 8px; } .ti:hover { background: var(--bg-hover); } .go { opacity: 0; } .nm:hover .go { opacity: 1; }
+.tw { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 4px; color: var(--fg-3); } .tw:hover { background: var(--bg-hover); } .tw.off { visibility: hidden; } .tw svg { transition: rotate .12s; } .tw.open svg { rotate: 90deg; } .tw + .ti { padding-left: 4px; }
 .gl { position: sticky; left: 0; display: inline-flex; align-items: center; gap: 7px; height: 38px; z-index: 4; padding-left: 2px; }
 .ev { position: absolute; top: 5px; height: 28px; border-radius: 6px; background: var(--bg-raise); box-shadow: 0 0 0 1px var(--line-2), var(--shadow-1); cursor: grab; z-index: 3; user-select: none; -webkit-touch-callout: none; } .ev::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); border-radius: 6px 0 0 6px; } .ev:hover { box-shadow: 0 0 0 1.5px var(--accent); } .live { cursor: grabbing; box-shadow: 0 0 0 2px var(--accent), var(--shadow-2) !important; } .done b { color: var(--fg-3); text-decoration: line-through; text-decoration-color: var(--fg-4); }
 .tx { position: absolute; left: 0; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; white-space: nowrap; font-size: 13px; } .tx b { font-weight: 550; } .tx :deep(.c) { width: auto; max-width: 160px; color: var(--fg-2); }

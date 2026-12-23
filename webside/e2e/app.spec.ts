@@ -617,6 +617,164 @@ test('列权限：隐藏的列同事那边立刻消失，只读的列改不了',
   await b.close()
 })
 
+test('所有页面：按位置筛选、查找、多选后一起移动和归档', async ({ page }) => {
+  await signUp(page, 'librarian')
+  await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!
+    const boot = await (await fetch(`/api/workspaces/${ws}/boot`)).json(), id = (n: number) => `0199eeeeeeee7000800000000000${n.toString().padStart(4, '0')}`
+    const ops: any[] = [{ op: 'page.create', id: id(1), title: '旅行' }, { op: 'page.create', id: id(2), title: '行李清单', parent_id: id(1) }, { op: 'page.create', id: id(3), title: '公司手册', teamspace_id: boot.teamspaces[0].id }, { op: 'page.create', id: id(4), title: '书单', kind: 'database' }]
+    for (let i = 10; i < 410; i++) ops.push({ op: 'page.create', id: id(i), title: `旧笔记 ${i}` })
+    const r = await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops }) })
+    if (!r.ok) throw new Error(await r.text())
+  })
+  await page.goto('/')
+  await page.locator('nav.side').getByRole('button', { name: '所有页面' }).click()
+  const row = (name: string) => page.locator('.lib .list .r', { has: page.locator('.c-title', { hasText: name }) })
+  await expect(page.locator('.lib .bar')).toContainText('404 项')
+  expect(await page.locator('.lib .list .r').count()).toBeLessThan(80)  // 只画看得见的
+  // 子页面也找得到，写着它在哪
+  await page.getByLabel('按名称查找…').fill('行李')
+  await expect(row('行李清单')).toContainText('私人 / 旅行')
+  await page.getByLabel('按名称查找…').fill('')
+  await page.getByRole('tab', { name: '公共空间' }).click()
+  await expect(page.locator('.lib .list .r')).toHaveCount(1)
+  await expect(page).toHaveURL(/in=ts/)
+  await page.getByRole('tab', { name: '全部' }).click()
+  await page.getByLabel('类型').selectOption('database')
+  await expect(page.locator('.lib .list .r')).toHaveCount(1)
+  await page.getByLabel('类型').selectOption('')
+  // 上级和下级一起选中移动：下级跟着上级走，不会被拆散
+  await page.getByLabel('按名称查找…').fill('行')
+  await row('旅行').getByRole('checkbox').click()
+  await row('行李清单').getByRole('checkbox').click()
+  await page.locator('.bb').getByRole('button', { name: '移动' }).click()
+  await page.locator('.modal, .dlg, [role=dialog]').last().getByRole('button', { name: /公共空间/ }).click()
+  await expect(row('行李清单')).toContainText('公共空间 / 旅行')
+  await page.getByLabel('按名称查找…').fill('旧笔记')
+  await page.locator('.lib .hd').getByRole('checkbox').click()
+  await page.locator('.bb').getByRole('button', { name: '归档' }).click()
+  await expect(page.locator('.lib .none')).toBeVisible()
+  await page.getByLabel('按名称查找…').fill('')
+  await expect(page.locator('.lib .bar')).toContainText('4 项')
+  // 打开一页再回来，还停在原来的位置
+  await page.getByRole('tab', { name: '私人' }).click()
+  await row('书单').click()
+  await expect(page).toHaveURL(/\/p\//)
+  await page.goBack()
+  await expect(page.getByRole('tab', { name: '私人' })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('对某个属性留言：就地展开，评论面板里点一下能回到它', async ({ page }) => {
+  await signUp(page, 'talker')
+  const row = await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!, id = (n: number) => `0199abababab7000800000000000${n.toString().padStart(4, '0')}`
+    await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [{ op: 'page.create', id: id(1), kind: 'database', title: '采购', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'price', name: '单价', type: 'number' }, { id: 'memo', name: '备注', type: 'text' }] }, { op: 'page.create', id: id(2), db_id: id(1), title: '椅子', props: { price: 320 } }] }) })
+    return id(2)
+  })
+  await page.goto(`/p/${row}`)
+  const line = page.locator('.rowprops .p', { hasText: '单价' })
+  await line.hover()
+  await line.getByRole('button', { name: '评论「单价」' }).click()
+  await page.waitForTimeout(300) // 浮层入场动画期间，WebKit 会把相隔 1 毫秒的连续输入弄反
+  await page.keyboard.type('能再谈谈吗')
+  await page.keyboard.press('ControlOrMeta+Enter')
+  await expect(page.locator('.pop')).toContainText('能再谈谈吗')
+  await page.keyboard.press('Escape')
+  await expect(line.locator('.say')).toHaveText('1')
+  await page.reload()
+  await expect(line.locator('.say')).toHaveText('1')
+  await line.locator('.say').click()
+  await page.locator('.pop [contenteditable]').click()
+  await page.keyboard.type('谈到 300 了')
+  await page.keyboard.press('ControlOrMeta+Enter')
+  await expect(line.locator('.say')).toHaveText('2')
+  await page.keyboard.press('Escape')
+  // 评论面板里写着是哪个属性；标为已解决后，属性旁的标记消失
+  await page.getByRole('button', { name: '评论', exact: true }).first().click()
+  const card = page.locator('.cp .th')
+  await expect(card.locator('.q')).toHaveText('单价')
+  await card.hover()
+  await card.locator('.acts button').nth(1).click()
+  await expect(line.locator('.say')).not.toHaveClass(/on/)
+})
+
+test('子项：列表和时间线里也能展开，筛选可以只看上级；改动记录逐项改回', async ({ page }) => {
+  await signUp(page, 'treer')
+  const db = await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!, id = (n: number) => `0199acacacac7000800000000000${n.toString().padStart(4, '0')}`
+    const tx = (...ops: any[]) => fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops }) })
+    const row = (n: number, title: string, props: any) => ({ op: 'page.create', id: id(n), db_id: id(1), title, position: `a${n}`, props })
+    const day = (n: number) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+    await tx({ op: 'page.create', id: id(1), kind: 'database', title: '搬家', settings: { subitems: { parent: 'up', child: 'down' } }, properties: [{ id: 'title', name: '事项', type: 'title' }, { id: 'when', name: '日期', type: 'date' }, { id: 'ok', name: '急', type: 'checkbox' }, { id: 'memo', name: '备注', type: 'text' }] })
+    await tx({ op: 'prop.create', database_id: id(1), id: 'up', name: '上级项', type: 'relation', config: { database_id: id(1), mirror_id: 'down', limit: 1 } }, { op: 'prop.create', database_id: id(1), id: 'down', name: '子项', type: 'relation', config: { database_id: id(1), mirror_id: 'up' } })
+    await tx(row(2, '打包', { ok: true, when: { start: day(-2), end: day(5) } }), row(3, '厨房', { up: [id(2)], when: { start: day(-2), end: day(0) }, memo: '碗碟先包' }), row(4, '书房', { up: [id(2)], when: { start: day(1), end: day(5) } }), row(5, '退租', { when: { start: day(6), end: day(7) } }), row(6, '还钥匙', { up: [id(5)], ok: true }))
+    const filter = { and: [{ id: 'f', prop: 'ok', op: 'is', value: true }] }
+    await tx({ op: 'view.create', id: id(11), database_id: id(1), name: '清单', type: 'list', config: { shown: ['ok'] }, position: 'x1' }, { op: 'view.create', id: id(12), database_id: id(1), name: '排期', type: 'timeline', config: { date: 'when' }, position: 'x2' }, { op: 'view.create', id: id(13), database_id: id(1), name: '急事', type: 'list', config: { filter }, position: 'x3' }, { op: 'view.create', id: id(14), database_id: id(1), name: '看板', type: 'board', config: { group: { prop: 'ok' } }, position: 'x4' })
+    return id(1)
+  })
+  const titles = () => page.locator('.lv .r:not(.new) .tt').allTextContents()
+  await page.goto(`/p/${db}`)
+  await page.getByRole('tab', { name: '清单' }).click()
+  await expect.poll(titles).toEqual(['打包', '退租'])
+  await page.locator('.lv .r', { hasText: '打包' }).getByRole('button', { name: '展开子项' }).click()
+  await expect.poll(titles).toEqual(['打包', '厨房', '书房', '退租'])
+  await page.reload()
+  await expect.poll(titles).toEqual(['打包', '厨房', '书房', '退租'])
+  // 键盘：左键收起，右键展开
+  await page.locator('.lv .r', { hasText: '打包' }).focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(titles).toEqual(['打包', '退租'])
+
+  await page.getByRole('tab', { name: '排期' }).click()
+  const line = page.locator('.tl .nm .ti span.ellipsis')
+  await expect(line).toHaveText(['打包', '退租'])
+  await page.locator('.tl .nm', { hasText: '打包' }).getByRole('button', { name: '展开子项' }).click()
+  await expect(line).toHaveText(['打包', '厨房', '书房', '退租'])
+  await expect(page.locator('.tl .ev')).toHaveCount(4)
+
+  // 「急事」只筛出勾选的；改成只看上级后，上级的子项全部带出
+  await page.getByRole('tab', { name: '急事' }).click()
+  await expect.poll(titles).toEqual(['打包', '还钥匙'])
+  await page.getByRole('button', { name: '视图设置' }).click()
+  await page.locator('.vp .opt', { hasText: '布局' }).click()
+  await page.locator('.vp label', { hasText: '子项' }).locator('select').selectOption('parents')
+  await page.keyboard.press('Escape')
+  await page.locator('.lv .r', { hasText: '打包' }).getByRole('button', { name: '展开子项' }).click()
+  await expect.poll(titles).toEqual(['打包', '厨房', '书房'])
+
+  // 视图标签只留图标，名字仍能被读屏念出来
+  await page.getByRole('button', { name: '视图设置' }).click()
+  await page.locator('.vp .opt', { hasText: '子项、锁定、导入导出' }).click()
+  await page.locator('.vp label', { hasText: '视图标签' }).locator('select').selectOption('icon')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('tab', { name: '急事' })).toHaveText('')
+
+  // 改动记录：改掉的备注逐项改回，删掉的条目就地恢复
+  await page.evaluate(async (db) => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!
+    const kitchen = db.slice(0, -4) + '0003', key = db.slice(0, -4) + '0006'
+    for (const ops of [[{ op: 'page.props', id: kitchen, set: { memo: '写错了', ok: true } }], [{ op: 'page.trash', id: key }]]) await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops }) })
+  }, db)
+  await page.locator('.topbar').getByRole('button', { name: '更多' }).click()
+  await page.getByRole('menuitem', { name: '改动记录' }).click()
+  const log = page.getByRole('dialog', { name: /改动记录/ })
+  await expect(log.locator('.a').first()).toContainText('还钥匙')
+  await log.locator('.ch', { hasText: '备注' }).getByRole('button', { name: '改回' }).click()
+  await expect(log.locator('.ch', { hasText: '备注' }).getByRole('button', { name: '改回' })).toHaveCount(0)
+  await log.getByRole('button', { name: '恢复', exact: true }).click()
+  await expect(log.getByRole('button', { name: '恢复', exact: true })).toHaveCount(0)
+  const now = () => page.evaluate(async (db) => { const b = await (await fetch(`/api/databases/${db}`, { headers: { 'X-Gotion': '1' } })).json(); return b.rows.map((r: any) => `${r.title}${r.props?.memo ?? ''}`).sort() }, db)
+  await expect.poll(now).toEqual(['书房', '厨房碗碟先包', '打包', '还钥匙', '退租'].sort())
+  await log.locator('.who', { hasText: '厨房' }).first().click()
+  await expect(page.locator('.rowprops')).toContainText('碗碟先包')
+  // 看板的卡片上写着子项完成了几个，点开就地列出
+  await page.goto(`/p/${db}`)
+  await page.getByRole('tab', { name: '看板' }).click()
+  const card = page.locator('.card', { hasText: '打包' })
+  await card.getByRole('button', { name: '展开子项' }).click()
+  await expect(card.locator('.ks button')).toHaveText(['厨房', '书房'])
+})
+
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {
   await signUp(page, 'robot')
   await page.locator('nav.side').getByRole('button', { name: '搜索' }).click()

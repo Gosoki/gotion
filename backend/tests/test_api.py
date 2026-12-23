@@ -645,6 +645,7 @@ def test_import_csv(owner):
     text = "名称,价格,日期,链接\n苹果,\"1,200\",2026/3/5,https://a.b\n梨,3,2026-03-06,https://c.d\n"
     res = owner.req("POST", f"/databases/{d}/import", files={"file": ("x.csv", text.encode("gb18030"))}, data={"has_header": "true"})
     assert res == {"rows": 2, "columns": 3}
+    assert [(x["type"], x["data"]) for x in owner.get(f"/databases/{d}/activity")["items"]][0] == ("imported", {"count": 2})  # 整批只记一条
     b = owner.get(f"/databases/{d}")
     types = {p["name"]: (p["type"], p["id"]) for p in b["props"]}
     assert types["价格"][0] == "number" and types["日期"][0] == "date" and types["链接"][0] == "url"

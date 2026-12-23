@@ -40,7 +40,9 @@ function answer(ok: boolean) { const a = asking.value; asking.value = null; a?.r
 .ask h2 { font-size: 16px; }
 .ask p { color: var(--fg-2); white-space: pre-line; }
 .acts { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
-.toasts { position: fixed; z-index: 100; bottom: 22px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.toasts { position: fixed; z-index: 100; bottom: 22px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; transition: bottom .18s; }
+/* 让开底部的批量操作栏 */
+:global(body:has(> .bb) .toasts) { bottom: 78px; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 7px 8px 7px 14px; border-radius: var(--r-3); background: #24231f; color: #f4f2ea; box-shadow: var(--shadow-3); max-width: min(520px, calc(100vw - 24px)); position: relative; overflow: hidden; }
 [data-theme=dark] .toast { background: #3a3933; }
 .error svg:first-child { color: #ff9d8d; }

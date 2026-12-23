@@ -7,7 +7,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import config, derive, events, files, fts, settings
 from .db import engine, read_session, write_session
-from .models import (AuditEntry, AuthFlow, Automation, CustomEmoji, DbProperty, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageText, PageVersion, PasswordReset, Publish, Reminder, Setting, Throttle, User,
+from .models import (Activity, AuditEntry, AuthFlow, Automation, CustomEmoji, DbProperty, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageText, PageVersion, PasswordReset, Publish, Reminder, Setting, Throttle, User,
                      UserSession)
 from .notify import notify
 from .perms import Access
@@ -156,6 +156,9 @@ def expire() -> None:
         keep = settings.get(db, "audit_days")
         if keep:
             db.execute(delete(AuditEntry).where(AuditEntry.created_at < t - keep * DAY))
+        keep = settings.get(db, "activity_days")
+        if keep:
+            db.execute(delete(Activity).where(Activity.created_at < t - keep * DAY))
         db.execute(delete(UserSession).where(UserSession.expires_at < t))
         db.execute(delete(Throttle).where(Throttle.reset_at < t))
         db.execute(delete(AuthFlow).where(AuthFlow.expires_at < t))

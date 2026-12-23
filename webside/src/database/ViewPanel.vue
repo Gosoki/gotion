@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 视图设置：布局、属性、分组、打开方式……一个面板里逐级进入。 */
-import { Archive, ArrowDownUp, ArrowLeft, CalendarPlus, Check, ChevronRight, Copy, Eye, Group as GroupIcon, LayoutTemplate, Link2, ListFilter, ListTree, Lock, PaintBucket, PanelRight, Plus, Rows3, SlidersHorizontal, Trash2, Zap } from '@lucide/vue'
+import { Archive, ArrowDownUp, ArrowLeft, CalendarPlus, Check, ChevronRight, Copy, Eye, Group as GroupIcon, LayoutTemplate, Link2, ListFilter, ListTree, Lock, PaintBucket, PanelRight, PanelTop, Plus, Rows3, SlidersHorizontal, Trash2, Zap } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { COLORS, colorName } from '@/lib/colors'
 import { t } from '@/lib/i18n'
@@ -94,7 +94,7 @@ const canLock = computed(() => can(db.id, 'edit'))
 
     <template v-else-if="at === 'layout'">
       <div class="types"><button v-for="x in TYPES" :key="x" :class="{ on: x === T }" @click="setType(x)"><component :is="VIEW_ICONS[x]" :size="19" :stroke-width="1.6" />{{ viewLabel(x) }}</button></div>
-      <template v-if="T === 'table' || T === 'list'"><button role="switch" :aria-checked="!!(c.wrap)" class="opt" @click="db.set({ wrap: c.wrap ? undefined : true, wraps: undefined })"><span>{{ t('自动换行') }}</span><i class="switch" :class="{ on: c.wrap }" /></button></template>
+      <template v-if="T === 'table'"><button role="switch" :aria-checked="!!(c.wrap)" class="opt" @click="db.set({ wrap: c.wrap ? undefined : true, wraps: undefined })"><span>{{ t('自动换行') }}</span><i class="switch" :class="{ on: c.wrap }" /></button></template>
       <label v-if="T === 'table'" class="opt"><span>{{ t('行高') }}</span><select class="input sm" :value="c.row_height ?? 'short'" @change="db.set({ row_height: val($event) as any })"><option value="short">{{ t('紧凑') }}</option><option value="medium">{{ t('适中') }}</option><option value="tall">{{ t('宽松') }}</option></select></label>
       <template v-if="T === 'gallery' || T === 'board'">
         <label class="opt"><span>{{ t('卡片预览') }}</span><select class="input sm" :value="c.card_cover ?? 'none'" @change="db.set({ card_cover: val($event) === 'none' ? undefined : val($event) })"><option value="none">{{ t('无') }}</option><option value="cover">{{ t('页面封面') }}</option><option value="content">{{ t('页面内容') }}</option><option v-for="p in db.props.value.filter((x) => x.type === 'files')" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
@@ -110,6 +110,7 @@ const canLock = computed(() => can(db.id, 'edit'))
         <button v-if="T === 'calendar'" role="switch" :aria-checked="!c.hide_weekends" class="opt" @click="db.set({ hide_weekends: c.hide_weekends ? undefined : true })"><span>{{ t('显示周末') }}</span><i class="switch" :class="{ on: !c.hide_weekends }" /></button>
       </template>
       <label v-if="T === 'map'" class="opt"><span>{{ t('地点依据') }}</span><select class="input sm" :value="c.place ?? ''" @change="db.set({ place: val($event) })"><option value="" disabled>{{ t('选择…') }}</option><option v-for="p in db.props.value.filter((x) => x.type === 'place')" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
+      <label v-if="s.subitems && ['table', 'list', 'timeline', 'board', 'gallery'].includes(T)" class="opt"><ListTree :size="16" /><span>{{ t('子项') }}</span><select class="input sm" :value="c.sub_show ?? ''" @change="db.set({ sub_show: (val($event) || undefined) as any }, t('子项'))"><option value="">{{ t('按层级显示') }}</option><option value="parents">{{ t('筛选只看上级') }}</option><option value="flat">{{ t('不分层级') }}</option></select></label>
       <button v-if="!['form', 'dashboard'].includes(T)" role="switch" :aria-checked="!!c.archived" class="opt" @click="db.set({ archived: c.archived ? undefined : true })"><Archive :size="16" /><span>{{ t('显示已归档的条目') }}</span><i class="switch" :class="{ on: c.archived }" /></button>
       <label v-if="!['chart', 'form', 'dashboard'].includes(T)" class="opt"><PanelRight :size="16" /><span>{{ t('条目打开方式') }}</span><select class="input sm" :value="c.open_in ?? ''" @change="db.set({ open_in: (val($event) || undefined) as any })"><option value="">{{ t('默认') }}</option><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
     </template>
@@ -149,6 +150,7 @@ const canLock = computed(() => can(db.id, 'edit'))
       <button role="switch" :aria-checked="!!(s.subitems)" class="opt" @click="toggleSub"><ListTree :size="16" /><span>{{ t('子项') }}</span><i class="switch" :class="{ on: s.subitems }" /></button>
       <button role="switch" :aria-checked="!!(s.locked)" v-if="canLock" class="opt" @click="setting({ locked: s.locked ? null : true }); emit('close')"><Lock :size="16" /><span>{{ t('锁定结构') }}</span><i class="switch" :class="{ on: s.locked }" /></button>
       <label class="opt"><PanelRight :size="16" /><span>{{ t('条目默认打开方式') }}</span><select class="input sm" :value="s.open_in ?? 'side'" @change="setting({ open_in: val($event) })"><option v-for="m in modes" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></label>
+      <label class="opt"><PanelTop :size="16" /><span>{{ t('视图标签') }}</span><select class="input sm" :value="s.tabs ?? ''" @change="setting({ tabs: val($event) || null })"><option value="">{{ t('图标和文字') }}</option><option value="text">{{ t('仅文字') }}</option><option value="icon">{{ t('仅图标') }}</option></select></label>
       <button class="opt" @click="panels.importer = { parent_id: db.id }; emit('close')"><LayoutTemplate :size="16" /><span>{{ t('导入 CSV 到此数据库') }}</span></button>
       <button class="opt" @click="download(`/api/pages/${db.id}/export?format=csv`)"><Copy :size="16" /><span>{{ t('导出 CSV') }}</span></button>
     </template>

@@ -27,6 +27,7 @@ import { rowMenu } from './rowMenu'
 import TableRow, { type Col } from './TableRow.vue'
 import ValueEditor from './ValueEditor.vue'
 import { fromClip, fromText, guess, isEditable, limitText, Pool, rawOf, series, setMany, setValue, toText, type Clip } from './values'
+import { useTree } from './tree'
 import { useVirtual } from './virtual'
 
 const props = defineProps<{ comments: Record<string, number> }>()
@@ -104,8 +105,7 @@ const addCol = (e: MouseEvent) => openMenu(e, ADDABLE.map((x): MenuItem => ({ ic
 
 // ── 行：分组与子项拍平成一维 ─────────────────────────────
 interface Item { k: 'group' | 'row' | 'new' | 'calc'; key: string; g?: Group; row?: Page; n: number; depth: number; kids: number; open: boolean; parent?: string }
-const sub = computed(() => { const s = db.page.value?.settings?.subitems; return s && db.d.props.get(s.parent) && !db.d.props.get(s.parent)!.deleted_at ? s : null })
-const opened = ref(new Set<string>())
+const { sub, expand, reveal, walk } = useTree(db)
 const collapsed = computed(() => new Set(c.value.collapsed as string[] | undefined))
 const hasCalc = computed(() => Object.keys(c.value.calc ?? {}).some((k) => db.isShown(k)))
 const items = computed<Item[]>(() => {
@@ -113,12 +113,7 @@ const items = computed<Item[]>(() => {
   let n = 0
   const push = (rows: Page[], g?: Group) => {
     const pre = g ? g.key + ':' : ''
-    if (!sub.value) { for (const row of rows) out.push({ k: 'row', key: pre + row.id, row, g, n: n++, depth: 0, kids: 0, open: false }); return }
-    const have = new Set(rows.map((r) => r.id)), by = new Map<string, Page[]>()
-    for (const r of rows) { const up = (r.props?.[sub.value.parent] as string[] | undefined)?.[0], k = up && have.has(up) && up !== r.id ? up : ''; const a = by.get(k); if (a) a.push(r); else by.set(k, [r]) }
-    const seen = new Set<string>()
-    const walk = (k: string, depth: number) => { for (const row of by.get(k) ?? []) { if (seen.has(row.id)) continue; seen.add(row.id); const kids = by.get(row.id)?.length ?? 0, open = opened.value.has(row.id); out.push({ k: 'row', key: pre + row.id, row, g, n: n++, depth, kids, open }); if (open) { walk(row.id, depth + 1); out.push({ k: 'new', key: `${pre}${row.id}:new`, g, n: -1, depth: depth + 1, kids: 0, open: false, parent: row.id }) } } }
-    walk('', 0)
+    walk(rows, (x) => out.push({ k: 'row', key: pre + x.row.id, g, n: n++, ...x }), (up, depth) => { if (db.writable.value) out.push({ k: 'new', key: `${pre}${up.id}:new`, g, n: -1, depth, kids: 0, open: false, parent: up.id }) })
   }
   const base = { n: -1, depth: 0, kids: 0, open: false }
   if (db.groups.value) for (const g of db.groups.value) {
@@ -142,7 +137,6 @@ watch(() => [c.value.wrap, c.value.wraps, rowH.value], v.forget)
 const calcs = computed(() => { const m = new Map<string, string>(); for (const x of items.value) if (x.k === 'calc') for (const [id, fn] of Object.entries(c.value.calc ?? {})) { const p = db.d.props.get(id); if (p) m.set(x.key + id, showCalc(fn, calc(fn, x.g?.rows ?? db.rows.value, p), p)) } return m })
 const toggleGroup = (g: Group) => db.set({ collapsed: collapsed.value.has(g.key) ? c.value.collapsed!.filter((x: string) => x !== g.key) : [...(c.value.collapsed ?? []), g.key] }, t('折叠分组'))
 const groupMenu = (e: MouseEvent, g: Group) => openMenu(e, [{ icon: EyeOff, label: t('隐藏此组'), run: () => db.set({ group: { ...c.value.group!, hidden: [...(c.value.group!.hidden ?? []), g.key] } }) }, { label: t('全部折叠'), run: () => db.set({ collapsed: db.groups.value!.map((x) => x.key) }) }, { label: t('全部展开'), run: () => db.set({ collapsed: undefined }) }])
-function expand(id: string) { const s = new Set(opened.value); if (s.has(id)) s.delete(id); else s.add(id); opened.value = s }
 
 // ── 选区 ─────────────────────────────────────────────────
 interface Pt { key: string; col: string }
@@ -468,9 +462,9 @@ onBeforeUnmount(() => { stop(); removeEventListener('pointerdown', outside, true
 function context(e: MouseEvent) {
   const tr = (e.target as Element).closest<HTMLElement>('.tr'), x = tr && nav.value[Number(tr.dataset.n)]
   if (!x || (e.target as Element).closest('a')) return
-  openMenu(e, () => rowMenu(db, rec.get(x.row!.id) ?? x.row!, { group: x.g }), { width: 236 })
+  openMenu(e, () => rowMenu(db, rec.get(x.row!.id) ?? x.row!, { group: x.g, reveal }), { width: 236 })
 }
-function gripClick(e: MouseEvent) { const g = (e.target as Element).closest('[data-grip]'); if (g) { const x = nav.value[Number(g.closest<HTMLElement>('.tr')!.dataset.n)]!; openMenu(g, () => rowMenu(db, x.row!, { group: x.g }), { width: 236 }) } else tap(e) }
+function gripClick(e: MouseEvent) { const g = (e.target as Element).closest('[data-grip]'); if (g) { const x = nav.value[Number(g.closest<HTMLElement>('.tr')!.dataset.n)]!; openMenu(g, () => rowMenu(db, x.row!, { group: x.g, reveal }), { width: 236 }) } else tap(e) }
 
 // ── 行选择 ───────────────────────────────────────────────
 const picked = ref(new Set<string>())
@@ -513,7 +507,7 @@ function drop(e: DragEvent) {
   const target = items.value.find((x) => x.key === at.key), g = target?.g, mine = ids.filter((i) => rec.get(i)?.db_id === db.id), foreign = ids.filter((i) => rec.get(i)?.db_id !== db.id && i !== db.id)
   if (!target) return
   const ops: Op[] = []
-  if (at.side === 'inside' && target.k === 'row' && sub.value) { setMany(mine.map((id) => ({ id, p: db.d.props.get(sub.value!.parent)!, v: [target.row!.id] })), [], t('设为子项')); opened.value = new Set([...opened.value, target.row!.id]); return }
+  if (at.side === 'inside' && target.k === 'row' && sub.value) { setMany(mine.map((id) => ({ id, p: db.d.props.get(sub.value!.parent)!, v: [target.row!.id] })), [], t('设为子项')); reveal(target.row!.id); return }
   let lo: string | null = null, hi: string | null = null
   if (target.k === 'row') {
     const l = nav.value.filter((x) => x.g?.key === g?.key && !ids.includes(x.row!.id)), i = l.findIndex((x) => x.key === target.key)

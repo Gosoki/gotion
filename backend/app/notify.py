@@ -2,7 +2,7 @@
 from sqlalchemy import func, select
 
 from . import events
-from .models import Activity, Notification, Subscription
+from .models import Activity, Notification, Page, Subscription
 from .perms import VIEW, Access
 from .util import new_id, now
 
@@ -45,4 +45,5 @@ def activity(db, workspace_id: str, page_id: str, user_id: str | None, type: str
                 last.data = merged
             last.created_at = now()
             return
-    db.add(Activity(id=new_id(), workspace_id=workspace_id, page_id=page_id, user_id=user_id, type=type, data=data, created_at=now()))
+    p = db.get(Page, page_id)
+    db.add(Activity(id=new_id(), workspace_id=workspace_id, page_id=page_id, db_id=(p.db_id or (p.id if p.kind == "database" else None)) if p else None, user_id=user_id, type=type, data=data, created_at=now()))

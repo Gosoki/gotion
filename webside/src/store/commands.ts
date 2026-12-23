@@ -1,5 +1,5 @@
 /** 命令面板里可执行的全部动作。新增功能时在这里登记一条，键盘用户就能用到。 */
-import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, FileText, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
+import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
 import { VIEW_ICONS } from '@/database/icons'
 import { LOCALES, t } from '@/lib/i18n'
 import { download, keyLabel } from '@/lib/util'
@@ -33,7 +33,7 @@ export function commands(): Command[] {
       edit && { id: 'lock', icon: Lock, label: s.locked ? t('解锁页面') : t('锁定页面'), words: 'lock unlock', run: () => set('locked', s.locked ? null : true) },
       edit && { id: 'wide', icon: MoveHorizontal, label: s.full_width ? t('恢复标准宽度') : t('全宽显示'), words: 'full width wide', run: () => set('full_width', s.full_width ? null : true) },
       edit && p.kind === 'page' && { id: 'small', icon: ALargeSmall, label: s.small ? t('标准文字') : t('小号文字'), words: 'small text', run: () => set('small', s.small ? null : true) },
-      p.kind === 'page' && can(id, 'content') && { id: 'history', icon: Clock, label: t('历史版本'), words: 'history version', run: () => { panels.history = id } },
+      can(id, 'content') && { id: 'history', icon: Clock, label: p.kind === 'page' ? t('历史版本') : t('改动记录'), words: 'history version changes gaidong', run: () => { panels.history = id } },
       { id: 'md', icon: Download, label: t('导出 Markdown'), words: 'export markdown', run: () => download(`/api/pages/${id}/export?format=md&subpages=true`) },
       p.kind === 'page' && can(id, 'content') && { id: 'suggest', icon: PencilLine, label: suggesting.has(id) ? t('退出建议模式') : t('建议模式'), hint: keyLabel('mod+alt+s'), words: 'suggest edits track changes jianyi 提案', run: () => toggleSuggesting(id) },
       p.kind === 'page' && { id: 'present', icon: Presentation, label: t('演示'), hint: keyLabel('mod+alt+p'), words: 'present slides yanshi slideshow スライド', run: () => { panels.presenting = id } },
@@ -52,6 +52,7 @@ export function commands(): Command[] {
   if (session.ai) add(t('常用操作'), [{ id: 'ask', icon: Sparkles, label: t('问 AI'), words: 'ask ai question wen 質問', run: () => { panels.ask = '' } }])
   add(t('前往'), [
     { id: 'home', icon: Home, label: t('首页'), words: 'home', run: () => router.push('/') },
+    { id: 'library', icon: Files, label: t('所有页面'), words: 'library all pages', run: () => router.push('/library') },
     { id: 'inbox', icon: Inbox, label: t('收件箱'), hint: keyLabel('alt+i'), words: 'inbox notification', run: () => { panels.inbox = true } },
     { id: 'bin', icon: Trash2, label: t('回收站'), words: 'trash', run: () => { panels.trash = true } },
     { id: 'archived', icon: Archive, label: t('已归档的页面'), words: 'archive guidang', run: () => { panels.trash = 'archive' } },

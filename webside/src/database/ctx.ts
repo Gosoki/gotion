@@ -9,6 +9,7 @@ import { commit } from '@/store/tx'
 import { can, defaultOptions, viewLabel } from '@/store/workspace'
 import type { FilterGroup, FilterRule, Op, Page, Prop, PropType, View, ViewConfig, ViewType } from '@/types'
 import { defaultsFrom, groupRows, hasActive, isGroup, matches, sortRows, viewRows, type Group } from './engine'
+import { withSubs } from './tree'
 
 export interface NewProp { name?: string; config?: any; after?: string; before?: string; show?: boolean }
 export interface NewRow { values?: Record<string, any>; title?: string; group?: Group; subgroup?: Group; after?: Page; before?: Page; top?: boolean; template?: string | null; open?: boolean | OpenMode; parent?: string }
@@ -86,7 +87,8 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
   watch(() => [view.value?.id, config.value.filter, quick.value], () => { if (keep.value.size) keep.value = new Set() })
   const rows = computed(() => {
     const c = config.value, more = o.tile?.rules(d) ?? []
-    const base = viewRows(d, more.length ? { ...c, filter: { and: [...(c.filter ? [c.filter] : []), ...more] } } : c, quick.value)
+    const full = more.length ? { ...c, filter: { and: [...(c.filter ? [c.filter] : []), ...more] } } : c, up = page.value?.settings?.subitems?.parent
+    const base = c.sub_show === 'parents' && up && !d.props.get(up)?.deleted_at ? withSubs(viewRows(d, full, quick.value), viewRows(d, { ...c, filter: undefined }), up) : viewRows(d, full, quick.value)
     if (!keep.value.size) return base
     const have = new Set(base.map((r) => r.id)), extra = [...keep.value].map((i) => rec.get(i)).filter((r): r is Page => !!r && !r.trashed_at && !have.has(r.id))
     return extra.length ? sortRows([...base, ...extra], config.value.sorts, d.props) : base

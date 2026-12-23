@@ -1,7 +1,7 @@
 """记录 → 前端 JSON。省略空字段以压缩体积（万行数据库时差别明显）。"""
 from sqlalchemy import select
 
-from .models import DbProperty, DbView, Page, User
+from .models import Activity, DbProperty, DbView, Page, User
 
 PAGE_COLS = (Page.id, Page.workspace_id, Page.parent_id, Page.db_id, Page.kind, Page.title, Page.icon, Page.cover, Page.props, Page.settings,
              Page.position, Page.teamspace_id, Page.owner_id, Page.inherit, Page.is_template, Page.num, Page.created_by, Page.created_at,
@@ -45,6 +45,12 @@ def prop(p: DbProperty) -> dict:
 
 def view(v: DbView) -> dict:
     return {"id": v.id, "database_id": v.database_id, "host_id": v.host_id, "name": v.name, "type": v.type, "config": v.config or {}, "position": v.position}
+
+
+def activity(x: Activity, hide: set[str]) -> dict | None:
+    """hide 是这个人看不到的列；属性改动里只剩隐藏列时整条不给。"""
+    data = {k: v for k, v in x.data.items() if k not in hide} if x.type == "props" else x.data
+    return None if x.type == "props" and not data else {"id": x.id, "type": x.type, "user_id": x.user_id, "data": data, "created_at": x.created_at}
 
 
 def pages_where(db, *where, order=None, limit=None) -> list[dict]:

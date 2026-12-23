@@ -208,7 +208,7 @@ class Hub:
         for c in targets:
             groups.setdefault(hide[c.user_id], []).append(c)
         for cols, cs in groups.items():
-            if cols:
+            if cols and payload.get("prop") not in cols:  # 讨论挂在隐藏的列上：整条不发
                 cut = {k: [{**p, "props": {a: b for a, b in p["props"].items() if a not in cols}} if p.get("props") else p for p in v] if k == "pages"
                        else [p for p in v if p["id"] not in cols] if k == "props" else v for k, v in payload.items()}
                 await self._dispatch_filtered(topic, cut, cs)
