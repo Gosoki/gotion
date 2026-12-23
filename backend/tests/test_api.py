@@ -247,6 +247,81 @@ def test_relation_mirror(owner):
     assert all(x.get("deleted_at") for x in owner.get(f"/databases/{b}")["props"] if x["id"] == "proj")
 
 
+def _paired(owner, limit=None):
+    """任务.proj（可限一项）与 项目.tasks 双向关联。"""
+    a, b = owner.database("项目"), owner.database("任务")
+    owner.tx({"op": "prop.create", "database_id": a, "id": "tasks", "name": "任务", "type": "relation", "config": {"database_id": b, "mirror_id": "proj"}},
+             {"op": "prop.create", "database_id": b, "id": "proj", "name": "项目", "type": "relation", "config": {"database_id": a, "mirror_id": "tasks", **({"limit": limit} if limit else {})}})
+    return a, b
+
+
+def test_trashed_links_survive_edits(owner):
+    a, b = _paired(owner)
+    owner.tx({"op": "prop.create", "database_id": a, "id": "free", "name": "自由链接", "type": "page_ref"})
+    p, t1, t2 = row(owner, a, "P"), row(owner, b, "T1"), row(owner, b, "T2")
+    owner.tx({"op": "page.props", "id": p, "set": {"tasks": [t1], "free": [t1]}}, {"op": "page.trash", "id": t1})
+    owner.tx({"op": "page.props", "id": p, "set": {"tasks": [t2], "free": None}})  # 格子里看不见 t1，改的人不知道它在
+    owner.tx({"op": "page.restore", "id": t1})
+    got = rows(owner, a)[p]["props"]
+    assert set(got["tasks"]) == {t1, t2} and got["free"] == [t1] and rows(owner, b)[t1]["props"]["proj"] == [p]
+    owner.tx({"op": "page.props", "id": p, "set": {"tasks": [t2], "free": None}})  # 看得见的，去掉就是去掉
+    assert rows(owner, a)[p]["props"] == {"tasks": [t2]}
+
+
+def test_single_link_moves_instead_of_doubling(owner):
+    a, b = _paired(owner, 1)
+    p1, p2, t = row(owner, a, "P1"), row(owner, a, "P2"), row(owner, b, "T")
+    owner.tx({"op": "page.props", "id": p1, "set": {"tasks": [t]}})
+    owner.tx({"op": "page.props", "id": p2, "set": {"tasks": [t]}})
+    assert rows(owner, b)[t]["props"]["proj"] == [p2] and "tasks" not in rows(owner, a)[p1].get("props", {})
+    c, u = new_id(), new_id()
+    owner.tx({"op": "page.duplicate", "id": p2, "new_id": c}, {"op": "page.duplicate", "id": t, "new_id": u})
+    assert "tasks" not in rows(owner, a)[c].get("props", {})  # 任务还归原来的项目
+    assert rows(owner, b)[u]["props"]["proj"] == [p2] and set(rows(owner, a)[p2]["props"]["tasks"]) == {t, u}
+
+
+def test_two_way_can_be_switched_on_and_off(owner):
+    b = owner.database("项目")
+    a = owner.database("任务", [{"id": "p", "name": "项目", "type": "relation", "config": {"database_id": b}}])
+    x = row(owner, b, "甲")
+    t = row(owner, a, "活", p=[x])
+    owner.tx({"op": "prop.create", "database_id": b, "id": "m", "name": "任务", "type": "relation", "config": {"database_id": a, "mirror_id": "p"}},
+             {"op": "prop.update", "database_id": a, "id": "p", "set": {"config": {"mirror_id": "m"}}})
+    assert rows(owner, b)[x]["props"]["m"] == [t]  # 之前的关联补过去
+    owner.tx({"op": "prop.update", "database_id": a, "id": "p", "set": {"config": {"mirror_id": None}}}, {"op": "prop.delete", "database_id": b, "id": "m"})
+    live = {d: {s["id"] for s in owner.get(f"/databases/{d}")["props"] if not s.get("deleted_at")} for d in (a, b)}
+    assert "p" in live[a] and "m" not in live[b] and rows(owner, a)[t]["props"]["p"] == [x]
+
+
+def test_move_out_and_back_keeps_pair(owner):
+    a, b = _paired(owner)
+    home, p, t = owner.page("外面"), row(owner, a, "P"), row(owner, b, "T")
+    owner.tx({"op": "page.props", "id": t, "set": {"proj": [p]}})
+    owner.tx({"op": "page.move", "id": t, "parent_id": home})
+    assert "tasks" not in rows(owner, a)[p].get("props", {})
+    owner.tx({"op": "page.move", "id": t, "db_id": b})
+    assert rows(owner, a)[p]["props"]["tasks"] == [t] and rows(owner, b)[t]["props"]["proj"] == [p]
+
+
+def test_removed_option_returns_in_place(owner):
+    d = owner.database("标签", [{"id": "g", "name": "标签", "type": "multi_select", "config": {"options": [{"id": "x", "name": "X"}, {"id": "y", "name": "Y"}]}}])
+    r = row(owner, d, "1", g=["x", "y"])
+    back = owner.tx({"op": "prop.options", "database_id": d, "id": "g", "remove": ["x"]})["previous"][0]["restore"]
+    owner.tx({"op": "prop.options", "database_id": d, "id": "g", "upsert": [{"id": "x", "name": "X"}], "order": ["x", "y"], "restore": back})
+    assert rows(owner, d)[r]["props"]["g"] == ["x", "y"]
+
+
+def test_copied_rollup_follows_copied_table(owner):
+    top = owner.page("模板")
+    src = owner.database("素材", parent_id=top)
+    d = owner.database("项目", [{"id": "l", "name": "链接", "type": "page_ref"}, {"id": "n", "name": "数量", "type": "rollup", "config": {"relation_prop": "l", "target_db": src, "target_prop": "title", "fn": "count"}}], parent_id=top)
+    nid = new_id()
+    owner.tx({"op": "page.duplicate", "id": top, "new_id": nid})
+    kids = {p["title"]: p["id"] for p in owner.boot()["pages"] if p["parent_id"] == nid}
+    conf = next(s for s in owner.get(f"/databases/{kids['项目']}")["props"] if s["id"] == "n")["config"]
+    assert conf["target_db"] == kids["素材"] and d != kids["项目"]
+
+
 def test_convert_and_undo(owner):
     d = owner.database("转换", [{"id": "x", "name": "x", "type": "text"}])
     r1, r2 = row(owner, d, "1", x="12.5"), row(owner, d, "2", x="abc")
@@ -981,6 +1056,18 @@ def test_merge_rows(owner):
     owner.tx({"op": "page.merge", "id": c1, "from": [c2, c3]})
     owner.tx({"op": "page.unmerge", "id": c1, "from": [c2, c3]})
     assert page(c1).get("props", {}) == {} and page(c2)["props"] == {"tel": "9"}
+
+
+def test_backlinks_quote_the_sentence(owner):
+    d = owner.database("书", [{"id": "note", "name": "笔记", "type": "text"}])
+    a = owner.page("沙丘")
+    say = lambda *c: {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "别的一段"}]}, {"type": "bulletList", "content": [{"type": "listItem", "content": [{"type": "paragraph", "content": list(c)}]}]}]}  # noqa: E731
+    to = {"type": "mention", "attrs": {"kind": "page", "id": a, "label": "旧名"}}
+    body = owner.page("日记", content=say({"type": "text", "text": "昨晚读完了"}, to, {"type": "text", "text": "，很过瘾"}))
+    bare = owner.page("清单", content=say(to))
+    cell = row(owner, d, "读书会", note=f"下次聊[[{a}]]的结尾")
+    got = {x["page"]["id"]: x.get("text") for x in owner.get(f"/pages/{a}/backlinks")}
+    assert got == {body: ["昨晚读完了", "沙丘", "，很过瘾"], bare: None, cell: ["下次聊", "沙丘", "的结尾"]}
 
 
 def test_backlinks(owner):

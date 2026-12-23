@@ -47,6 +47,7 @@ export function commands(): Command[] {
     ])
   }
   add(t('新建'), [
+    { id: 'capture', icon: PencilLine, label: t('随手记一条'), hint: keyLabel('mod+alt+n'), words: 'quick capture note suishouji メモ', run: () => { panels.capture = true } },
     { id: 'new', icon: FilePlus2, label: t('新页面'), hint: keyLabel('alt+n'), words: 'new page create', run: () => openPage(createPage()) },
     p && p.kind === 'page' && can(id, 'edit') && { id: 'sub', icon: FilePlus2, label: t('在当前页面下新建子页面'), words: 'subpage child', run: () => openPage(createPage({ parent_id: id })) },
     ...(['table', 'board', 'calendar', 'timeline', 'gallery', 'list'] as ViewType[]).map((v) => ({ id: 'new-' + v, icon: VIEW_ICONS[v], label: t('新建数据库：{view}', { view: viewLabel(v) }), words: `new database ${v}`, run: () => { const o = databaseOp({ view: v }); void commit(o, { label: t('新建数据库') }); openPage(o.id) } })),

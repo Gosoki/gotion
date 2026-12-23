@@ -397,6 +397,9 @@ def page_viewers(pid: str, db: Db, user: CurUser):
     return [{"user_id": v.user_id, "visited_at": v.visited_at, "count": v.count} for v, s in rows if v.user_id == user.id or not (s or {}).get("hide_visits")]
 
 
+MENTIONS = 50  # 一次最多列出多少处
+
+
 @router.get("/pages/{pid}/backlinks")
 def backlinks(pid: str, db: Db, user: CurUser):
     a = Access(db, user.id)
@@ -410,16 +413,24 @@ def backlinks(pid: str, db: Db, user: CurUser):
     schemas: dict[str, dict] = {}
     for s in db.scalars(select(DbProperty).where(DbProperty.database_id.in_({p["db_id"] for p in pages if p.get("db_id")}), DbProperty.deleted_at.is_(None))):
         schemas.setdefault(s.database_id, {})[s.id] = s
-    out = []
+    out, title = [], db.scalar(select(Page.title).where(Page.id == pid)) or ""
+    quote = lambda x, y: ["…" * (len(x) > 40) + x[-40:], title, y[:80] + "…" * (len(y) > 80)] if (x + y).strip() else None  # noqa: E731
+    first = [p["id"] for p in pages if "page" in kinds[p["id"]]][:MENTIONS]  # 要解开正文才知道写在哪句话里，只看最近改过的这些
+    docs: dict[str, list[str]] = {}
+    for d, i in db.execute(select(Doc.id, Doc.page_id).where(Doc.page_id.in_(first)).order_by(Doc.id != Doc.page_id)):
+        docs.setdefault(i, []).append(d)
     for p in pages:
         sc = schemas.get(p.get("db_id"), {})
         via = [sc[k].name for k, v in (p.get("props") or {}).items() if k in sc and pid in link_ids({k: v}, sc)]
         if via or "page" in kinds[p["id"]]:  # 只剩已删除的属性在引用，就不算
-            out.append({"page": p, "via": via})
+            cell = next((v for k, v in (p.get("props") or {}).items() if k in sc and sc[k].type == "text" and f"[[{pid}" in str(v)), None)
+            text = quote(*(LINK.sub(" ", x) for x in cell.split(f"[[{pid}]]", 1))) if cell and f"[[{pid}]]" in cell else None
+            for d in docs.get(p["id"], ()) if not text else ():
+                if (s := ydoc.load_state(db, d)) and pid.encode() in s and (hit := ydoc.around(ydoc.to_json(s), pid)):
+                    text = quote(*hit)
+                    break
+            out.append({"page": p, "via": via, **({"text": text} if text else {})})
     return fast(out)
-
-
-MENTIONS = 50  # 一次最多列出多少处
 
 
 @router.get("/pages/{pid}/mentions")

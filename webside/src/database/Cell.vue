@@ -13,13 +13,13 @@ import { thumb } from '@/store/files'
 import { openPage } from '@/store/nav'
 import { backlinksOf } from '@/store/backlinks'
 import { mapLink } from '@/store/places'
-import { dbs, isLocked, member } from '@/store/records'
+import { isLocked, member } from '@/store/records'
 import { page, pageTitle } from '@/store/workspace'
 import type { Page, Prop } from '@/types'
 import Avatar from '@/ui/Avatar.vue'
 import PageIcon from '@/ui/PageIcon.vue'
 import ButtonCell from './ButtonCell.vue'
-import { display, formatNumber, optionOf, options, showCalc, showVal, uniqueId, valueOf } from './engine'
+import { display, formatNumber, optionOf, options, rollupTarget, showCalc, showVal, uniqueId, valueOf } from './engine'
 import { isDate, text, type FPage, type FPerson, type FStyled, type Val } from './formula/run'
 import { plain } from './links'
 import OptionTag from './OptionTag.vue'
@@ -39,7 +39,7 @@ const people = computed(() => (T.value === 'created_by' ? [p.row.created_by] : T
 const pages = computed(() => (T.value === 'backlinks' ? backlinksOf(p.row) : T.value === 'relation' || T.value === 'page_ref' ? ((raw.value ?? []) as string[]) : []).map((id) => ({ id, p: page(id) })).filter((x) => x.p !== null && !x.p?.trashed_at))
 const files = computed(() => (T.value === 'files' ? ((raw.value ?? []) as { name: string; url: string; mime?: string }[]) : []))
 const isImg = (f: { url: string; mime?: string }) => f.mime?.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg)(\?|$)/i.test(f.url)
-const target = computed(() => { if (T.value !== 'rollup') return undefined; const rel = dbs.get(p.prop.database_id)?.props.get(p.prop.config.relation_prop); return rel && dbs.get(rel.config.database_id)?.props.get(p.prop.config.target_prop) })
+const target = computed(() => { if (T.value !== 'rollup') return undefined; return rollupTarget(p.prop)?.target })
 const tagOf = (name: Val) => target.value && ['select', 'status', 'multi_select'].includes(target.value.type) ? options(target.value).find((o) => o.name === name) : undefined
 const list = computed(() => (Array.isArray(calc.value.v) ? calc.value.v : null))
 const kind = (v: Val) => (v && typeof v === 'object' && !Array.isArray(v) ? v.$ : typeof v)

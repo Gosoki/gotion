@@ -146,6 +146,19 @@ def walk(node: dict) -> Iterator[dict]:
         yield from walk(c)
 
 
+def around(node: dict, page_id: str) -> tuple[str, str] | None:
+    """正文里第一处链接到 page_id 的地方，同一段里前后写了什么。"""
+    if not any(n.get("type") in ("text", "mention") for n in node.get("content") or ()):
+        return next((x for c in node.get("content") or () if (x := around(c, page_id))), None)
+    parts, at = [], None
+    for n in node["content"]:
+        a = n.get("attrs") or {}
+        if at is None and (n.get("type") == "mention" and a.get("id") == page_id or any(m.get("type") == "link" and f"/p/{page_id}" in str((m.get("attrs") or {}).get("href")) for m in n.get("marks") or ())):
+            at = len(parts)
+        parts.append(n.get("text") or str(a.get("label") or "") if n.get("type") in ("text", "mention") else " ")
+    return None if at is None else ("".join(parts[:at]), "".join(parts[at + 1:]))
+
+
 def map_attrs(node: dict, fn: Callable[[str, dict], dict]) -> dict:
     """深拷贝并改写每个节点的 attrs。"""
     out = dict(node)

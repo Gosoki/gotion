@@ -11,7 +11,7 @@ import { session } from '@/store/session'
 import { prefs } from '@/store/ui'
 import { loadDatabase, page, pageTitle } from '@/store/workspace'
 import type { FilterGroup, FilterNode, FilterRule, Option, Page, Prop, PropType, SortRule, ViewConfig } from '@/types'
-import { plain } from './links'
+import { plain, TOKEN } from './links'
 import { isDate, isEmpty, mkDate, num, run, text, toDate, truthy, type FDate, type FPage, type Val } from './formula/run'
 
 // ── 取值 ─────────────────────────────────────────────────
@@ -74,14 +74,28 @@ export function formula(row: Page, p: Prop): Val {
     })
   } finally { depth-- }
 }
+/** 能拿来汇总的列：固定关联、自由链接、反向链接，以及写着 [[链接]] 的文本。 */
+export const LINKS: PropType[] = ['relation', 'page_ref', 'backlinks', 'text']
+export function linkIds(row: Page, p: Prop): string[] {
+  if (p.type === 'backlinks') return backlinksOf(row)
+  const v = row.props?.[p.id]
+  return p.type === 'text' ? [...new Set([...String(v ?? '').matchAll(TOKEN)].map((m) => m[1]!))] : ((v ?? []) as string[])
+}
+/** 汇总看哪张表的哪一列。固定关联只有一张表；别的链接可能指向好几张，由 target_db 选定，没选就全都算，这时只看得到标题。 */
+export function rollupTarget(p: Prop): { rel: Prop; from: string | null; target: Prop } | null {
+  const d = dbs.get(p.database_id), rel = d?.props.get(p.config.relation_prop)
+  if (!rel || !LINKS.includes(rel.type)) return null
+  const from = ((rel.type === 'relation' ? rel.config.database_id : p.config.target_db) as string | undefined) ?? null
+  const target = from ? ensureDb(from)?.props.get(p.config.target_prop) : [...d!.props.values()].find((x) => x.type === 'title')
+  return target ? { rel, from, target } : null
+}
 export function rollup(row: Page, p: Prop): Val {
-  const d = dbs.get(row.db_id!), rel = d?.props.get(p.config.relation_prop)
-  if (!rel || depth > 12) return null
-  const other = ensureDb(rel.config.database_id), target = other?.props.get(p.config.target_prop)
-  if (!target) return null
+  const look = depth > 12 ? null : rollupTarget(p)
+  if (!look) return null
+  const { rel, from, target } = look
   depth++
   try {
-    const rows = ((row.props?.[rel.id] ?? []) as string[]).map((id) => page(id)).filter((x): x is Page => !!x && !x.trashed_at)
+    const rows = linkIds(row, rel).map((id) => page(id)).filter((x): x is Page => !!x && !x.trashed_at && (!from || x.db_id === from))
     const fn = (p.config.fn as string) ?? 'show_original'
     if (fn === 'show_original' || fn === 'show_unique') {
       const all = rows.flatMap((r) => { const v = valueOf(r, target); return isEmpty(v) ? [] : Array.isArray(v) ? v : [v] })
@@ -183,7 +197,7 @@ export function withinRange(v: { dir: 'past' | 'this' | 'next'; n?: number; unit
 }
 /** 筛选条件里还没填值的规则不参与计算，边填边看结果时列表不会突然清空 */
 export const isActive = (r: FilterRule) => NO_VALUE.has(r.op) || (r.value !== undefined && r.value !== null && r.value !== '' && !(Array.isArray(r.value) && !r.value.length))
-const ids = (row: Page, p: Prop): string[] => (p.type === 'created_by' ? [row.created_by] : p.type === 'updated_by' ? [row.updated_by] : p.type === 'backlinks' ? backlinksOf(row) : ((row.props?.[p.id] ?? []) as string[]))
+const ids = (row: Page, p: Prop): string[] => (p.type === 'created_by' ? [row.created_by] : p.type === 'updated_by' ? [row.updated_by] : p.type === 'backlinks' ? backlinksOf(row) : ((row.props?.[p.id] ?? []) as string[]).filter((i) => !rec.get(i)?.trashed_at))
 function test(row: Page, p: Prop, r: FilterRule): boolean {
   const k = kindOf(p), raw = row.props?.[p.id]
   if (k === 'select') {

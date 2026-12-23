@@ -419,7 +419,7 @@ class Tx:
         self.touch(p)  # 放在前面：中途查询会触发落库，后标记的话同一行要更新两遍
         self._set_props(p, op.get("set") or {})
 
-    def _set_props(self, p: Page, patch: dict, record: bool = True, checked: bool = True) -> None:
+    def _set_props(self, p: Page, patch: dict, record: bool = True, checked: bool = True, exact: bool = False) -> None:
         schema = self.schema(p.db_id)
         limits = self.access.limits(p.db_id) if checked and p.db_id != self.trusted else {}
         props, diff = dict(p.props or {}), {}
@@ -429,6 +429,8 @@ class Tx:
                 raise bad("unknown_property", pid)
             v = clean(prop.type, raw, prop.config)
             old = props.get(pid)
+            if old and not exact and prop.type in ("relation", "page_ref") and (prop.config or {}).get("limit") != 1:
+                v = self._keep_trashed(old, v or []) or None
             if old == v:
                 continue
             if pid in limits:
@@ -459,6 +461,12 @@ class Tx:
             if not p.is_template:
                 self.triggers.append(("prop_changed", p, diff))
 
+    def _keep_trashed(self, old: list, new: list) -> list:
+        """链接着的条目在回收站里时，格子里看不见它：改这一格不该顺手把它丢掉，恢复以后链接还在。"""
+        gone = [i for i in old if i not in new]
+        self.prefetch(gone)
+        return new + [i for i in gone if (t := self._pages.get(i)) is not None and t.trashed_at]
+
     def _sync_mirror(self, p: Page, prop: DbProperty, old: list, new: list, checked: bool = True) -> None:
         """双向关联：同步对方那一列。按模板新建、按钮动作写的是能改结构的人配好的值，不受对面的列限制（checked=False）。
 
@@ -472,12 +480,20 @@ class Tx:
             return
         added, removed = set(new) - set(old), set(old) - set(new)
         self.prefetch(added | removed)
+        single = (back.config or {}).get("limit") == 1
         for tid in added | removed:
             t = self._pages.get(tid)
             if t is None or t.db_id != target_db or t.workspace_id != self.ws or (tid in added and self.access.role(tid) < VIEW):
                 continue
             cur = list((t.props or {}).get(mirror) or [])
             if tid in added and p.id not in cur:
+                if single and cur:  # 对面只能选一项：归到这边，就从原来那边移走
+                    self.prefetch(cur)
+                    for o in filter(None, map(self._pages.get, cur)):
+                        left = [x for x in (o.props or {}).get(prop.id) or [] if x != tid]
+                        o.props = {**{k: x for k, x in (o.props or {}).items() if k != prop.id}, **({prop.id: left} if left else {})}
+                        self.touch(o)
+                    cur = []
                 cur.append(p.id)
             elif tid in removed and p.id in cur:
                 cur.remove(p.id)
@@ -599,7 +615,11 @@ class Tx:
                 if v is not None:
                     out[t.id] = v
         else:
-            out = {k: v for k, v in old_values.items() if k in self.schema(new_db) and k not in limits}
+            schema = self.schema(new_db)
+            out = {k: v for k, v in old_values.items() if k in schema and k not in limits}
+            for k, v in out.items():  # 移出去时对面解除了关联，移回来要接上
+                if schema[k].type == "relation":
+                    self._sync_mirror(p, schema[k], [], v)
         p.props = out
 
     def page_trash(self, op: dict) -> None:
@@ -765,6 +785,7 @@ class Tx:
         dbs = {p.id for p in order if p.kind == "database"}
         schemas = {d: [s for s in db.scalars(select(DbProperty).where(DbProperty.database_id == d, DbProperty.deleted_at.is_(None))) if s.id not in self.access.hidden(d)] for d in dbs}
         out: dict[str, Page] = {}
+        twins: list[tuple[Page, DbProperty]] = []
         for p in order:
             is_root = p.id in root_ids
             place = dest if is_root else dict(parent_id=mapping.get(p.parent_id), db_id=mapping.get(p.db_id) if p.db_id else None, teamspace_id=None, owner_id=None)
@@ -781,6 +802,14 @@ class Tx:
             for k, kind in rel.items():
                 if props.get(k):
                     props[k] = [mapping.get(x, x) for x in props[k]] if kind != "text" else LINK.sub(lambda m: f"[[{mapping.get(m[1], m[1])}]]", props[k])
+            pairs = []
+            if is_root and p.db_id and p.db_id not in dbs:  # 在原来的表里多一条：双向关联的对面也要登记上
+                for s in [s for s in self.schema(p.db_id).values() if s.type == "relation" and props.get(s.id)]:
+                    m = self._mirror_of(s, False)
+                    if m is not None and ((m.config or {}).get("limit") == 1 or m.id in self.access.limits(m.database_id)):
+                        del props[s.id]  # 对面只能归一条（还是归原来那条），或者轮不到这个人改
+                    elif m is not None:
+                        pairs.append(s)
             num = p.num
             if is_root and p.db_id:
                 host = self._pages.get(p.db_id) or db.get(Page, p.db_id)
@@ -792,12 +821,17 @@ class Tx:
             db.add(n)
             out[p.id] = n
             self._pages[n.id] = n
+            twins += [(n, s) for s in pairs]
         db.flush()
         self.access.invalidate(mapping.values())
+        for n, s in twins:
+            self._sync_mirror(n, s, [], n.props.get(s.id) or [])
         for d in dbs:
             nd = mapping[d]
             for s in schemas[d]:
                 cfg = dict(s.config or {})
+                if cfg.get("target_db") in mapping:  # 汇总自由链接时选定的那张表
+                    cfg["target_db"] = mapping[cfg["target_db"]]
                 if s.type == "relation":
                     if cfg.get("database_id") in mapping:
                         cfg["database_id"] = mapping[cfg["database_id"]]
@@ -887,20 +921,52 @@ class Tx:
     def _pair(self, p: DbProperty) -> None:
         """刚配成双向关联：两边内容相同，按限制更严的那边统一。"""
         m = self._mirror_of(p, False)
-        if m is None or (m.config or {}).get("mirror_id") != p.id or (m.config or {}).get("database_id") != p.database_id:
+        if m is None:
             return
+        self._fill_pair(p, m)
         a, b = p.config.get("restrict"), m.config.get("restrict")
         mode = "hidden" if "hidden" in (a, b) else a or b
         if mode and a != b:
             p.config = _merge(p.config, {"restrict": mode})
             self._relimit(p, b)
 
+    def _fill_pair(self, p: DbProperty, m: DbProperty) -> None:
+        """之前单向攒下的关联补到对面去。哪一边只能选一项，就只认先遇到的那条。"""
+        if p is m:
+            return
+        self.db.flush()
+        sides = {}
+        for s in (p, m):
+            sides[s.id] = {r.id: r for r in self.db.scalars(_locked(select(Page).where(Page.db_id == s.database_id).order_by(Page.id)))}
+        old = {s.id: {i: v for i, r in sides[s.id].items() if (v := (r.props or {}).get(s.id))} for s in (p, m)}
+        one, new = {s.id: (s.config or {}).get("limit") == 1 for s in (p, m)}, {p.id: {}, m.id: {}}
+        for a, b in dict.fromkeys([*((a, b) for a, v in old[p.id].items() for b in v), *((a, b) for b, v in old[m.id].items() for a in v)]):
+            if a not in sides[p.id] or b not in sides[m.id]:
+                if a in sides[p.id]:
+                    new[p.id].setdefault(a, []).append(b)
+                continue
+            x, y = new[p.id].setdefault(a, []), new[m.id].setdefault(b, [])
+            if not (one[p.id] and x or one[m.id] and y):
+                x.append(b)
+                y.append(a)
+        changed = False
+        for s in (p, m):
+            for i in old[s.id].keys() | new[s.id].keys():
+                v = new[s.id].get(i)
+                if (v or None) != old[s.id].get(i):
+                    r, changed = sides[s.id][i], True
+                    r.props = {**{k: x for k, x in (r.props or {}).items() if k != s.id}, **({s.id: v} if v else {})}
+        if changed:
+            for s in (p, m):
+                self.reload.add(s.database_id)
+                self._relink(s)
+
     def _relimit(self, p: DbProperty, was: str | None) -> None:
         """列限制变了：双向关联的另一边存着同样的内容，一起改；搜索与反向链接重算，所有人重新加载。"""
         mode, m = p.config.get("restrict"), self._mirror_of(p)
         if mode == "hidden" and m is None:
             back = self._mirror_of(p, False)
-            if back is not None and (back.config or {}).get("mirror_id") == p.id and (back.config or {}).get("restrict") != "hidden":
+            if back is not None and (back.config or {}).get("restrict") != "hidden":
                 raise ApiError(403, "mirror_forbidden", back.name)  # 只藏一边，从对面那张表照样看得到
         if m:
             m.config = _merge(m.config, {"restrict": mode})
@@ -936,7 +1002,7 @@ class Tx:
             nv = [x for x in v if x not in gone] if isinstance(v, list) else None if v in gone else v
             if row.id in restore:
                 back = restore[row.id]
-                nv = [*(nv or []), *(x for x in back if x not in (nv or []))] if isinstance(back, list) else nv or back
+                nv = [*back, *(x for x in nv or [] if x not in back)] if isinstance(back, list) else nv or back
                 nv = clean(p.type, nv, p.config)
             if (nv or None) == v:
                 continue
@@ -1029,7 +1095,9 @@ class Tx:
             return None
         if mine and self.access.role(cfg["database_id"]) < EDIT:
             return None
-        return self.schema(cfg["database_id"]).get(cfg["mirror_id"])
+        m = self.schema(cfg["database_id"]).get(cfg["mirror_id"])
+        # 互相指认才算一对：一边已经解除的话，删掉这一列不能带走那一列
+        return m if m is not None and (m.config or {}).get("mirror_id") == p.id and (m.config or {}).get("database_id") == p.database_id else None
 
     def prop_delete(self, op: dict) -> None:
         p = self._prop(op)

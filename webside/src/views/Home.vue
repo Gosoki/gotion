@@ -5,6 +5,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { get } from '@/lib/api'
 import { ago, diffDays, fmt, formatDate, formatStamp, parseDate } from '@/lib/dates'
 import { t } from '@/lib/i18n'
+import CaptureBox from '@/layout/CaptureBox.vue'
 import { coverStyle } from '@/page/covers'
 import { thumb } from '@/store/files'
 import { clickMode, openPage } from '@/store/nav'
@@ -58,6 +59,7 @@ const empty = computed(() => recents.value.length < 2 && !tasks.value.length)
     <div class="tb"><button v-if="isMobile" class="icon-btn" :aria-label="t('打开侧边栏')" @click="panels.sidebarMobile = true"><MenuIcon :size="19" /></button><button v-else-if="!prefs.sidebarOpen" class="icon-btn" :aria-label="t('展开侧边栏')" @click="prefs.sidebarOpen = true"><PanelLeft :size="17" /></button></div>
     <main>
       <header><h1>{{ hello }}</h1><p>{{ fmt(new Date(), { month: 'long', day: 'numeric', weekday: 'long' }) }}</p></header>
+      <CaptureBox class="jot" />
       <div class="qa"><button @click="openPage(createPage())"><FilePlus2 :size="17" />{{ t('新页面') }}</button><button @click="newDb"><Database :size="17" />{{ t('新数据库') }}</button><button @click="panels.templates = {}"><LayoutTemplate :size="17" />{{ t('从模板开始') }}</button><button @click="panels.importer = {}"><Upload :size="17" />{{ t('导入') }}</button></div>
       <section v-if="recents.length"><h2>{{ t('最近访问') }}</h2>
         <div class="cards"><button v-for="{ p, at } in recents" :key="p.id" class="card" @click="openPage(p.id, clickMode($event))" @contextmenu="openMenu($event, () => pageMenu(p.id))"><span class="cv" :class="{ none: !p.cover }" :style="p.cover ? coverStyle(/^[gp]:/.test(p.cover) ? p.cover : thumb(p.cover, 260), p.settings?.cover_pos) : undefined" /><span class="ic"><PageIcon :icon="p.icon" :kind="p.kind" :size="26" /></span><b>{{ pageTitle(p) }}</b><small>{{ ago(at) }}</small></button></div>
@@ -80,7 +82,7 @@ const empty = computed(() => recents.value.length < 2 && !tasks.value.length)
 
 <style scoped>
 .home { height: 100%; background: var(--bg); } .tb { height: 46px; padding: 9px 10px; position: absolute; } main { max-width: 1060px; margin: 0 auto; padding: 72px 48px 80px; } h1 { font-size: 30px; font-weight: 700; letter-spacing: -.02em; } header p { color: var(--fg-3); margin-top: 3px; font-size: 15px; }
-.qa { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 34px; } .qa button { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: var(--r-3); border: 1px solid var(--line-2); font-weight: 500; transition: background .12s; } .qa button:hover { background: var(--bg-soft); } .qa svg { color: var(--accent-text); }
+.jot { margin-top: 22px; } .qa { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 34px; } .qa button { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: var(--r-3); border: 1px solid var(--line-2); font-weight: 500; transition: background .12s; } .qa button:hover { background: var(--bg-soft); } .qa svg { color: var(--accent-text); }
 section { margin-bottom: 36px; } h2 { font-size: 13px; font-weight: 600; color: var(--fg-3); margin-bottom: 11px; display: flex; gap: 7px; } h2 small { font-weight: 500; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 13px; } .cards .card:nth-child(n + 6) { display: none; } @media (min-width: 1500px) { .cards .card:nth-child(n + 6) { display: block; } } .card { position: relative; height: 142px; border-radius: var(--r-3); box-shadow: 0 0 0 1px var(--line); overflow: hidden; padding: 62px 13px 0; transition: box-shadow .15s, transform .15s var(--ease); } .card:hover { box-shadow: var(--shadow-2); transform: translateY(-1px); } .cv { position: absolute; inset: 0 0 auto; height: 46px; } .cv.none { background: var(--bg-soft); } .ic { position: absolute; top: 31px; left: 12px; } .card b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 550; line-height: 1.4; min-height: 40px; } .card small { position: absolute; left: 13px; bottom: 11px; color: var(--fg-3); font-size: 12px; }
 .cols { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 44px; } h3 { font-size: 12.5px; font-weight: 600; color: var(--fg-2); margin: 14px 0 3px; } h3.late, .du.late { color: var(--danger); }

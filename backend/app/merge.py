@@ -107,6 +107,7 @@ def merge(tx, keep: Page, gone: Page) -> None:
     keep.title, keep.icon, keep.cover = keep.title or gone.title, keep.icon or gone.icon, keep.cover or gone.cover
     log["new"] = {"title": keep.title, "icon": keep.icon, "cover": keep.cover}
     tx.to_index.add(keep.id)
+    log["links"] = {k: other[k] for k, s in tx.schema(keep.db_id).items() if s.type == "relation" and other.get(k) and not s.deleted_at}
     tx.quiet = True  # 人员早就在另一条上了，不再通知一遍
     tx._set_props(keep, patch)
     tx.quiet = False
@@ -181,6 +182,20 @@ def _relink(tx, pages: set[str], old: str, new: str, back: bool = False) -> list
     return out
 
 
+def _give_back(tx, gone: Page, links: dict) -> None:
+    """对面只能选一项的关联，合并时归了保留的那条；拆开时还回来。期间又改归别处的不抢。"""
+    for k, ids in links.items():
+        s = tx.schema(gone.db_id).get(k)
+        m = tx._mirror_of(s, False) if s is not None and not s.deleted_at else None
+        if m is None or (m.config or {}).get("limit") != 1:
+            continue
+        have = (gone.props or {}).get(k) or []
+        tx.prefetch(ids)
+        lost = [i for i in ids if i not in have and (t := tx._pages.get(i)) is not None and not (t.props or {}).get(m.id)]
+        if lost:
+            tx._set_props(gone, {k: [i for i in ids if i in have or i in lost] + [i for i in have if i not in ids]})
+
+
 def unmerge(tx, keep: Page, gone: Page) -> None:
     db = tx.db
     m = db.scalars(select(PageMerge).where(PageMerge.page_id == gone.id, PageMerge.into_id == keep.id).order_by(PageMerge.created_at.desc()).limit(1)).first()
@@ -200,7 +215,15 @@ def unmerge(tx, keep: Page, gone: Page) -> None:
             setattr(keep, k, log["old"][k])
     tx.to_index |= {keep.id, gone.id}
     tx.quiet = True
-    tx._set_props(keep, {k: a for k, (a, b) in log["props"].items() if (keep.props or {}).get(k) == b})
+    patch = {}
+    for k, (a, b) in log["props"].items():
+        cur = (keep.props or {}).get(k)
+        if cur == b:
+            patch[k] = a
+        elif isinstance(b, list) and isinstance(cur, list) and all(isinstance(i, str) for i in cur + b):  # 合并之后又改过：只收回合并带来的那几项
+            patch[k] = [i for i in cur if i in (a or []) or i not in b]
+    tx._set_props(keep, patch, exact=True)
+    _give_back(tx, gone, log.get("links") or {})
     tx.quiet = False
     _move(tx, Doc, keep.id, gone.id, log["docs"])
     _move(tx, File, keep.id, gone.id, log["files"])

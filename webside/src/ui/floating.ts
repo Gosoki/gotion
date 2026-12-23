@@ -20,6 +20,8 @@ export function place(anchor: Anchor, el: HTMLElement, placement: Placement = 'b
 /** 点到浮层外部或按 Esc 时关闭；嵌套浮层（从本浮层里打开的）不算外部。 */
 const stack: { el: HTMLElement; close: () => void }[] = []
 export const topLayer = () => stack.at(-1)?.el
+/** 跟着输入框走的候选菜单（焦点还在输入框里）不算外面；它开着时 Esc 先归它。 */
+const HINT = '[data-hint]'
 export function useLayer(el: Ref<HTMLElement | null>, close: () => void, opts: { ignore?: () => Element | null | undefined } = {}) {
   let item: (typeof stack)[number] | undefined
   const prev = document.activeElement as HTMLElement | null
@@ -28,10 +30,10 @@ export function useLayer(el: Ref<HTMLElement | null>, close: () => void, opts: {
     const me = stack.indexOf(item!)
     if (me < 0) return
     const t = e.target as Node
-    if (stack.slice(me).some((s) => s.el.contains(t)) || opts.ignore?.()?.contains(t)) return
+    if (stack.slice(me).some((s) => s.el.contains(t)) || (t as Element).closest?.(HINT) || opts.ignore?.()?.contains(t)) return
     close()
   }
-  const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing && stack.at(-1) === item) { e.preventDefault(); e.stopPropagation(); close() } }
+  const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing && stack.at(-1) === item && !document.querySelector(HINT)) { e.preventDefault(); e.stopPropagation(); close() } }
   addEventListener('pointerdown', down, true)
   addEventListener('keydown', key, true)
   onBeforeUnmount(() => {

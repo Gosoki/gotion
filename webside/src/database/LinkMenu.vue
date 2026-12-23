@@ -42,7 +42,7 @@ watch(box, (el) => { stop?.(); stop = el ? place(p.input, el, 'bottom-start', 4)
 </script>
 
 <template>
-  <Teleport to="body"><div v-if="q !== null" ref="box" class="pop lm" @pointerdown.prevent @mousedown.prevent><LinkList ref="list" :q="q" :soft="soft" :self="self" @pick="pick" /></div></Teleport>
+  <Teleport to="body"><div v-if="q !== null" ref="box" class="pop lm" data-hint @pointerdown.prevent @mousedown.prevent><LinkList ref="list" :q="q" :soft="soft" :self="self" @pick="pick" /></div></Teleport>
 </template>
 
 <style scoped>

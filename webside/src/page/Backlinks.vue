@@ -19,7 +19,7 @@ import PageIcon from '@/ui/PageIcon.vue'
 
 const p = defineProps<{ id: string; referenced: Set<string> | null; count: number }>()
 const loose = computed(() => (p.referenced ? kids(p.id).filter((c) => !p.referenced!.has(c.id)) : []))
-interface Link { page: Page; via: string[] }
+interface Link { page: Page; via: string[]; text?: [string, string, string] }
 const open = ref(true), links = ref<Link[] | null>(null)
 async function load() { const id = p.id, r = await get(`/pages/${id}/backlinks`).catch(() => null); if (id === p.id && r) links.value = r }
 watch(() => [p.id, p.count] as const, ([id, n], old) => { if (id !== old?.[0]) links.value = null; if (n) void load() }, { immediate: true })
@@ -72,7 +72,7 @@ const go = (id: string, e: MouseEvent) => openPage(id, clickMode(e, peek.value ?
     <section v-if="same.length" class="hit same"><Merge :size="15" /><span class="grow">{{ t('这张表里还有 {n} 条同名的', { n: same.length }) }}</span><button class="act" @click="panels.merge = { db: me!.db_id!, ids: [p.id, ...same] }">{{ t('合并') }}</button></section>
     <section v-if="total">
       <div class="bar"><button class="tog" :aria-expanded="open" @click="open = !open"><Link2 :size="15" />{{ t('{n} 处链接到这里', { n: total }) }}</button><button v-if="ws.info" class="act" @click="router.push({ path: '/graph', query: { root: p.id } })">{{ t('关系图') }}</button></div>
-      <template v-if="open"><div v-for="g in groups" :key="g.id"><h4><PageIcon v-if="g.id" :icon="g.icon" kind="database" :size="14" />{{ g.name }}</h4><button v-for="x in g.list" :key="x.page.id" class="line" @click="go(x.page.id, $event)" @pointerenter="hoverCard(x.page.id, $event)" @pointerleave="hoverCard('')"><PageIcon :icon="x.page.icon" :kind="x.page.kind" :size="18" /><span class="ellipsis">{{ pageTitle(x.page) }}</span><small v-if="x.via.length" class="dimmer ellipsis">{{ x.via.join('、') }}</small></button></div></template>
+      <template v-if="open"><div v-for="g in groups" :key="g.id"><h4><PageIcon v-if="g.id" :icon="g.icon" kind="database" :size="14" />{{ g.name }}</h4><button v-for="x in g.list" :key="x.page.id" class="line" @click="go(x.page.id, $event)" @pointerenter="hoverCard(x.page.id, $event)" @pointerleave="hoverCard('')"><PageIcon :icon="x.page.icon" :kind="x.page.kind" :size="18" /><span class="what"><span class="ellipsis">{{ pageTitle(x.page) }}</span><span v-if="x.text" class="ctx ellipsis">{{ x.text[0] }}<mark>{{ x.text[1] || t('无标题') }}</mark>{{ x.text[2] }}</span></span><small v-if="x.via.length" class="dimmer ellipsis">{{ x.via.join('、') }}</small></button></div></template>
     </section>
     <section v-if="loosely.length" class="maybe">
       <div class="bar"><button class="tog" :aria-expanded="show" @click="show = !show"><Unlink2 :size="15" />{{ t('{n} 处提到但没链接', { n: loosely.length < 50 ? loosely.length : '50+' }) }}</button><button v-if="show && able.length > 1" class="act" :disabled="busy" @click="link(able)">{{ t('全部链接') }}</button></div>
@@ -87,14 +87,14 @@ section { border-top: 1px solid var(--line); padding: 12px 0; }
 h3 { font-size: 12px; font-weight: 600; color: var(--fg-3); margin-bottom: 4px; }
 h4 { display: flex; align-items: center; gap: 6px; margin: 10px 0 2px; font-size: 12px; font-weight: 600; color: var(--fg-3); }
 .line small { margin-left: auto; flex: none; max-width: 40%; font-size: 12px; font-weight: 400; }
-.line { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; margin-left: -8px; border-radius: var(--r-2); font-weight: 500; }
+.line { text-align: left; display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; margin-left: -8px; border-radius: var(--r-2); font-weight: 500; }
 .line:hover { background: var(--bg-hover); }
 .tog { display: flex; align-items: center; gap: 7px; color: var(--fg-3); }
 .tog:hover { color: var(--fg); }
 .bar { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
 .hit { display: flex; align-items: center; gap: 8px; }
 .same { color: var(--fg-3); } .same .grow { flex: 1; }
-.hit .line { flex: 1; min-width: 0; text-align: left; }
+.hit .line { flex: 1; min-width: 0; }
 .what { display: flex; flex-direction: column; min-width: 0; }
 .ctx { font-size: 13px; font-weight: 400; color: var(--fg-3); }
 .ctx mark { background: none; color: var(--fg); font-weight: 600; }

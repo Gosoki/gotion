@@ -25,6 +25,7 @@ const SettingsDialog = defineAsyncComponent(() => import('./SettingsDialog.vue')
 const AskDialog = defineAsyncComponent(() => import('@/ai/AskDialog.vue'))
 const TemplatesDialog = defineAsyncComponent(() => import('./TemplatesDialog.vue'))
 const ImportDialog = defineAsyncComponent(() => import('./ImportDialog.vue'))
+const CaptureDialog = defineAsyncComponent(() => import('./CaptureDialog.vue'))
 const ClipDialog = defineAsyncComponent(() => import('./ClipDialog.vue'))
 const HistoryDialog = defineAsyncComponent(() => import('./HistoryDialog.vue'))
 const PersonCard = defineAsyncComponent(() => import('@/ui/PersonCard.vue'))
@@ -77,6 +78,7 @@ function keys(e: KeyboardEvent) {
   else if (m && e.altKey && e.code === 'KeyP') run(() => { if (rec.get(activePageId.value)?.kind === 'page') panels.presenting = activePageId.value })
   else if (m && e.altKey && e.code === 'KeyS') run(() => { const id = activePageId.value; if (rec.get(id)?.kind === 'page' && can(id, 'content')) toggleSuggesting(id) })
   else if (e.altKey && !m && e.code === 'KeyN' && !typing) run(() => openPage(createPage()))
+  else if (m && e.altKey && e.code === 'KeyN') run(() => { panels.capture = true })
   else if (e.altKey && !m && e.code === 'KeyI' && !typing) run(() => { panels.inbox = !panels.inbox })
   else if (m && k === 'z' && !editing) run(() => (e.shiftKey ? redo() : undo()))
   else if (e.ctrlKey && k === 'y' && !editing) run(redo)
@@ -111,6 +113,7 @@ watch(unread, (n) => { if ('setAppBadge' in navigator) void (n ? navigator.setAp
     <AskDialog v-if="panels.ask !== null" :first="panels.ask" @close="panels.ask = null" />
     <TemplatesDialog v-if="panels.templates" :place="panels.templates" @close="panels.templates = null" />
     <ImportDialog v-if="panels.importer" :place="panels.importer" @close="panels.importer = null" />
+    <CaptureDialog v-if="panels.capture && ws.loaded" @close="panels.capture = false" />
     <ClipDialog v-if="panels.clip && ws.loaded" :from="panels.clip" @close="panels.clip = null" />
     <MergeDialog v-if="panels.merge" :db="panels.merge.db" :ids="panels.merge.ids" @close="panels.merge = null" />
     <ChangesDialog v-if="panels.history && rec.get(panels.history)?.kind === 'database'" :id="panels.history" @close="panels.history = null" />

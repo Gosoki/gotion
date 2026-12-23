@@ -5,7 +5,7 @@ import { computed, ref } from 'vue'
 import { colorName } from '@/lib/colors'
 import { t } from '@/lib/i18n'
 import { posBetween, shortId } from '@/lib/ids'
-import { dbs, liveProps, rec } from '@/store/records'
+import { dbRows, dbs, liveProps, rec } from '@/store/records'
 import { commit } from '@/store/tx'
 import { openMenu, toast, type MenuItem } from '@/store/ui'
 import { can, defaultOptions, page, pageTitle } from '@/store/workspace'
@@ -14,7 +14,7 @@ import PagePicker from '@/ui/PagePicker.vue'
 import Popover from '@/ui/Popover.vue'
 import ActionsEditor from './ActionsEditor.vue'
 import { ADDABLE, propLabel } from './ctx'
-import { calcLabel, calcOptions, ensureDb, options, STATUS, statusGroup } from './engine'
+import { calcLabel, calcOptions, ensureDb, linkIds, LINKS, options, STATUS, statusGroup } from './engine'
 import FormulaEditor from './FormulaEditor.vue'
 import { PROP_ICONS } from './icons'
 import OptionTag from './OptionTag.vue'
@@ -60,15 +60,20 @@ const sortOpts = () => saveOpts([...opts.value].sort((a, b) => a.name.localeComp
 const mirror = computed(() => (c.value.mirror_id ? ensureDb(c.value.database_id)?.props.get(c.value.mirror_id) : undefined))
 async function toggleMirror() {
   const other = c.value.database_id as string
-  if (mirror.value && !mirror.value.deleted_at) { cfg({ mirror_id: undefined }); void commit({ op: 'prop.delete', database_id: other, id: mirror.value.id }, { undo: false }); return }
+  if (mirror.value && !mirror.value.deleted_at) { void commit([{ op: 'prop.update', database_id: p.prop.database_id, id: p.prop.id, set: { config: { mirror_id: null } } }, { op: 'prop.delete', database_id: other, id: mirror.value.id }], { label: t('双向关联') }); return }
   if (!can(other, 'edit')) { toast(t('没有编辑「{name}」的权限', { name: pageTitle(page(other)) }), { kind: 'error' }); return }
   const id = shortId(), od = ensureDb(other), pos = posBetween(od ? liveProps(od).at(-1)?.position : null, null)
   void commit([{ op: 'prop.create', database_id: other, id, name: pageTitle(page(p.prop.database_id)), type: 'relation', config: { database_id: p.prop.database_id, mirror_id: p.prop.id }, position: pos }, { op: 'prop.update', database_id: p.prop.database_id, id: p.prop.id, set: { config: { mirror_id: id } } }], { label: t('双向关联') })
 }
-const relations = computed(() => { const d = dbs.get(p.prop.database_id); return d ? liveProps(d).filter((x) => x.type === 'relation') : [] })
+const relations = computed(() => { const d = dbs.get(p.prop.database_id); return d ? liveProps(d).filter((x) => LINKS.includes(x.type)) : [] })
 const relOf = computed(() => relations.value.find((x) => x.id === c.value.relation_prop))
-const targets = computed(() => { const d = relOf.value && ensureDb(relOf.value.config.database_id); return d ? liveProps(d).filter((x) => x.type !== 'button' && x.id !== p.prop.id) : [] })
-const target = computed(() => targets.value.find((x) => x.id === c.value.target_prop))
+/** 这一列链接到了哪些表，多的在前 */
+const sourcesOf = (x: Prop) => { const n = new Map<string, number>(); for (const r of dbRows(dbs.get(x.database_id)!)) for (const i of linkIds(r, x)) { const k = page(i)?.db_id; if (k) n.set(k, (n.get(k) ?? 0) + 1) } return [...n].sort((a, b) => b[1] - a[1]).map(([k]) => k) }
+const sources = computed(() => { const r = relOf.value; if (!r || r.type === 'relation') return []; const l = sourcesOf(r), at = c.value.target_db; return at && !l.includes(at) ? [...l, at] : l })
+const fromDb = computed(() => (relOf.value?.type === 'relation' ? relOf.value.config.database_id : c.value.target_db) as string | undefined)
+function setRel(id: string) { const r = relations.value.find((x) => x.id === id)!; cfg({ relation_prop: id, target_db: r.type === 'relation' ? undefined : sourcesOf(r)[0], target_prop: 'title', fn: 'show_original' }) }
+const targets = computed(() => { if (relOf.value && !fromDb.value) return liveProps(dbs.get(p.prop.database_id)!).filter((x) => x.type === 'title'); const d = relOf.value && ensureDb(fromDb.value!); return d ? liveProps(d).filter((x) => x.type !== 'button' && x.id !== p.prop.id) : [] })
+const target = computed(() => (fromDb.value ? targets.value.find((x) => x.id === c.value.target_prop) : targets.value[0]))
 const fns = computed(() => ['show_original', 'show_unique', ...(target.value ? calcOptions(target.value) : ['count_all'])])
 const isNum = computed(() => T.value === 'number' || T.value === 'formula' || (T.value === 'rollup' && !!c.value.fn && !c.value.fn.startsWith('show')))
 const FORMATS = computed<[string, string][]>(() => [['', t('普通')], ['comma', t('千位分隔')], ['percent', t('百分比')], ['JPY', t('日元') + ' ¥'], ['CNY', t('人民币') + ' ¥'], ['USD', t('美元') + ' $'], ['EUR', t('欧元') + ' €'], ['GBP', t('英镑') + ' £'], ['KRW', t('韩元') + ' ₩'], ['TWD', t('新台币') + ' $'], ['HKD', t('港币') + ' $']])
@@ -103,9 +108,10 @@ function remove() { void commit({ op: 'prop.delete', database_id: p.prop.databas
       </template>
 
       <template v-else-if="T === 'rollup'">
-        <label class="opt"><span>{{ t('关联属性') }}</span><select class="input sm" :value="c.relation_prop ?? ''" @change="cfg({ relation_prop: val($event), target_prop: 'title', fn: 'show_original' })"><option value="" disabled>{{ t('选择…') }}</option><option v-for="x in relations" :key="x.id" :value="x.id">{{ x.name }}</option></select></label>
-        <div v-if="!relations.length" class="hint" style="padding: 4px 8px">{{ t('先添加一个「关联」属性，才能汇总对方的数据。') }}</div>
-        <label v-if="relOf" class="opt"><span>{{ t('目标属性') }}</span><select class="input sm" :value="c.target_prop ?? ''" @change="cfg({ target_prop: val($event), fn: 'show_original' })"><option v-for="x in targets" :key="x.id" :value="x.id">{{ x.name }}</option></select></label>
+        <label class="opt"><span>{{ t('沿着哪一列') }}</span><select class="input sm" :value="c.relation_prop ?? ''" @change="setRel(val($event))"><option value="" disabled>{{ t('选择…') }}</option><option v-for="x in relations" :key="x.id" :value="x.id">{{ x.name }}</option></select></label>
+        <div v-if="!relations.length" class="hint" style="padding: 4px 8px">{{ t('先添加一列「自由链接」「关联」或「反向链接」，才能汇总对方的数据。') }}</div>
+        <label v-if="relOf && relOf.type !== 'relation'" class="opt"><span>{{ t('只看哪张表') }}</span><select class="input sm" :value="c.target_db ?? ''" @change="cfg({ target_db: val($event) || undefined, target_prop: 'title', fn: 'show_original' })"><option value="">{{ t('不限（所有链接）') }}</option><option v-for="i in sources" :key="i" :value="i">{{ pageTitle(page(i)) }}</option></select></label>
+        <label v-if="relOf && fromDb" class="opt"><span>{{ t('目标属性') }}</span><select class="input sm" :value="c.target_prop ?? ''" @change="cfg({ target_prop: val($event), fn: 'show_original' })"><option v-for="x in targets" :key="x.id" :value="x.id">{{ x.name }}</option></select></label>
         <label v-if="target" class="opt"><span>{{ t('计算方式') }}</span><select class="input sm" :value="c.fn ?? 'show_original'" @change="cfg({ fn: val($event) })"><option v-for="f in fns" :key="f" :value="f">{{ calcLabel(f) }}</option></select></label>
       </template>
 

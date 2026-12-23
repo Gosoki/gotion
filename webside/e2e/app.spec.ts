@@ -201,6 +201,7 @@ test('自由记录与自由链接：粘贴成表、空列直接写、跨表链�
   await expect(cell(0, 3)).toHaveText('一千多')
   await cell(0, 2).getByText('钟离').click()
   await expect(page.locator('.foot').last()).toContainText('1 处链接到这里')
+  await expect(page.locator('.foot').last()).toContainText('今天练了 钟离')
 })
 
 test('手机上点一下格子就能写、能链接，长文字滚动时不缩成一行', async ({ browser, browserName }) => {
@@ -1137,6 +1138,66 @@ test('Gotion 数据包：导出后在另一个账号里原样还原', async ({ p
   await row.locator('.pg').click()
   await expect(b.page.getByText('灯泡').first()).toBeVisible()
   await b.close()
+})
+
+test('随手记：回车就存，标签日期链接各归各位；沿着自由链接汇总', async ({ page }) => {
+  await signUp(page, 'capturer')
+  const box = page.getByRole('textbox', { name: '随手记' })
+  await box.click()
+  // 第一次记：自动建好「随手记」表
+  await page.keyboard.type('明天 交房租 #家里', { delay: 10 })
+  await expect(page.locator('.cap .k')).toHaveCount(2)
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.cap .ok')).toContainText('已记到「随手记」')
+  await expect(box).toHaveValue('')
+  await expect(box).toBeFocused()
+  // 接着记：用户说不是标签的留在标题里；Shift+回车写正文
+  await page.keyboard.type('修 #3号 灯', { delay: 10 })
+  await page.getByRole('button', { name: '不是标签：3号' }).click()
+  await page.keyboard.press('Shift+Enter')
+  await page.keyboard.type('先买灯泡')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.cap .ok')).toBeVisible()
+  await page.locator('.cap .ok button').click()
+  await expect(page.locator('#main h1, .peek h1').last()).toHaveText('修 #3号 灯')
+  await expect(doc(page)).toContainText('先买灯泡')
+  // 在别的页面按快捷键，链接到刚才那条；菜单开着时 Esc 只关菜单
+  await page.keyboard.press('ControlOrMeta+Alt+n')
+  const dlg = page.locator('.dialog'), input = dlg.getByRole('textbox', { name: '随手记' })
+  await expect(input).toBeFocused()
+  await page.keyboard.type('电工来过 [[修', { delay: 15 })
+  await expect(page.locator('.lm')).toContainText('修 #3号 灯')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.lm')).toHaveCount(0)
+  await expect(dlg).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('电工来过 [[修 #3', { delay: 15 })
+  await page.locator('.lm').getByText('修 #3号 灯').first().click()
+  await expect(dlg).toBeVisible()
+  await expect(dlg.locator('.k')).toHaveText('修 #3号 灯')
+  await page.keyboard.press('Enter')
+  await expect(dlg.locator('.ok')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dlg).toHaveCount(0)
+  // 三条都在同一张表；加一列汇总，沿着自由链接取对方的标题
+  await page.locator('nav.side').getByText('随手记').first().click()
+  await expect(page.locator('.tbl .tr')).toHaveCount(3)
+  const row = page.locator('.tbl .tr', { hasText: '电工来过' })
+  await expect(row.locator('.pg')).toHaveText('修 #3号 灯')
+  await expect(page.locator('.tbl .tr', { hasText: '交房租' })).toContainText('家里')
+  await page.evaluate(async () => {
+    const db = location.pathname.split('/').pop()!.slice(-32), d = await (await fetch(`/api/databases/${db}`)).json(), link = d.props.find((p: { type: string }) => p.type === 'page_ref').id
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }
+    await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: d.page.workspace_id, ops: [{ op: 'prop.create', database_id: db, id: 'cost', name: '花费', type: 'number' }, { op: 'prop.create', database_id: db, id: 'sum', name: '合计', type: 'rollup', config: { relation_prop: link, target_db: db, target_prop: 'cost', fn: 'sum' } },
+      { op: 'page.props', id: d.rows.find((r: { title: string }) => r.title.startsWith('修')).id, set: { cost: 37 } }] }) })
+  })
+  await expect(row).toContainText('37')
+  // 设置面板里也选得到
+  await page.locator('.thead .hb', { hasText: '合计' }).click()
+  await page.getByRole('menuitem', { name: '编辑属性' }).click()
+  await expect(page.getByLabel('只看哪张表')).toHaveValue(/^[0-9a-f]{32}$/)
+  await page.getByLabel('只看哪张表').selectOption('')
+  await expect(row.locator('.td[data-c="sum"]')).toContainText('修 #3号 灯')
 })
 
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {

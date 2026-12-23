@@ -95,7 +95,7 @@ export function parseNatural(input: string): DateValue | null {
     return out(/^(天|日|d)/.test(u) ? addDays(now, n) : /^(周|週|w)/.test(u) ? addDays(now, n * 7) : addMonths(now, n))
   }
   const days = ['日天sun日曜', '一mon月', '二tue火', '三wed水', '四thu木', '五fri金', '六sat土']
-  m = body.match(/^(下|next\s+|来週)?(?:周|星期|週)?([日天一二三四五六]|sun|mon|tue|wed|thu|fri|sat|[月火水木金土](?=曜))[a-z]*(曜日?)?$/)
+  m = body.match(/^(下|next\s+|来週)?(?:周|星期|週)?([日天一二三四五六]|(?:sun|mon|tue|wed|thu|fri|sat)(?=(?:s|day|sday|nesday|r|rs|rsday|urday)?$)|[月火水木金土](?=曜))[a-z]*(曜日?)?$/)
   if (m && (body.length > 1)) {
     const i = days.findIndex((x) => x.includes(m![2]!))
     if (i >= 0) return out(m[1] ? addDays(startOfWeek(now), 7 + ((i + 6) % 7)) : addDays(now, ((i - now.getDay() + 6) % 7) + 1))

@@ -46,7 +46,7 @@ const backed = (op: Op, inv: Op) => { backs.set(op, inv); return [inv] }
 function invert(op: Op): Op[] {
   const p = op.id ? rec.get(op.id) : undefined
   switch (op.op) {
-    case 'page.create': return [{ op: 'page.trash', id: op.id }]
+    case 'page.create': return [{ op: 'page.trash', id: op.id }, ...giveBack(op.db_id, op.props ?? {}, op.id!)]
     case 'page.duplicate': return [{ op: 'page.trash', id: op.new_id }]
     case 'page.trash': return [{ op: 'page.restore', id: op.id }]
     case 'page.restore': return [{ op: 'page.trash', id: op.id }]
@@ -59,8 +59,12 @@ function invert(op: Op): Op[] {
       for (const [k, v] of Object.entries(op.set)) set[k] = k === 'settings' ? oldOf(p.settings, v as object) : ((p as any)[k] ?? (k === 'title' ? '' : null))
       return [{ op: 'page.update', id: op.id, set }]
     }
-    case 'page.props': return p ? [{ op: 'page.props', id: op.id, set: oldOf(p.props, op.set) }] : []
-    case 'page.move': return p ? [{ op: 'page.move', id: op.id, parent_id: p.parent_id, db_id: p.db_id, teamspace_id: p.teamspace_id, position: p.position }] : []
+    case 'page.props': return p ? [{ op: 'page.props', id: op.id, set: oldOf(p.props, op.set) }, ...giveBack(p.db_id, op.set, p.id)] : []
+    case 'page.move': return p ? [
+      { op: 'page.move', id: op.id, parent_id: p.parent_id, db_id: p.db_id, teamspace_id: p.teamspace_id, position: p.position },
+      // 移到另一张表时，那边没有的列会丢值：移回来再写一遍
+      ...(p.db_id && op.db_id && op.db_id !== p.db_id && Object.keys(p.props ?? {}).length ? [{ op: 'page.props', id: op.id, set: { ...p.props } } as Op] : []),
+    ] : []
     case 'prop.create': return [{ op: 'prop.delete', database_id: op.database_id, id: op.id }]
     case 'prop.delete': return [{ op: 'prop.restore', database_id: op.database_id, id: op.id }]
     case 'prop.restore': return [{ op: 'prop.delete', database_id: op.database_id, id: op.id }]
@@ -93,6 +97,16 @@ function invert(op: Op): Op[] {
     }
     default: return []
   }
+}
+
+/** 对面那一列只能选一项时，关联过来等于从原主那里拿走：撤销要还回去。 */
+function giveBack(dbId: string | undefined, set: Record<string, any>, me: string): Op[] {
+  const d = dbId ? dbs.get(dbId) : undefined
+  return Object.entries(set).flatMap(([k, v]) => {
+    const x = d?.props.get(k), mid = x?.type === 'relation' ? (x.config.mirror_id as string | undefined) : undefined
+    if (!mid || dbs.get(x!.config.database_id)?.props.get(mid)?.config.limit !== 1) return []
+    return ((v ?? []) as string[]).flatMap((id): Op[] => { const cur = rec.get(id)?.props?.[mid] as string[] | undefined; return cur?.length && !cur.includes(me) ? [{ op: 'page.props', id, set: { [mid]: cur } }] : [] })
+  })
 }
 
 // ── 本地应用 ─────────────────────────────────────────────
@@ -131,8 +145,9 @@ function applyLocal(op: Op) {
     }
     case 'page.props': {
       if (!p) return
-      putPage({ ...p, ...stamp, props: mergePatch(p.props, op.set) })
-      for (const [k, v] of Object.entries(op.set)) mirror(p, k, p.props?.[k] ?? [], (v as string[]) ?? [])
+      const set = Object.fromEntries(Object.entries(op.set).map(([k, v]) => [k, keepTrashed(p, k, v)]))
+      putPage({ ...p, ...stamp, props: mergePatch(p.props, set) })
+      for (const [k, v] of Object.entries(set)) mirror(p, k, p.props?.[k] ?? [], (v as string[]) ?? [])
       return
     }
     case 'page.move': {
@@ -167,7 +182,7 @@ function applyLocal(op: Op) {
       for (const r of dbRows(d)) {
         const v = r.props?.[x.id], back = op.restore?.[r.id]
         let nv = Array.isArray(v) ? v.filter((i: string) => !gone.has(i)) : gone.has(v) ? undefined : v
-        if (back) nv = Array.isArray(back) ? [...new Set([...(nv ?? []), ...back])] : nv ?? back
+        if (back) nv = Array.isArray(back) ? [...new Set([...back, ...(nv ?? [])])] : nv ?? back
         if (JSON.stringify(nv) !== JSON.stringify(v)) putPage({ ...r, props: mergePatch(r.props, { [x.id]: nv?.length ? nv : null }) })
       }
       return
@@ -186,7 +201,7 @@ function applyLocal(op: Op) {
       const x = dbs.get(op.database_id)?.props.get(op.id!)
       if (!x) return
       const m = x.type === 'relation' && x.config.mirror_id ? dbs.get(x.config.database_id)?.props.get(x.config.mirror_id) : undefined
-      for (const y of [x, m]) if (y) { const { deleted_at: _, ...r } = y; putProp(op.op === 'prop.delete' ? { ...r, deleted_at: now } : r) }
+      for (const y of [x, m?.config.mirror_id === x.id ? m : undefined]) if (y) { const { deleted_at: _, ...r } = y; putProp(op.op === 'prop.delete' ? { ...r, deleted_at: now } : r) }
       return
     }
     case 'view.create': putView({ config: {}, host_id: null, name: '', position: 'V', ...omit(op, ['op']) } as View); return
@@ -211,15 +226,27 @@ function asText(r: Page, x: Prop): string {
     default: return String(v)
   }
 }
+/** 链接着的条目在回收站里时，格子里看不见它：改这一格不该顺手把它丢掉，恢复以后链接还在。 */
+function keepTrashed(p: Page, propId: string, v: any) {
+  const old = p.props?.[propId], x = Array.isArray(old) && p.db_id ? dbs.get(p.db_id)?.props.get(propId) : undefined
+  if (!x || !['relation', 'page_ref'].includes(x.type) || x.config.limit === 1) return v
+  const hidden = (old as string[]).filter((i) => rec.get(i)?.trashed_at && !v?.includes(i))
+  return hidden.length ? [...(v ?? []), ...hidden] : v
+}
 /** 双向关联：本地同步对面那一列，界面无需等服务端。 */
 function mirror(p: Page, propId: string, before: string[], after: string[]) {
   const x = p.db_id ? dbs.get(p.db_id)?.props.get(propId) : undefined
   if (x?.type !== 'relation' || !x.config.mirror_id) return
-  const mid = x.config.mirror_id as string
+  const mid = x.config.mirror_id as string, back = dbs.get(x.config.database_id)?.props.get(mid), single = back?.config.limit === 1
+  if (back?.config.mirror_id !== propId) return
   for (const id of new Set([...before, ...after])) {
     const o = rec.get(id), has = after.includes(id)
     if (!o || has === before.includes(id)) continue
-    const cur: string[] = o.props?.[mid] ?? []
+    let cur: string[] = o.props?.[mid] ?? []
+    if (has && single && !cur.includes(p.id)) {  // 对面只能选一项：归到这边，就从原来那边移走
+      for (const w of cur.map((i) => rec.get(i))) if (w) { const left = ((w.props?.[propId] ?? []) as string[]).filter((i) => i !== id); putPage({ ...w, props: mergePatch(w.props, { [propId]: left.length ? left : null }) }) }
+      cur = []
+    }
     putPage({ ...o, props: mergePatch(o.props, { [mid]: has ? [...new Set([...cur, p.id])] : cur.filter((i) => i !== p.id).length ? cur.filter((i) => i !== p.id) : null }) })
   }
 }
@@ -254,17 +281,23 @@ export function together<T>(label: string, fn: () => T): T {
   const g: Step[] = (group = [])
   try { return fn() } finally { group = null; if (g.length) void record(slim(g), { label }) }
 }
-/** 新建的行紧接着填值：并进「新建」里一起提交。挪到最后，等它用到的新列先建好。 */
+const refs = (o: unknown) => JSON.stringify(o)?.match(/[0-9a-f]{32}/g) ?? []
+/** 新建的行紧接着填值：并进「新建」里一起提交。往后挪，等它用到的新列先建好；后面的操作牵涉到它时就挪到那之前为止。 */
 function slim(steps: Step[]): Step[] {
-  const made = new Map<string, Step>(), rest: Step[] = []
+  const made = new Map<string, Step>(), linked = new Set<string>(), rest: Step[] = []
+  const flush = () => { rest.push(...made.values()); made.clear(); linked.clear() }
   for (const s of steps) {
     const { op } = s, m = op.id ? made.get(op.id) : undefined
-    if (op.op === 'page.create' && op.db_id) made.set(op.id!, { op: { ...op }, inv: s.inv })
-    else if (m && op.op === 'page.props') m.op.props = mergePatch(m.op.props, op.set)
+    if (op.op === 'page.create' && op.db_id) { made.set(op.id!, { op: { ...op }, inv: [...s.inv] }); for (const i of refs(op.props)) linked.add(i) }
+    else if (m && op.op === 'page.props') { m.op.props = mergePatch(m.op.props, op.set); m.inv.push(...s.inv.filter((o) => o.id !== op.id)); for (const i of refs(op.set)) linked.add(i) }
     else if (m && op.op === 'page.update' && Object.keys(op.set).join() === 'title') m.op.title = op.set.title
-    else rest.push(s)
+    else {
+      if (made.size && (op.op.startsWith('page.') ? refs(op).some((i) => made.has(i) || linked.has(i)) : ['prop.delete', 'prop.convert'].includes(op.op) || (op.op === 'prop.options' && op.remove?.length))) flush()
+      rest.push(s)
+    }
   }
-  return [...rest, ...made.values()]
+  flush()
+  return rest
 }
 function record(steps: Step[], o: CommitOpts): Promise<boolean> {
   const list = steps.map((s) => s.op), inverse = reversed(steps)
@@ -397,13 +430,19 @@ export function absorb(r: { pages?: Page[]; props?: Prop[]; views?: View[]; dele
 export function reapply() { for (const e of queue) if (e.ws === ws.info?.id) e.ops.forEach(applyLocal) }
 
 // ── 撤销 / 重做 ──────────────────────────────────────────
+/** 撤掉「新建」之后继续往回撤，可能把它关联着的条目挪去别的表、解除关联：重做时照这个接回去。 */
+function relations(id: string): Op[] {
+  const p = rec.get(id), d = p?.db_id ? dbs.get(p.db_id) : undefined, set = Object.fromEntries(Object.entries(p?.props ?? {}).filter(([k]) => d?.props.get(k)?.type === 'relation'))
+  return Object.keys(set).length ? [{ op: 'page.props', id, set }] : []
+}
 function replay(from: HistoryItem[], to: HistoryItem[], dir: 'undo' | 'redo') {
   const item = from.pop()
   if (!item) { toast(dir === 'undo' ? t('没有可以撤销的操作') : t('没有可以重做的操作')); return }
-  const steps = item[dir].map(perform), inverse = reversed(steps)
-  // 重做「新建」= 从回收站恢复，保留期间写的内容；重做之后再撤销，回到重做那一刻的样子
+  const relink = dir === 'undo' ? item.undo.flatMap((o) => (o.op === 'page.trash' ? relations(o.id!) : [])) : []
+  const steps = item[dir].map(perform), inverse = [...reversed(steps), ...relink]
+  // 重做「新建」「复制」= 从回收站恢复，保留期间写的内容；重做「改类型」= 沿用上次生成的选项，后面几步才对得上；重做之后再撤销，回到重做那一刻的样子
   if (dir === 'redo') to.push({ ...item, undo: inverse.length ? inverse : item.undo })
-  else to.push({ ...item, redo: item.undo.some((o) => o.op === 'page.trash') && item.redo.some((o) => o.op === 'page.create') ? inverse : item.redo })
+  else to.push({ ...item, redo: item.redo.some((o) => ['page.create', 'page.duplicate', 'prop.convert'].includes(o.op)) ? inverse : item.redo })
   void enqueue(steps)
   toast((dir === 'undo' ? t('已撤销') : t('已重做')) + (item.label ? `：${item.label}` : ''), { ms: 1600 })
 }
