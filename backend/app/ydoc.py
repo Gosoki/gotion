@@ -261,6 +261,68 @@ def append_content(state: bytes | None, nodes: list[dict]) -> bytes:
     return d.get_update(before)
 
 
+def _runs(el: XmlText):
+    """逐段给出 (字节起点, 字节终点, 标记)。"""
+    at = 0
+    for t, attrs in el.diff():
+        n = len(t.encode()) if isinstance(t, str) else 1
+        yield at, at + n, attrs or {}
+        at += n
+
+
+def relink(state: bytes | None, old: str, new: str, back: bool = False) -> bytes | None:
+    """正文里指向 old 的链接改指 new，并在 was 里记下原来的；back=True 时只把当初由 new 改成 old 的改回去。没有可改的返回 None。"""
+    if not state or old.encode() not in state:
+        return None
+    d = YDoc()
+    frag = d.get(FIELD, type=XmlFragment)
+    d.apply_update(state)
+    was, hit = f"?was={new}", []
+
+    def visit(parent) -> None:
+        for el in parent.children:
+            if isinstance(el, XmlText):
+                for a, b, attrs in list(_runs(el)):
+                    for name, v in attrs.items():
+                        href = v.get("href") if name.split("--")[0] == "link" and isinstance(v, dict) else None
+                        if href and f"/p/{old}" in href and (not back or was in href):
+                            el.format(a, b, {name: {**v, "href": href.replace(f"/p/{old}{was}", f"/p/{new}") if back else re.sub(rf"/p/{old}(\?was=\w+)?", f"/p/{new}?was={old}", href)}})
+                            hit.append(1)
+                continue
+            key = {"mention": "id", "pageLink": "pageId", "syncedBlock": "pageId"}.get(el.tag)
+            attrs = dict(el.attributes) if key else {}
+            if attrs.get(key) == old and (not back or attrs.get("was") == new):
+                el.attributes[key] = new
+                if back:
+                    del el.attributes["was"]
+                else:
+                    el.attributes["was"] = old
+                hit.append(1)
+            visit(el)
+
+    before = d.get_state()
+    with d.transaction():
+        visit(frag)
+    return d.get_update(before) if hit else None
+
+
+def remove_blocks(state: bytes | None, blocks: list[dict]) -> bytes | None:
+    """删掉最外层里和 blocks 一模一样的块；被人改过的留着。"""
+    if not state:
+        return None
+    d = YDoc()
+    frag = d.get(FIELD, type=XmlFragment)
+    d.apply_update(state)
+    before, hit = d.get_state(), False
+    with d.transaction():
+        for i in range(len(frag.children) - 1, -1, -1):
+            n = _node_json(frag.children[i])
+            if n and n[0] in blocks:
+                del frag.children[i]
+                hit = True
+    return d.get_update(before) if hit else None
+
+
 _NO_LINK = {"code", "link", "sugIns", "sugDel"}
 
 

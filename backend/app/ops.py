@@ -6,7 +6,7 @@ import re
 
 from sqlalchemy import and_, delete, func, insert, select, text, update
 
-from . import audit, config, derive, events, fts, serialize, ydoc
+from . import audit, config, derive, events, fts, merge, serialize, ydoc
 from .errors import ApiError, bad, forbidden, not_found
 from .models import Activity, DbProperty, DbView, Doc, File, Page, PageLink, Teamspace
 from .notify import activity, notify
@@ -80,6 +80,7 @@ class Tx:
         self.unassigned: set[str] = set()  # 从人员属性里移走的人：条目规则可能因此收回他们的权限
         self.hidden: list[str] = []
         self.reguard = False  # 改了条目规则或列限制
+        self.quiet = False  # 不发「指派给你」的通知
         self.trusted: str | None = None  # 按钮的动作由能改结构的人写好，在它自己的库里不受列限制约束
 
     # ── 读取 ──
@@ -201,7 +202,8 @@ class Tx:
                 b["mask"] = p.database_id
         for v in self.views.values():
             rec = serialize.view(v)
-            out["views"].append(rec)
+            if self.access.role(v.database_id) >= VIEW:  # 合并条目会改到别的表的视图
+                out["views"].append(rec)
             bucket(f"db:{v.database_id}").setdefault("views", []).append(rec)
         if self.deleted_views:
             out["deleted_views"] = [v for v, _ in self.deleted_views]
@@ -432,7 +434,7 @@ class Tx:
             elif prop.type == "person" and not p.is_template:
                 secret = (prop.config or {}).get("restrict") == "hidden"
                 for uid in set(v or []) - set(old or []):
-                    if secret and pid in Access(self.db, uid).hidden(p.db_id):
+                    if self.quiet or secret and pid in Access(self.db, uid).hidden(p.db_id):
                         continue
                     notify(self.db, user_id=uid, workspace_id=self.ws, type="assign", page_id=p.id, actor_id=self.user, data={"title": p.title, "prop": prop.name})
                 if self.access.guarded(p.db_id):
@@ -625,6 +627,23 @@ class Tx:
             raise forbidden("restore would lose access")
         activity(self.db, self.ws, p.id, self.user, "restored", merge_ms=0)
         self.touch(p, stamp=False)
+
+    def page_merge(self, op: dict) -> None:
+        keep = self.page(op.get("id"), CONTENT)
+        for i in self._ids(op):
+            merge.merge(self, keep, self.page(i, CONTENT))
+
+    def page_unmerge(self, op: dict) -> None:
+        keep = self.page(op.get("id"), CONTENT)
+        for i in reversed(self._ids(op)):
+            merge.unmerge(self, keep, self.page(i, CONTENT))
+
+    @staticmethod
+    def _ids(op: dict) -> list:
+        ids = op.get("from")
+        if not isinstance(ids, list) or not 0 < len(ids) <= 200:
+            raise bad("invalid_value", "from")
+        return ids
 
     def page_purge(self, op: dict) -> None:
         p = self.page(op.get("id"))
@@ -1088,7 +1107,7 @@ class Tx:
 
 _HANDLERS = {
     "page.create": Tx.page_create, "page.update": Tx.page_update, "page.props": Tx.page_props, "page.move": Tx.page_move,
-    "page.trash": Tx.page_trash, "page.restore": Tx.page_restore, "page.purge": Tx.page_purge, "page.archive": Tx.page_archive, "page.duplicate": Tx.page_duplicate,
+    "page.trash": Tx.page_trash, "page.restore": Tx.page_restore, "page.purge": Tx.page_purge, "page.merge": Tx.page_merge, "page.unmerge": Tx.page_unmerge, "page.archive": Tx.page_archive, "page.duplicate": Tx.page_duplicate,
     "prop.create": Tx.prop_create, "prop.update": Tx.prop_update, "prop.options": Tx.prop_options, "prop.convert": Tx.prop_convert, "prop.delete": Tx.prop_delete, "prop.restore": Tx.prop_restore,
     "view.create": Tx.view_create, "view.update": Tx.view_update, "view.delete": Tx.view_delete,
 }

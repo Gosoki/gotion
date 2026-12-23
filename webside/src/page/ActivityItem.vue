@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 一条动态。属性改动列出新旧值，能改的可以单独改回去；删掉的条目可以就地恢复。 */
-import { Archive, ArchiveRestore, Clock, FilePlus2, Import, PencilLine, RotateCcw, SlidersHorizontal, Trash2, Type, Undo2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, Clock, FilePlus2, Import, Merge, PencilLine, RotateCcw, SlidersHorizontal, Trash2, Type, Undo2 } from '@lucide/vue'
 import { computed } from 'vue'
 import { isEditable, setValue } from '@/database/values'
 import { propLabelOf } from '@/lib/activity'
@@ -16,9 +16,9 @@ export interface Act { id: string; type: string; user_id: string | null; data: R
 /** pageId 是动态所属的页面；named 时同时写出是哪个条目 */
 const p = defineProps<{ act: Act; pageId: string; named?: boolean }>()
 const emit = defineEmits<{ open: [e: MouseEvent]; restored: [] }>()
-const ICON: Record<string, any> = { created: FilePlus2, title: Type, props: SlidersHorizontal, content: PencilLine, trashed: Trash2, archived: Archive, unarchived: ArchiveRestore, restored: RotateCcw, version_restored: Clock, imported: Import }
+const ICON: Record<string, any> = { created: FilePlus2, title: Type, props: SlidersHorizontal, content: PencilLine, trashed: Trash2, archived: Archive, unarchived: ArchiveRestore, restored: RotateCcw, version_restored: Clock, merged: Merge, imported: Import }
 const row = computed(() => rec.get(p.pageId)), db = computed(() => (row.value?.db_id ? dbState(row.value.db_id) : null))
-const text = computed(() => { const a = p.act; return ({ created: p.named && row.value?.kind !== 'database' ? t('新建了条目') : t('创建了页面'), imported: t('导入了 {n} 条', { n: a.data.count }), content: t('编辑了正文'), trashed: t('移到了回收站'), restored: t('恢复了页面'), archived: t('归档了页面'), unarchived: t('取消了归档'), title: t('把标题改为「{name}」', { name: a.data.title?.[1] || t('无标题') }), version_restored: t('还原到 {time} 的版本', { time: a.data.at ? formatStamp(a.data.at) : '' }), props: t('修改了属性') } as Record<string, string>)[a.type] ?? a.type })
+const text = computed(() => { const a = p.act; return ({ created: p.named && row.value?.kind !== 'database' ? t('新建了条目') : t('创建了页面'), imported: t('导入了 {n} 条', { n: a.data.count }), content: t('编辑了正文'), trashed: t('移到了回收站'), restored: t('恢复了页面'), merged: a.data.title ? t('并入了「{name}」', { name: a.data.title }) : t('并入了另一条'), archived: t('归档了页面'), unarchived: t('取消了归档'), title: t('把标题改为「{name}」', { name: a.data.title?.[1] || t('无标题') }), version_restored: t('还原到 {time} 的版本', { time: a.data.at ? formatStamp(a.data.at) : '' }), props: t('修改了属性') } as Record<string, string>)[a.type] ?? a.type })
 const changes = computed(() => (p.act.type !== 'props' ? [] : Object.entries(p.act.data as Record<string, [any, any]>).map(([id, [old, now]]) => { const q = db.value?.props.get(id); return { id, q, name: q?.name ?? t('已删除的属性'), old, a: propLabelOf(q, old), b: propLabelOf(q, now) } })))
 const title = computed<Prop | undefined>(() => db.value ? liveProps(db.value).find((x) => x.type === 'title') : undefined)
 const same = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)

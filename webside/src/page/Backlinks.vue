@@ -1,17 +1,18 @@
 <script setup lang="ts">
 /** 页脚：正文没有引用到的子页面（保证删掉链接后子页面不会「失踪」）+ 谁链接到了这里（正文、表格里的链接都算），按来源的表归组 + 文字里写到了这里的名字却没链接的地方，点一下就链接过来。 */
-import { Link2, Unlink2 } from '@lucide/vue'
+import { Link2, Merge, Unlink2 } from '@lucide/vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { nameKey } from '@/database/twins'
 import { get, post } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { hoverCard } from '@/editor/hovercard'
 import { clickMode, openPage, peek } from '@/store/nav'
-import { kids, rec } from '@/store/records'
+import { dbRows, dbs, kids, listed, rec } from '@/store/records'
 import { onMessage } from '@/store/socket'
 import { absorb, commit } from '@/store/tx'
-import { toastError } from '@/store/ui'
+import { panels, toastError } from '@/store/ui'
 import { session } from '@/store/session'
-import { page, pageTitle } from '@/store/workspace'
+import { can, page, pageTitle } from '@/store/workspace'
 import type { Page } from '@/types'
 import PageIcon from '@/ui/PageIcon.vue'
 
@@ -21,6 +22,9 @@ interface Link { page: Page; via: string[] }
 const open = ref(true), links = ref<Link[] | null>(null)
 async function load() { const id = p.id, r = await get(`/pages/${id}/backlinks`).catch(() => null); if (id === p.id && r) links.value = r }
 watch(() => [p.id, p.count] as const, ([id, n], old) => { if (id !== old?.[0]) links.value = null; if (n) void load() }, { immediate: true })
+/** 同一张表里的同名条目：多半是随手又记了一条 */
+const me = computed(() => rec.get(p.id))
+const same = computed(() => { const r = me.value, d = r?.db_id && listed(r) && r.title.trim() && can(r.db_id, 'content') ? dbs.get(r.db_id) : null; if (!d) return []; const k = nameKey(r!.title); return dbRows(d).filter((x) => x.id !== r!.id && listed(x) && nameKey(x.title) === k).map((x) => x.id) })
 const total = computed(() => links.value?.length ?? p.count)
 interface Mention { page: Page; prop: { id: string; name: string; linked: string } | null; can: boolean; text: [string, string, string] }
 const loosely = ref<Mention[]>([]), show = ref(false), busy = ref(false)
@@ -64,6 +68,7 @@ const go = (id: string, e: MouseEvent) => openPage(id, clickMode(e, peek.value ?
 <template>
   <div class="foot no-print">
     <section v-if="loose.length"><h3>{{ t('子页面') }}</h3><button v-for="c in loose" :key="c.id" class="line" @click="go(c.id, $event)"><PageIcon :icon="c.icon" :kind="c.kind" :size="18" /><span class="ellipsis">{{ pageTitle(c) }}</span></button></section>
+    <section v-if="same.length" class="hit same"><Merge :size="15" /><span class="grow">{{ t('这张表里还有 {n} 条同名的', { n: same.length }) }}</span><button class="act" @click="panels.merge = { db: me!.db_id!, ids: [p.id, ...same] }">{{ t('合并') }}</button></section>
     <section v-if="total">
       <button class="tog" :aria-expanded="open" @click="open = !open"><Link2 :size="15" />{{ t('{n} 处链接到这里', { n: total }) }}</button>
       <template v-if="open"><div v-for="g in groups" :key="g.id"><h4><PageIcon v-if="g.id" :icon="g.icon" kind="database" :size="14" />{{ g.name }}</h4><button v-for="x in g.list" :key="x.page.id" class="line" @click="go(x.page.id, $event)" @pointerenter="hoverCard(x.page.id, $event)" @pointerleave="hoverCard('')"><PageIcon :icon="x.page.icon" :kind="x.page.kind" :size="18" /><span class="ellipsis">{{ pageTitle(x.page) }}</span><small v-if="x.via.length" class="dimmer ellipsis">{{ x.via.join('、') }}</small></button></div></template>
@@ -87,6 +92,7 @@ h4 { display: flex; align-items: center; gap: 6px; margin: 10px 0 2px; font-size
 .tog:hover { color: var(--fg); }
 .bar { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
 .hit { display: flex; align-items: center; gap: 8px; }
+.same { color: var(--fg-3); } .same .grow { flex: 1; }
 .hit .line { flex: 1; min-width: 0; text-align: left; }
 .what { display: flex; flex-direction: column; min-width: 0; }
 .ctx { font-size: 13px; font-weight: 400; color: var(--fg-3); }

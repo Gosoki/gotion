@@ -51,6 +51,8 @@ function invert(op: Op): Op[] {
     case 'page.trash': return [{ op: 'page.restore', id: op.id }]
     case 'page.restore': return [{ op: 'page.trash', id: op.id }]
     case 'page.archive': return [{ op: 'page.archive', id: op.id, on: op.on === false }]
+    case 'page.merge': return [{ op: 'page.unmerge', id: op.id, from: op.from }]
+    case 'page.unmerge': return [{ op: 'page.merge', id: op.id, from: op.from }]
     case 'page.update': {
       if (!p) return []
       const set: Record<string, any> = {}
@@ -142,6 +144,9 @@ function applyLocal(op: Op) {
     }
     case 'page.trash': if (p) putPage({ ...p, trashed_at: now, trashed_by: me }); return
     case 'page.restore': if (p) { const { trashed_at: _a, trashed_by: _b, ...r } = p; putPage(r as Page) } return
+    // 合并成什么样由服务端算好送回来，本地先把并掉的收起来
+    case 'page.merge': for (const i of op.from) { const r = rec.get(i); if (r) putPage({ ...r, trashed_at: now, trashed_by: me }) } return
+    case 'page.unmerge': for (const i of op.from) { const r = rec.get(i); if (r) { const { trashed_at: _a, trashed_by: _b, ...x } = r; putPage(x as Page) } } return
     case 'page.archive': if (p) { const { archived_at: _, ...r } = p; putPage(op.on === false ? r : { ...r, archived_at: now }) } return
     case 'page.purge': dropPage(op.id!); return
     case 'prop.create': putProp({ config: {}, name: '', position: 'V', ...omit(op, ['op']) } as Prop); return

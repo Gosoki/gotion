@@ -890,6 +890,98 @@ def test_unlinked_mentions(owner):
     assert owner.get(f"/pages/{one}/mentions") == []
 
 
+def test_position_keys_stay_short():
+    """一条条往后、往前加几千条，或者反复批量追加，排序键都不会越来越长（以前 PostgreSQL 里追加一千多条就存不下了）。"""
+    for start in ("V", "zzzy", "z" * 40 + "y", "0001", "az0k9ZZZZ"):
+        a = b = start
+        for _ in range(3000):
+            n, m = pos_between(a, None), pos_between(None, b)
+            assert n > a and m < b and n[-1] != "0" != m[-1] and m < pos_between(m, b) < b and a < pos_between(a, n) < n
+            a, b = n, m
+        assert len(a) <= len(start) + 6 and len(b) <= len(start) + 6
+        for _ in range(200):
+            s = pos_sequence(50, a)
+            assert s == sorted(set(s)) and s[0] > a
+            a = s[-1]
+        assert len(a) <= len(start) + 12
+    # 与前端 tests/ids.test.ts 里的结果一致
+    assert [pos_between(*x) for x in (("V", None), (None, "V"), ("V0000z", None), ("zzV", None), (None, "001"), ("A", "C"), ("A", "B"))] == ["V00001", "Uzzzzz", "V00011", "zzV00001", "000zzzzz", "B", "AV"]
+
+
+def test_merge_rows(owner):
+    """合并重复条目：值合在一起、正文相接、链接改指过来；撤销后一切照旧，合并后新写的内容不丢。"""
+    from app.db import read_session
+    from app.models import PageMerge
+    from app.ydoc import load_state, to_json
+    opts = [{"id": "x", "name": "甲"}, {"id": "y", "name": "乙"}]
+    d = owner.database("人物", [{"id": "tel", "name": "电话", "type": "phone"}, {"id": "memo", "name": "备注", "type": "text"}, {"id": "tag", "name": "标签", "type": "multi_select", "config": {"options": opts}},
+                              {"id": "st", "name": "状态", "type": "select", "config": {"options": opts}}, {"id": "ok", "name": "熟", "type": "checkbox"}, {"id": "ref", "name": "认识", "type": "page_ref"}])
+    ev = owner.database("活动")
+    owner.tx({"op": "prop.create", "database_id": ev, "id": "who", "name": "参加", "type": "relation", "config": {"database_id": d}},
+             {"op": "prop.create", "database_id": ev, "id": "hid", "name": "内部", "type": "text", "config": {"restrict": "hidden"}},
+             {"op": "prop.create", "database_id": ev, "id": "duo", "name": "主持", "type": "relation", "config": {"database_id": d}},
+             {"op": "prop.create", "database_id": d, "id": "back", "name": "主持过", "type": "relation", "config": {"database_id": ev, "mirror_id": "duo"}},
+             {"op": "prop.update", "database_id": ev, "id": "duo", "set": {"config": {"mirror_id": "back"}}})
+    a = owner.page("林小满", db_id=d, props={"memo": "同事", "tag": ["x"], "st": "x"}, markdown="第一段")
+    b = owner.page("小满", db_id=d, icon="🌱", props={"tel": "123", "memo": "爱吃橙子", "tag": ["y", "x"], "st": "y", "ok": True, "ref": [a]}, markdown=f"第二段 [自己](/p/{a})")
+    kid = owner.page("子页", parent_id=b)
+    e1 = owner.page("聚餐", db_id=ev, props={"who": [b, a], "hid": f"找[[{b}]]", "duo": [b]})
+    e2 = owner.page("爬山", db_id=ev, props={"who": [b]})
+    doc = owner.page("日记", markdown=f"见了 [小满](/p/{b})。\n\n还有 [林小满](/p/{a})")
+    owner.req("POST", f"/pages/{b}/discussions", json={"id": (talk := new_id()), "comment_id": new_id(), "body": [{"t": "text", "v": "嗯"}]})
+    v = owner.boot()  # noqa: F841
+    owner.tx({"op": "view.create", "database_id": ev, "id": (vid := new_id()), "name": "只看小满", "type": "table", "config": {"filter": {"value": [b]}}})
+
+    page = lambda i: owner.get(f"/pages/{i}")["page"]  # noqa: E731
+    def body(i):
+        with read_session() as db:
+            return to_json(load_state(db, i))["content"]
+    view = lambda: next(x for x in owner.get(f"/pages/{ev}")["database"]["views"] if x["id"] == vid)["config"]["filter"]["value"]  # noqa: E731
+    before = {i: page(i).get("props") for i in (a, b, e1, e2)}, body(a), body(doc)
+
+    owner.tx({"op": "page.merge", "id": a, "from": [b]})
+    p = page(a)
+    assert p["title"] == "林小满" and p["icon"] == "🌱"
+    assert p["props"] == {"tel": "123", "memo": "同事\n爱吃橙子", "tag": ["x", "y"], "st": "x", "ok": True, "back": [e1]}
+    assert page(e1)["props"]["who"] == [a] and page(e1)["props"]["hid"] == f"找[[{a}]]" and a in page(e1)["props"]["duo"] and page(e2)["props"]["who"] == [a]
+    assert "第一段" in str(body(a)) and "第二段" in str(body(a)) and b not in str(body(doc)).replace(f"'was': '{b}'", "").replace(f"was={b}", "")
+    assert page(kid)["parent_id"] == a and [t["id"] for t in owner.get(f"/pages/{a}/discussions")] == [talk] and view() == [a]
+    assert {x["page"]["id"] for x in owner.get(f"/pages/{a}/backlinks")} >= {doc, e1, e2} and page(b)["trashed_at"]
+    owner.tx({"op": "page.merge", "id": a, "from": [b]})  # 断网重试
+    with read_session() as db:
+        assert db.query(PageMerge).filter_by(page_id=b).count() == 1
+
+    owner.tx({"op": "page.props", "id": a, "set": {"tel": "456"}}, {"op": "page.props", "id": e2, "set": {"who": [a, b]}})  # 合并之后又改过
+    owner.tx({"op": "page.unmerge", "id": a, "from": [b]})
+    after = {i: page(i).get("props") for i in (a, b, e1, e2)}
+    assert after[a] == {**before[0][a], "tel": "456"} and after[b] == before[0][b] and after[e1] == before[0][e1] and after[e2] == {"who": [a, b]}
+    assert "icon" not in page(a) and body(a) == before[1] and body(doc) == before[2] and view() == [b]
+    assert page(kid)["parent_id"] == b and [t["id"] for t in owner.get(f"/pages/{b}/discussions")] == [talk] and not page(b).get("trashed_at")
+    owner.tx({"op": "page.unmerge", "id": a, "from": [b]})
+    from app.db import write_session
+    from app.ydoc import append_content, append_update
+    with write_session() as db:  # 刚写下、还没整理出反向链接的正文
+        append_update(db, doc, append_content(load_state(db, doc), [{"type": "paragraph", "content": [{"type": "mention", "attrs": {"kind": "page", "id": b}}]}]), owner.id)
+    owner.tx({"op": "page.merge", "id": a, "from": [b]})  # 重做
+    assert body(doc)[-1]["content"] == [{"type": "mention", "attrs": {"kind": "page", "id": a, "was": b}}]
+    assert page(e1)["props"]["who"] == [a]
+
+    # 权限：碰到他看不到或改不了的列、别的表的条目、没有权限的条目，都不许合并
+    bob = owner.invite("merge-bob")
+    owner.req("PUT", f"/pages/{d}/share", json={"principal": f"user:{bob.id}", "role": "content"})
+    owner.tx({"op": "prop.update", "database_id": d, "id": "tel", "set": {"config": {"restrict": "locked"}}})
+    c1, c2, c3 = owner.page("丙", db_id=d), owner.page("丙", db_id=d, props={"tel": "9"}), owner.page("丙", db_id=d)
+    bob.tx({"op": "page.merge", "id": c1, "from": [c2]}, expect=403)
+    bob.tx({"op": "page.merge", "id": c1, "from": [c3]})
+    bob.tx({"op": "page.unmerge", "id": c1, "from": [c3]})
+    owner.tx({"op": "page.merge", "id": c1, "from": [e1]}, expect=400)
+    owner.tx({"op": "page.merge", "id": c1, "from": [c1]}, expect=400)
+    bob.tx({"op": "page.merge", "id": e1, "from": [e2]}, expect=404)
+    owner.tx({"op": "page.merge", "id": c1, "from": [c2, c3]})
+    owner.tx({"op": "page.unmerge", "id": c1, "from": [c2, c3]})
+    assert page(c1).get("props", {}) == {} and page(c2)["props"] == {"tel": "9"}
+
+
 def test_backlinks(owner):
     a = owner.page("目标")
     b = owner.page("来源", content={"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "mention", "attrs": {"kind": "page", "id": a, "label": "目标"}}]}]})

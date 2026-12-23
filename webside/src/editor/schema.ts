@@ -110,13 +110,14 @@ export const Audio = atom('audio', media, { parse: [{ tag: 'audio[src]', getAttr
 export const FileBlock = atom('file', media)
 export const Embed = atom('embed', attrs(attr('url'), attr('height', null, 'num'), attr('caption')), { parse: [{ tag: 'iframe[src^="https://"]', getAttrs: (e: HTMLElement) => ({ url: e.getAttribute('src') }) }] })
 export const Bookmark = atom('bookmark', attrs(attr('url'), attr('title'), attr('description'), attr('image'), attr('icon'), attr('caption')))
-export const PageLink = atom('pageLink', attrs(attr('pageId')))
+// was：合并条目时原来指向谁，撤销合并要用
+export const PageLink = atom('pageLink', attrs(attr('pageId'), attr('was')))
 export const DatabaseBlock = atom('database', attrs(attr('databaseId'), attr('hostId')))
-export const SyncedBlock = atom('syncedBlock', attrs(attr('docId'), attr('pageId')))
+export const SyncedBlock = atom('syncedBlock', attrs(attr('docId'), attr('pageId'), attr('was')))
 export const Toc = atom('toc', attrs(attr('color')))
 export const Breadcrumb = atom('breadcrumb', () => ({}))
 export const ButtonBlock = atom('button', attrs(attr('label', ''), attr('icon'), attr('actions', null, 'json')))
-export const Mention = atom('mention', attrs(attr('kind', 'user'), attr('id'), attr('label'), attr('start'), attr('end'), attr('remind'), attr('uid')), {
+export const Mention = atom('mention', attrs(attr('kind', 'user'), attr('id'), attr('label'), attr('start'), attr('end'), attr('remind'), attr('uid'), attr('was')), {
   inline: true, parse: [{ tag: 'a[href*="/p/"]', priority: 70, getAttrs: (e: HTMLElement) => { const id = pageIdOf(e.getAttribute('href') ?? ''); return id ? { kind: 'page', id } : false } }],
 })
 

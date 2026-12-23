@@ -1,5 +1,5 @@
 /** 命令面板里可执行的全部动作。新增功能时在这里登记一条，键盘用户就能用到。 */
-import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
+import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Merge, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
 import { VIEW_ICONS } from '@/database/icons'
 import { LOCALES, t } from '@/lib/i18n'
 import { copyText, download, keyLabel } from '@/lib/util'
@@ -34,6 +34,7 @@ export function commands(): Command[] {
       edit && { id: 'lock', icon: Lock, label: s.locked ? t('解锁页面') : t('锁定页面'), words: 'lock unlock', run: () => set('locked', s.locked ? null : true) },
       edit && { id: 'wide', icon: MoveHorizontal, label: s.full_width ? t('恢复标准宽度') : t('全宽显示'), words: 'full width wide', run: () => set('full_width', s.full_width ? null : true) },
       edit && p.kind === 'page' && { id: 'small', icon: ALargeSmall, label: s.small ? t('标准文字') : t('小号文字'), words: 'small text', run: () => set('small', s.small ? null : true) },
+      can(id, 'content') && p.kind === 'database' && { id: 'twins', icon: Merge, label: t('查找重复条目'), words: 'duplicate merge dedupe chongfu hebing', run: () => { panels.merge = { db: id } } },
       can(id, 'content') && { id: 'history', icon: Clock, label: p.kind === 'page' ? t('历史版本') : t('改动记录'), words: 'history version changes gaidong', run: () => { panels.history = id } },
       canExport() && { id: 'md', icon: Download, label: t('导出 Markdown'), words: 'export markdown', run: () => download(`/api/pages/${id}/export?format=md&subpages=true`) },
       p.kind === 'page' && can(id, 'content') && { id: 'suggest', icon: PencilLine, label: suggesting.has(id) ? t('退出建议模式') : t('建议模式'), hint: keyLabel('mod+alt+s'), words: 'suggest edits track changes jianyi 提案', run: () => toggleSuggesting(id) },

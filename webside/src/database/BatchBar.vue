@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 选中多行后的批量操作条。 */
-import { Archive, Copy, CornerUpRight, Link2, PencilLine, Trash2, X } from '@lucide/vue'
+import { Archive, Copy, CornerUpRight, Link2, Merge, PencilLine, Trash2, X } from '@lucide/vue'
 import { ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { newId } from '@/lib/ids'
@@ -31,7 +31,7 @@ function remove() { trash([...p.ids]); emit('clear') }
   <Teleport to="body">
     <div class="bb" role="toolbar" :aria-label="t('批量操作')">
       <span class="n">{{ t('已选 {n} 项', { n: ids.length }) }}</span>
-      <template v-if="db.writable.value"><button @click="pick"><PencilLine :size="15" />{{ t('编辑属性') }}</button><button @click="duplicate"><Copy :size="15" />{{ t('复制') }}</button><button @click="panels.move = [...ids]"><CornerUpRight :size="15" />{{ t('移动') }}</button></template>
+      <template v-if="db.writable.value"><button @click="pick"><PencilLine :size="15" />{{ t('编辑属性') }}</button><button @click="duplicate"><Copy :size="15" />{{ t('复制') }}</button><button @click="panels.move = [...ids]"><CornerUpRight :size="15" />{{ t('移动') }}</button><button v-if="ids.length > 1" @click="panels.merge = { db: db.d.id, ids: [...ids] }; emit('clear')"><Merge :size="15" />{{ t('合并') }}</button></template>
       <button @click="links"><Link2 :size="15" />{{ t('链接') }}</button>
       <button v-if="db.writable.value" @click="stow"><Archive :size="15" />{{ ids.every((i) => rec.get(i)?.archived_at) ? t('取消归档') : t('归档') }}</button>
       <button v-if="db.writable.value" class="del" @click="remove"><Trash2 :size="15" />{{ t('删除') }}</button>

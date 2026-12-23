@@ -308,6 +308,17 @@ class PageLink(Base):
     kind: Mapped[str] = mapped_column(String(8), primary_key=True)  # page 正文链接 / prop 属性链接 / user 提及
 
 
+class PageMerge(Base):
+    """合并重复条目时改了什么，供撤销用。另一条彻底删除后跟着清掉。"""
+    __tablename__ = "page_merges"
+    id: Mapped[str] = mapped_column(Id, primary_key=True)
+    page_id: Mapped[str] = _fk("pages.id", index=True)  # 被并掉的那条
+    into_id: Mapped[str] = _fk("pages.id", index=True)
+    user_id: Mapped[str] = mapped_column(Id)
+    created_at: Mapped[int] = mapped_column(Ms)
+    data: Mapped[dict] = mapped_column(JSONType)
+
+
 class PageVersion(Base):
     __tablename__ = "page_versions"
     id: Mapped[str] = mapped_column(Id, primary_key=True)

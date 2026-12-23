@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BadgeCheck, ChevronDown, ChevronUp, Clock, CloudOff, Eye, Download, Ellipsis, Import, Lock, LockOpen, Maximize2, Menu as MenuIcon, MessageSquareText, PanelLeft, PanelRight, Presentation, RefreshCw, Square, Star, Undo2, X, Bell, ListTree, MoveHorizontal, PencilLine, ALargeSmall, Printer } from '@lucide/vue'
+import { BadgeCheck, ChevronDown, ChevronUp, Clock, CloudOff, Eye, Download, Ellipsis, Import, Lock, LockOpen, Maximize2, Menu as MenuIcon, MessageSquareText, PanelLeft, PanelRight, Presentation, Merge, RefreshCw, Square, Star, Undo2, X, Bell, ListTree, MoveHorizontal, PencilLine, ALargeSmall, Printer } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { put } from '@/lib/api'
 import { ago, formatStamp } from '@/lib/dates'
@@ -67,6 +67,7 @@ function more(e: Event) {
       { icon: Undo2, label: t('撤销'), hint: keyLabel('mod+z'), disabled: !canUndo(), run: undo },
       ...(isDoc ? [{ icon: Presentation, label: t('演示'), hint: keyLabel('mod+alt+p'), run: () => { panels.presenting = p.id } }] : []),
       { icon: Clock, label: isDoc ? t('历史版本') : t('改动记录'), disabled: !can(p.id, 'content'), run: () => { panels.history = p.id } },
+      ...(isDoc || page.value?.kind !== 'database' ? [] : [{ icon: Merge, label: t('查找重复条目'), disabled: !can(p.id, 'content'), run: () => { panels.merge = { db: p.id } } }]),
       { icon: Eye, label: t('谁看过'), disabled: !can(p.id, 'content'), run: () => { panels.viewers = p.id } },
       { icon: Bell, label: t('通知'), children: ([['all', t('全部评论')], ['mentions', t('仅提及我')], ['off', t('不通知')]] as const).map(([k, label]) => ({ label, checked: detail.value?.subscription === k, run: () => { patchDetail(p.id, { subscription: k }); put(`/pages/${p.id}/subscription`, { level: k }).catch(toastError) } })) },
       { icon: Import, label: t('导入到此页…'), disabled: !edit, run: () => { panels.importer = { parent_id: p.id } } },
