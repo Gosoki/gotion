@@ -16,6 +16,7 @@ from ..ops import Tx, run_tx
 from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks
 from ..util import fast, new_id, now, pos_between, valid_id
 from ..values import link_ids
+from .comments import countable
 
 router = APIRouter(prefix="/api")
 
@@ -80,7 +81,7 @@ def page_detail(pid: str, db: Db, user: OptUser):
         out["publish"] = {"slug": pub.slug, "indexable": pub.indexable, "allow_duplicate": pub.allow_duplicate, "expires_at": pub.expires_at}
     if user:
         links = select(func.count(PageLink.source_id.distinct())).join(Page, Page.id == PageLink.source_id).where(PageLink.target_id == pid, PageLink.kind != "user", Page.trashed_at.is_(None))
-        open_ = select(func.count()).select_from(Discussion).where(Discussion.page_id == pid, Discussion.resolved_at.is_(None))
+        open_ = select(func.count()).select_from(Discussion).where(Discussion.page_id == pid, *countable(a, p.db_id))
         level = select(Subscription.level).where(Subscription.user_id == user.id, Subscription.page_id == pid)
         out["backlinks"], out["open_comments"], level = db.execute(select(links.scalar_subquery(), open_.scalar_subquery(), level.scalar_subquery())).one()
         out["subscription"] = level or "all"

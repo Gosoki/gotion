@@ -227,7 +227,7 @@ test('手机上：打开条目、日历点某天新建、时间线滑动不改�
   await signUp(page, 'thumb')
   const id = await page.evaluate(async () => {
     const nid = () => [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join(''), d = nid(), day = new Date().toLocaleDateString('sv')
-    const ops = [{ op: 'page.create', id: d, title: '安排', kind: 'database', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'dt', name: '日期', type: 'date' }] }, { op: 'page.create', id: nid(), db_id: d, title: '看病', props: { dt: { start: day } } },
+    const ops = [{ op: 'page.create', id: d, title: '安排', kind: 'database', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'dt', name: '日期', type: 'date' }] }, { op: 'page.create', id: nid(), db_id: d, title: '看病', props: { dt: { start: day } } }, { op: 'page.create', id: nid(), db_id: d, title: '还没排期', position: 'zz' },
       ...['calendar', 'timeline'].map((type, i) => ({ op: 'view.create', id: nid(), database_id: d, host_id: null, name: type, type, position: `z${i}`, config: { date: 'dt' } }))]
     await fetch('/api/tx', { method: 'POST', headers: { 'content-type': 'application/json', 'x-gotion': '1' }, body: JSON.stringify({ workspace_id: (await (await fetch('/api/boot')).json()).workspaces[0].id, ops }) })
     return d
@@ -248,6 +248,7 @@ test('手机上：打开条目、日历点某天新建、时间线滑动不改�
   await expect(page.locator('.rowprops')).toContainText(/\d+月\d+日/)
   if (browserName !== 'chromium') return c.close()  // 真实的手指滑动只有 Chromium 能模拟
   await open('timeline')
+  await expect(page.locator('.tl .un', { hasText: '还没排期' })).toBeVisible() // 手机上没有左侧列表，没日期的条目也要认得出
   const bar = page.locator('.tl .ev').filter({ hasText: '看病' }), cdp = await c.newCDPSession(page)
   const date = () => page.evaluate(async (d) => JSON.stringify(await (await fetch(`/api/databases/${d}/rows`)).json()).match(/看病.*?"start":"([\d-]+)/)?.[1] ?? '', id)
   const swipe = async (hold: number) => {

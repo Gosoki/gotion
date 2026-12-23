@@ -83,8 +83,8 @@ def database_activity(did: str, db: Db, user: CurUser, before: str = "", by: str
     pages = {p.id: p for p in db.execute(select(Page.id, Page.title, Page.icon, Page.trashed_at).where(Page.id.in_(ids)))}
     hide, out = a.hidden(did), []
     for x in acts:
-        p, item = pages[x.page_id], serialize.activity(x, hide)
-        if item and a.role(p.id) >= (CONTENT if p.trashed_at else VIEW):
+        p, item = pages.get(x.page_id), serialize.activity(x, hide)
+        if p and item and a.role(p.id) >= (CONTENT if p.trashed_at else VIEW):
             out.append({**item, "page_id": p.id, "title": p.title, "icon": p.icon, "trashed": p.trashed_at is not None})
     return {"items": out, "next": f"{acts[-1].created_at}~{acts[-1].id}" if len(acts) == size else None}
 

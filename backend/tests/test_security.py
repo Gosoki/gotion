@@ -636,6 +636,13 @@ def test_property_discussions_follow_column_limits(owner):
         assert "看得到的留言" in x and "暗号留言" not in x
     assert [t["id"] for t in ann.get(f"/pages/{a}/discussions")] == [shown] and len(owner.get(f"/pages/{a}/discussions")) == 3
     assert "暗号留言" not in ann.http.get(f"/api/workspaces/{owner.ws}/inbox").text
+    # 角标的数字也只数看得到的；看不到的条目连编号都不给
+    count = lambda u: (u.get(f"/databases/{d}/comment-counts"), u.get(f"/pages/{a}")["open_comments"])  # noqa: E731
+    assert count(ann) == ({a: 1}, 1) and count(owner) == ({a: 3}, 3)
+    b = row(owner, d, "乙")
+    owner.req("POST", f"/pages/{b}/discussions", json={"id": new_id(), "anchor": None, "body": [{"t": "text", "v": "x"}]})
+    owner.req("PUT", f"/pages/{b}/inherit", json={"inherit": False})
+    assert count(ann)[0] == {a: 1} and count(owner)[0] == {a: 3, b: 1}
     ann.req("POST", f"/discussions/{old}/comments", 404, json={"body": [{"t": "text", "v": "x"}]})
     say(ann, "pay", "x", 400)
 

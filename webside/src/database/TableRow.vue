@@ -59,7 +59,7 @@ const emit = defineEmits<{ toggle: [p: Prop]; open: [e: MouseEvent]; expand: [];
 .d-before::before { top: -2px; } .d-after::after { bottom: -1px; }
 .d-inside .td { background: var(--accent-soft); }
 /* 触屏没有悬停：打开按钮常驻，只留图标 */
-@media (hover: none) { .op, .tr.wrap .op, .multi .op { position: static; translate: none; flex: none; justify-content: center; width: 34px; height: 34px; margin: -6px -7px -6px 2px; padding: 0; background: none; box-shadow: none; color: var(--fg-3); opacity: 1; pointer-events: auto; } .op span { display: none; } .op svg { width: 16px; height: 16px; } .tw.off { opacity: .45; } }
+@media (hover: none) { .op, .tr.wrap .op, .multi .op { position: static; translate: none; flex: none; justify-content: center; width: 34px; height: 34px; margin: -6px -7px -6px 2px; padding: 0; background: none; box-shadow: none; color: var(--fg-3); opacity: 1; pointer-events: auto; } .op span { display: none; } .op svg { width: 16px; height: 16px; } .tw.off { opacity: .45; } .tw { position: relative; } .tw::after { content: ""; position: absolute; inset: -9px -7px; } }
 @media (max-width: 760px) { .grip { display: none; } .gut > .check { opacity: .6; } }
 @media print { .gut { visibility: hidden; } }
 </style>

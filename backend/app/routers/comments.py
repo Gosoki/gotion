@@ -1,7 +1,7 @@
 """评论：讨论串、回复、表情回应、解决。只要有评论权限就能用，不会改动正文。"""
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 
 from .. import events
 from ..db import write_session
@@ -70,6 +70,13 @@ def _push(db, page_id: str, did: str) -> dict | None:
     return d
 
 
+def countable(a: Access, did: str | None) -> list:
+    """数未解决讨论时的条件：挂在隐藏列上的不算，否则角标有数字、点开却是空的。"""
+    hide = a.hidden(did) if did else None
+    on = Discussion.anchor["prop"].as_string()
+    return [Discussion.resolved_at.is_(None), *([or_(on.is_(None), on.not_in(hide))] if hide else [])]
+
+
 @router.get("/pages/{pid}/discussions")
 def discussions(pid: str, db: Db, user: CurUser):
     a = Access(db, user.id)
@@ -83,7 +90,9 @@ def comment_counts(did: str, db: Db, user: CurUser):
     """数据库视图里每一行的未解决评论数。"""
     a = Access(db, user.id)
     a.require_live(did, COMMENT if a.outsider(did) else VIEW)
-    return dict(db.execute(select(Discussion.page_id, func.count()).join(Page, Page.id == Discussion.page_id).where(Page.db_id == did, Discussion.resolved_at.is_(None)).group_by(Discussion.page_id)).all())
+    out = dict(db.execute(select(Discussion.page_id, func.count()).join(Page, Page.id == Discussion.page_id).where(Page.db_id == did, *countable(a, did)).group_by(Discussion.page_id)).all())
+    a.preload(out)
+    return {i: n for i, n in out.items() if a.role(i) >= VIEW}
 
 
 class DiscussionCreate(BaseModel):

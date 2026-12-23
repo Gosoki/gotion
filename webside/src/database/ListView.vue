@@ -81,4 +81,5 @@ defineExpose({ insertRow: () => insert() })
 .picked { background: var(--accent-soft); }
 .before::before, .after::before { content: ""; position: absolute; left: 0; right: 0; height: 3px; border-radius: 2px; background: var(--accent); top: -2px; } .after::before { top: auto; bottom: -1px; }
 @media (max-width: 760px) { .lv { padding-inline: 10px; } .r { height: 40px; } }
+@media (hover: none) { .tw { position: relative; } .tw::after { content: ""; position: absolute; inset: -9px -7px; } }
 </style>

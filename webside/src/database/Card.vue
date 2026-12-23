@@ -77,5 +77,5 @@ defineExpose({ rename })
 .ks { display: grid; margin: -2px -5px 0; } .ks button { display: block; width: 100%; height: 26px; padding: 0 5px 0 24px; border-radius: 4px; font-size: 14px; } .ks .done { text-decoration: line-through; }
 .mo { position: absolute; top: 6px; right: 6px; opacity: 0; background: var(--bg-raise); }
 .card:hover .mo { opacity: 1; }
-@media (hover: none) { .mo { top: 3px; right: 3px; opacity: 1; background: none; color: var(--fg-3); } .cv ~ .mo { background: var(--bg-raise); } .tt { padding-right: 22px; } }
+@media (hover: none) { .sb { height: 32px; } .ks button { height: 36px; } .mo { top: 3px; right: 3px; opacity: 1; background: none; color: var(--fg-3); } .cv ~ .mo { background: var(--bg-raise); } .tt { padding-right: 22px; } }
 </style>
