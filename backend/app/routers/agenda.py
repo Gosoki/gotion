@@ -71,33 +71,36 @@ def agenda(ws_id: str, start: str, end: str, db: Db, user: CurUser):
 
 
 # ── 别处的日历 ───────────────────────────────────────────
-_cache: OrderedDict[str, tuple[float, str, list[dict]]] = OrderedDict()
+_cache: OrderedDict[str, tuple[float, int, tuple]] = OrderedDict()  # 网址 → (取到的时间, 大约占多少内存, 解析结果)
+CACHE_BYTES = 200_000_000
 _lock = threading.Lock()
 
 
-def _load(url: str, private: bool, ttl: float) -> tuple[str, list[dict]]:
+def _load(url: str, private: bool, ttl: float) -> tuple[str, list[dict], dict]:
     with _lock:
         hit = _cache.get(url)
     if hit and time.monotonic() - hit[0] < ttl:
-        return hit[1:]
+        return hit[2]
     try:
         _, _, body, status = net.fetch("GET", url, allow_private=private, max_bytes=MAX_BYTES, headers={"Accept": "text/calendar,*/*;q=0.5"})
         raw = body.decode("utf-8", "replace")
         if status >= 400 or "BEGIN:VCALENDAR" not in raw[:2000]:
             raise bad("not_a_calendar")
-        name, events = ics.parse(raw)
+        got = ics.parse(raw)
     except ApiError:
         if hit:  # 对方一时连不上：先用上次取到的，过一分钟再试
             with _lock:
                 _cache[url] = (time.monotonic() - ttl + 60, *hit[1:])
-            return hit[1:]
+            return hit[2]
         raise
     with _lock:
-        _cache[url] = (time.monotonic(), name, events)
+        # 解析后比原文大得多：每条日程约 1 KB，每个例外日期约 300 字节
+        _cache[url] = (time.monotonic(), len(raw) + sum(1000 + 300 * (len(e["EXDATE"]) + len(e["RDATE"])) for e in got[1]), got)
         _cache.move_to_end(url)
-        while len(_cache) > 200:
-            _cache.popitem(last=False)
-    return name, events
+        size = sum(x[1] for x in _cache.values())
+        while size > CACHE_BYTES and len(_cache) > 1:
+            size -= _cache.popitem(last=False)[1][1]
+    return got
 
 
 class Source(BaseModel):
@@ -141,7 +144,7 @@ def source_add(body: Source, user: CurUser):
         rules = _rules(db)
     if any(s.url == url for s in have):
         raise bad("calendar_exists")
-    name, _ = _load(url, *rules)  # 先取一次：网址不对当场就说
+    name = _load(url, *rules)[0]  # 先取一次：网址不对当场就说
     with write_session() as db:
         s = CalendarSource(id=new_id(), user_id=user.id, url=url, name=(body.name.strip() or name or urlsplit(url).hostname or "")[:200], color=body.color, created_at=now())
         db.add(s)
@@ -169,4 +172,6 @@ def source_events(sid: str, start: str, end: str, db: Db, user: CurUser, tz: str
     lo, hi = window(start, end)
     url, rules = _mine(db, sid, user.id).url, _rules(db)
     db.rollback()  # 对方可能很慢，等的时候不占着数据库连接
-    return fast(ics.expand([dict(e) for e in _load(url, *rules)[1]], lo, hi, ics.zone(tz, timezone.utc)))
+    _, events, zones = _load(url, *rules)
+    items, full = ics.expand([dict(e) for e in events], zones, lo, hi, ics.zone(tz, timezone.utc))
+    return fast({"events": items, "full": full})

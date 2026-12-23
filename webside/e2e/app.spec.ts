@@ -1234,6 +1234,7 @@ test('总日历：各张表的日期放在一起，点一下就记，拖动改�
   await page.keyboard.press('ControlOrMeta+z')
   await expect(ev).toContainText('10:00 – 11:00')
   // 点空白处记一条，时间已经填好；第一次会建好「随手记」表
+  await main.locator('.tg').evaluate((el) => { el.scrollTop = 9 * 46 })  // 半夜跑的时候，打开停在零点附近
   const col = (await main.locator('.cl').boundingBox())!, at = (await main.locator('.bd').boundingBox())!
   await page.mouse.click(col.x + col.width / 2, at.y + 14 * 46 + 5)
   await expect(page.locator('.pop .wh')).toContainText('14:00')
@@ -1248,6 +1249,24 @@ test('总日历：各张表的日期放在一起，点一下就记，拖动改�
   await main.getByRole('button', { name: '月', exact: true }).click()
   await page.getByRole('menuitemcheckbox', { name: '周（按小时）' }).click()
   await expect(main.locator('.tg .sl')).toHaveCount(2)
+  // 跨好几天的定时日程排在上面，横着拖只挪日期，时刻不变
+  const props = (op?: object) => page.evaluate(async (op) => {
+    const h = { 'content-type': 'application/json', 'x-gotion': '1' }, ws = (await (await fetch('/api/boot')).json()).workspaces[0].id, db = 'c'.repeat(31) + '1'
+    if (op) await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [op] }) })
+    return (await (await fetch('/api/databases/' + db)).json()).rows.find((r: any) => r.title === '出差')?.props.when
+  }, op)
+  const day = (n: number, hh: number) => { const d = new Date(); d.setDate(d.getDate() - d.getDay() + n); d.setHours(hh, 0, 0, 0); return d.toISOString() }  // 本周的星期几
+  await props({ op: 'page.create', id: 'c'.repeat(30) + '99', db_id: 'c'.repeat(31) + '1', title: '出差', props: { when: { start: day(new Date().getDay() ? 2 : 1, 10), end: day(new Date().getDay() ? 4 : 3, 18) } } })
+  const was = await props(), bar = main.locator('.tg .br').filter({ hasText: '出差' })
+  await expect(bar).toBeVisible()
+  const r = (await bar.boundingBox())!, w = (await main.locator('.tg .cl').first().boundingBox())!.width, back = r.x - w > (await main.locator('.tg .cl').first().boundingBox())!.x - 5 ? -1 : 1
+  await page.mouse.move(r.x + 20, r.y + 8)
+  await page.mouse.down()
+  await page.mouse.move(r.x + 40, r.y + 8, { steps: 3 })
+  await page.mouse.move(r.x + 20 + back * w, r.y + 8, { steps: 5 })
+  await page.mouse.up()
+  const moved = (x: string) => { const d = new Date(x); d.setDate(d.getDate() + back); return d.toISOString() }
+  await expect.poll(() => props()).toEqual({ start: moved(was.start), end: moved(was.end) })
 })
 
 test('合集：几张表放在一起看，改动写回原来的表', async ({ page, browser }) => {
@@ -1345,6 +1364,39 @@ test('合集：几张表放在一起看，改动写回原来的表', async ({ pa
   await page.locator('.vp').getByRole('button', { name: /合并别的表/ }).click()
   await page.getByRole('button', { name: '不再合并「生活」' }).click()
   await expect(main.locator('.tr')).toHaveCount(3)
+})
+
+test('合集：空列直接写、插在旁边、用来源表的模板', async ({ page }) => {
+  await signUp(page, 'gatherer')
+  const id = (n: number) => String(n).padStart(32, 'b')
+  await page.evaluate(async () => {
+    const h = { 'content-type': 'application/json', 'x-gotion': '1' }, ws = (await (await fetch('/api/boot')).json()).workspaces[0].id, id = (n: number) => String(n).padStart(32, 'b')
+    const db = (n: number, title: string, settings = {}) => ({ op: 'page.create', id: id(n), kind: 'database', title, settings, properties: [{ id: 'title', name: '名称', type: 'title' }], views: [{ id: id(n + 50), name: '表格', type: 'table', config: {} }] })
+    const r = await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [db(1, '工作'), db(3, '全部', { sources: [{ db: id(1) }], new_in: id(1) }),
+      { op: 'page.create', id: id(11), db_id: id(1), title: '评审会', position: 'F' }, { op: 'page.create', id: id(12), db_id: id(1), title: '对账', position: 'V' }, { op: 'page.create', id: id(13), db_id: id(1), title: '周报模板', is_template: true }, { op: 'page.create', id: id(31), db_id: id(3), title: '自己的' }] }) })
+    if (!r.ok) throw new Error(await r.text())
+  })
+  await page.goto('/p/' + id(3))
+  const main = page.locator('#main'), row = (s: string) => main.locator('.tr', { hasText: s }), names = main.locator('.tr .td:nth-child(1 of .td)')
+  await expect(names).toHaveText([/自己的/, /评审会/, /对账/])
+  // 最右边的空列：两张表一起多出这一列，写的内容落在条目自己的表里
+  await row('评审会').locator('.td').nth(1).click()
+  await page.keyboard.type('要带电脑')
+  await page.keyboard.press('Enter')
+  await expect(row('评审会')).toContainText('要带电脑')
+  await synced(page)
+  // 右键插在它下面，就留在那里
+  await row('评审会').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '在下方插入' }).click()
+  await expect(names).toHaveText([/自己的/, /评审会/, /^(?!.*对账)/, /对账/])
+  // 模板菜单列的是新条目要去的那张表的
+  await main.locator('.new').getByRole('button', { name: '模板' }).click()
+  await page.getByRole('menuitem', { name: '周报模板' }).click()
+  await expect(names.filter({ hasText: '周报模板' })).toHaveCount(1)
+  await synced(page)
+  await page.goto('/p/' + id(1))
+  await expect(main.locator('.tr')).toHaveCount(4)
+  await expect(row('评审会')).toContainText('要带电脑')
 })
 
 test('发布的页面引用了没公开的表：两边都说清楚，一起公开后访客看得到', async ({ page, browser }) => {

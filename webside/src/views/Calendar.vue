@@ -48,7 +48,7 @@ const title = computed(() => (mode.value === 'day' ? fmt(cursor.value, { year: '
 document.title = `${t('日历')} · Gotion`
 
 // ── 数据 ─────────────────────────────────────────────────
-const tables = shallowRef<Table[]>([]), ids = reactive(new Set<string>()), full = ref(false), ready = ref(false)
+const tables = shallowRef<Table[]>([]), ids = reactive(new Set<string>()), full = ref(false), cutoff = reactive(new Set<string>()), ready = ref(false)
 const sources = ref<Source[]>([]), outside = reactive(new Map<string, Outside[]>()), broken = reactive(new Set<string>())
 async function load() {
   const [start, end] = range.value
@@ -66,8 +66,8 @@ async function loadOutside(s: Source) {
   const [start, end] = range.value
   if (own.hidden.includes(s.id)) return
   try {
-    const r = await get<Outside[]>(`/calendar-sources/${s.id}/events?start=${start}&end=${end}&tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`)
-    if (start === range.value[0] && end === range.value[1]) { outside.set(s.id, r); broken.delete(s.id) }
+    const r = await get<{ events: Outside[]; full: boolean }>(`/calendar-sources/${s.id}/events?start=${start}&end=${end}&tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`)
+    if (start === range.value[0] && end === range.value[1]) { outside.set(s.id, r.events); broken.delete(s.id); if (r.full) cutoff.add(s.id); else cutoff.delete(s.id) }
   } catch { broken.add(s.id) }
 }
 const all = () => { void load(); sources.value.forEach((s) => void loadOutside(s)) }
@@ -155,7 +155,7 @@ const MODES = computed(() => [['month', t('月')], ['week', isMobile.value ? t('
       <div class="seg" role="radiogroup" :aria-label="t('显示范围')"><button v-for="[m, name] in MODES" :key="m" role="radio" :aria-checked="mode === m" @click="go(cursor, m)">{{ name }}</button></div>
       <div class="nv"><button class="icon-btn" :aria-label="t('上一页')" @click="step(-1)"><ChevronLeft :size="17" /></button><button class="btn sm ghost" @click="go(new Date())">{{ t('今天') }}</button><button class="icon-btn" :aria-label="t('下一页')" @click="step(1)"><ChevronRight :size="17" /></button></div>
     </header>
-    <p v-if="full" class="warn">{{ t('这段时间的条目太多，只显示了一部分。可以换成按周或按日看。') }}</p>
+    <p v-if="full || sources.some((s) => cutoff.has(s.id) && !own.hidden.includes(s.id))" class="warn">{{ t('这段时间的条目太多，只显示了一部分。可以换成按周或按日看。') }}</p>
     <main>
       <MonthGrid v-if="mode === 'month'" :month="cursor" :items="items" :writable="writable" @open="open" @menu="menu" @change="change" @create="create" @day="(d) => go(d, 'day')" />
       <TimeGrid v-else :key="mode" fill :days="days" :items="items" :writable="writable" @open="open" @menu="menu" @change="change" @create="create" @day="(d) => go(d, 'day')" />

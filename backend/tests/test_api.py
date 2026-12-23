@@ -548,6 +548,8 @@ def test_outside_calendars(owner, member, monkeypatch):
     owner.req("POST", "/calendar-sources", 400, json={"url": "https://cal.example.com/a.ics"})
     owner.req("POST", "/calendar-sources", 422, json={"url": "https://x.example.com", "color": "url(x)"})
     ev = owner.get(f"/calendar-sources/{s['id']}/events?start=2026-05-01&end=2026-05-31&tz=Asia/Tokyo")
+    assert not ev["full"]
+    ev = ev["events"]
     assert [(e["title"], e["start"], e.get("end")) for e in ev] == [
         ("连休", "2026-05-03", "2026-05-05"), ("周会; 全员", "2026-05-04T00:30:00Z", "2026-05-04T01:00:00Z"),
         ("周会（改期）", "2026-05-19T06:00:00Z", "2026-05-19T07:00:00Z"), ("周会; 全员", "2026-05-25T00:30:00Z", "2026-05-25T01:00:00Z")]
@@ -559,6 +561,61 @@ def test_outside_calendars(owner, member, monkeypatch):
     owner.req("POST", "/calendar-sources", 400, json={"url": "https://b.example.com/x"})
     owner.req("DELETE", f"/calendar-sources/{s['id']}")
     assert owner.get("/calendar-sources") == []
+
+
+def test_ics_hard_cases():
+    """怪规则拖不垮，也不连累别的日程；时区、例外按规范来。"""
+    import time as clock
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    from app import ics
+    tokyo = ZoneInfo("Asia/Tokyo")
+
+    def run(*events, lo=date(2026, 5, 1), hi=date(2026, 5, 31), head=""):
+        raw = "BEGIN:VCALENDAR\n" + head + "".join(f"BEGIN:VEVENT\nUID:{i}\n{e}\nEND:VEVENT\n" for i, e in enumerate(events)) + "END:VCALENDAR"
+        _, l, zones = ics.parse(raw.replace("\n", "\r\n"))
+        return ics.expand(l, zones, lo, hi, tokyo)
+    starts = lambda *a, **k: [e["start"] for e in run(*a, **k)[0]]  # noqa: E731
+    t = clock.perf_counter()
+    good = "DTSTART;VALUE=DATE:20260506"
+    for r in ("FREQ=DAILY;INTERVAL=0;BYMONTH=2", "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30", "FREQ=YEARLY;BYDAY=60MO", "FREQ=DAILY;BYEASTER=400", "FREQ=YEARLY;INTERVAL=-1", "FREQ=DAILY;COUNT=99999999999", "FREQ=WEEKLY;BYDAY=", "RRULE", "FREQ=YEARLY;BYMONTHDAY=99"):
+        assert "2026-05-06" in starts(f"DTSTART:20260105T000000Z\nRRULE:{r}", good), r
+    out, full = run(*["DTSTART:19000101T000000Z\nRRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30;COUNT=5"] * 500)
+    assert out == [] and full and clock.perf_counter() - t < 20
+    # 很多年前开始的重复日程，再多也不会漏
+    for rule, n in (("FREQ=WEEKLY", 1), ("FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR", 5), ("FREQ=DAILY", 7)):
+        out, full = run(*[f"DTSTART:20120102T000000Z\nRRULE:{rule}"] * 300, lo=date(2026, 5, 4), hi=date(2026, 5, 10))
+        assert len(out) == 300 * n and not full
+    # Outlook 的时区名、文件自带的时区
+    assert starts("DTSTART;TZID=Central Europe Standard Time:20260505T100000", "DTSTART;TZID=E. Australia Standard Time:20260506T100000") == ["2026-05-05T08:00:00Z", "2026-05-06T00:00:00Z"]
+    head = """BEGIN:VTIMEZONE
+TZID:自定义
+BEGIN:STANDARD
+DTSTART:16010101T030000
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=10
+END:STANDARD
+BEGIN:DAYLIGHT
+DTSTART:16010101T020000
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=3
+END:DAYLIGHT
+END:VTIMEZONE
+"""
+    weekly = "DTSTART;TZID=自定义:20260301T100000\nDTEND;TZID=自定义:20260301T110000\nRRULE:FREQ=WEEKLY;UNTIL=20260405T080000Z"
+    assert starts(weekly, lo=date(2026, 3, 15), hi=date(2026, 4, 20), head=head) == ["2026-03-15T09:00:00Z", "2026-03-22T09:00:00Z", "2026-03-29T08:00:00Z", "2026-04-05T08:00:00Z"]
+    # 加出来的日期按它自己的时区；例外只写日期也算数
+    assert starts("DTSTART;TZID=Asia/Tokyo:20260505T100000\nRDATE:20260510T010000Z") == ["2026-05-05T01:00:00Z", "2026-05-10T01:00:00Z"]
+    assert starts("DTSTART;TZID=Asia/Tokyo:20260505T100000\nRRULE:FREQ=DAILY;COUNT=3\nEXDATE;VALUE=DATE:20260506") == ["2026-05-05T01:00:00Z", "2026-05-07T01:00:00Z"]
+    # 每月 31 号、二月 29 日、每月最后一个工作日
+    assert starts("DTSTART;VALUE=DATE:20250131\nRRULE:FREQ=MONTHLY", lo=date(2026, 4, 1), hi=date(2026, 6, 30)) == ["2026-05-31"]
+    assert starts("DTSTART;VALUE=DATE:20240229\nRRULE:FREQ=YEARLY", lo=date(2028, 2, 1), hi=date(2028, 3, 31)) == ["2028-02-29"]
+    assert starts("DTSTART;VALUE=DATE:20240131\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1") == ["2026-05-29"]
+    # 混写「第几个星期几」和「每个星期几」：取并集
+    assert starts("DTSTART;VALUE=DATE:20260101\nRRULE:FREQ=MONTHLY;BYDAY=1MO,SU", hi=date(2026, 5, 10)) == ["2026-05-03", "2026-05-04", "2026-05-10"]
 
 
 def test_calendar_feed(owner, member, outsider, monkeypatch):

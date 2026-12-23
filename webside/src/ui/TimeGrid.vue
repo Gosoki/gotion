@@ -54,6 +54,7 @@ function grab(e: PointerEvent, x: CalItem, resize = false) {
     edge(m)
     const to = under(m)
     if (resize) { const end = at(to.day, snap(to.min ?? 0)); ghost.value = { key: x.key, start: x.start, end: end.getTime() - x.start.getTime() >= STEP * 60_000 ? end : new Date(x.start.getTime() + STEP * 60_000), allDay: false }; return }
+    if (to.min === null && from.min === null && !x.allDay) { const n = diffDays(from.day, to.day); ghost.value = { key: x.key, start: addDays(x.start, n), end: addDays(x.end, n), allDay: false }; return }  // 跨好几天的定时日程：只挪日期，时刻不变
     if (to.min === null) { const s = addDays(x.allDay ? x.start : at(x.start, 0), diffDays(from.day, to.day)); ghost.value = { key: x.key, start: s, end: x.allDay ? addDays(s, diffDays(x.start, x.end)) : s, allDay: true }; return }
     const s = x.allDay ? at(to.day, snap(to.min, 30)) : at(to.day, snap(to.min - off))
     ghost.value = { key: x.key, start: s, end: new Date(s.getTime() + (x.allDay ? 3600_000 : len)), allDay: false }
