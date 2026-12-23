@@ -5,9 +5,10 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { nameKey } from '@/database/twins'
 import { get, post } from '@/lib/api'
 import { t } from '@/lib/i18n'
+import { router } from '@/router'
 import { hoverCard } from '@/editor/hovercard'
 import { clickMode, openPage, peek } from '@/store/nav'
-import { dbRows, dbs, kids, listed, rec } from '@/store/records'
+import { dbRows, dbs, kids, listed, rec, ws } from '@/store/records'
 import { onMessage } from '@/store/socket'
 import { absorb, commit } from '@/store/tx'
 import { panels, toastError } from '@/store/ui'
@@ -70,7 +71,7 @@ const go = (id: string, e: MouseEvent) => openPage(id, clickMode(e, peek.value ?
     <section v-if="loose.length"><h3>{{ t('子页面') }}</h3><button v-for="c in loose" :key="c.id" class="line" @click="go(c.id, $event)"><PageIcon :icon="c.icon" :kind="c.kind" :size="18" /><span class="ellipsis">{{ pageTitle(c) }}</span></button></section>
     <section v-if="same.length" class="hit same"><Merge :size="15" /><span class="grow">{{ t('这张表里还有 {n} 条同名的', { n: same.length }) }}</span><button class="act" @click="panels.merge = { db: me!.db_id!, ids: [p.id, ...same] }">{{ t('合并') }}</button></section>
     <section v-if="total">
-      <button class="tog" :aria-expanded="open" @click="open = !open"><Link2 :size="15" />{{ t('{n} 处链接到这里', { n: total }) }}</button>
+      <div class="bar"><button class="tog" :aria-expanded="open" @click="open = !open"><Link2 :size="15" />{{ t('{n} 处链接到这里', { n: total }) }}</button><button v-if="ws.info" class="act" @click="router.push({ path: '/graph', query: { root: p.id } })">{{ t('关系图') }}</button></div>
       <template v-if="open"><div v-for="g in groups" :key="g.id"><h4><PageIcon v-if="g.id" :icon="g.icon" kind="database" :size="14" />{{ g.name }}</h4><button v-for="x in g.list" :key="x.page.id" class="line" @click="go(x.page.id, $event)" @pointerenter="hoverCard(x.page.id, $event)" @pointerleave="hoverCard('')"><PageIcon :icon="x.page.icon" :kind="x.page.kind" :size="18" /><span class="ellipsis">{{ pageTitle(x.page) }}</span><small v-if="x.via.length" class="dimmer ellipsis">{{ x.via.join('、') }}</small></button></div></template>
     </section>
     <section v-if="loosely.length" class="maybe">

@@ -1,5 +1,5 @@
 /** 命令面板里可执行的全部动作。新增功能时在这里登记一条，键盘用户就能用到。 */
-import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Merge, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users } from '@lucide/vue'
+import { Archive, ALargeSmall, ArrowLeft, ArrowRight, Bell, Clock, Copy, CornerUpRight, Download, FilePlus2, Files, FileText, Hash, Home, Inbox, Keyboard, Languages, LayoutTemplate, Link2, Lock, LogOut, Merge, Moon, MoveHorizontal, Palette, PanelLeft, PencilLine, Sparkles, Presentation, Printer, Redo2, Settings, Star, Sun, Trash2, Undo2, Upload, UserPlus, Users, Waypoints } from '@lucide/vue'
 import { VIEW_ICONS } from '@/database/icons'
 import { LOCALES, t } from '@/lib/i18n'
 import { copyText, download, keyLabel } from '@/lib/util'
@@ -34,6 +34,7 @@ export function commands(): Command[] {
       edit && { id: 'lock', icon: Lock, label: s.locked ? t('解锁页面') : t('锁定页面'), words: 'lock unlock', run: () => set('locked', s.locked ? null : true) },
       edit && { id: 'wide', icon: MoveHorizontal, label: s.full_width ? t('恢复标准宽度') : t('全宽显示'), words: 'full width wide', run: () => set('full_width', s.full_width ? null : true) },
       edit && p.kind === 'page' && { id: 'small', icon: ALargeSmall, label: s.small ? t('标准文字') : t('小号文字'), words: 'small text', run: () => set('small', s.small ? null : true) },
+      { id: 'around', icon: Waypoints, label: t('在关系图里看'), words: 'graph links network guanxi', run: () => router.push({ path: '/graph', query: { root: id } }) },
       can(id, 'content') && p.kind === 'database' && { id: 'twins', icon: Merge, label: t('查找重复条目'), words: 'duplicate merge dedupe chongfu hebing', run: () => { panels.merge = { db: id } } },
       can(id, 'content') && { id: 'history', icon: Clock, label: p.kind === 'page' ? t('历史版本') : t('改动记录'), words: 'history version changes gaidong', run: () => { panels.history = id } },
       canExport() && { id: 'md', icon: Download, label: t('导出 Markdown'), words: 'export markdown', run: () => download(`/api/pages/${id}/export?format=md&subpages=true`) },
@@ -55,6 +56,7 @@ export function commands(): Command[] {
   add(t('前往'), [
     { id: 'home', icon: Home, label: t('首页'), words: 'home', run: () => router.push('/') },
     { id: 'library', icon: Files, label: t('所有页面'), words: 'library all pages', run: () => router.push('/library') },
+    { id: 'graph', icon: Waypoints, label: t('关系图'), words: 'graph links network guanxi', run: () => router.push('/graph') },
     { id: 'inbox', icon: Inbox, label: t('收件箱'), hint: keyLabel('alt+i'), words: 'inbox notification', run: () => { panels.inbox = true } },
     { id: 'bin', icon: Trash2, label: t('回收站'), words: 'trash', run: () => { panels.trash = true } },
     { id: 'archived', icon: Archive, label: t('已归档的页面'), words: 'archive guidang', run: () => { panels.trash = 'archive' } },

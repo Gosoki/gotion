@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronDown, Database, Files, ChevronsLeft, ChevronsUpDown, Home, Inbox, LayoutTemplate, MoreHorizontal, Plus, Search, Settings, Sparkles, SquarePen, Trash2, Upload, UserPlus, Users, LogOut, Check, FilePlus2 } from '@lucide/vue'
+import { ChevronDown, Database, Files, ChevronsLeft, ChevronsUpDown, Home, Inbox, LayoutTemplate, MoreHorizontal, Plus, Search, Settings, Sparkles, SquarePen, Trash2, Upload, UserPlus, Users, LogOut, Check, FilePlus2, Waypoints } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { del, post, put } from '@/lib/api'
@@ -119,6 +119,7 @@ const count = computed(() => (childrenOf.value.get('me')?.length ?? 0))
       <button @click="panels.palette = true; panels.sidebarMobile = false"><Search :size="16" /><span class="grow">{{ t('搜索') }}</span><span v-if="!isMobile" class="kbd">{{ keyLabel('mod+k') }}</span></button>
       <button :class="{ on: route.name === 'home' }" @click="router.push('/'); panels.sidebarMobile = false"><Home :size="16" />{{ t('首页') }}</button>
       <button :class="{ on: route.name === 'library' }" @click="router.push('/library'); panels.sidebarMobile = false"><Files :size="16" />{{ t('所有页面') }}</button>
+      <button :class="{ on: route.name === 'graph' }" @click="router.push('/graph'); panels.sidebarMobile = false"><Waypoints :size="16" />{{ t('关系图') }}</button>
       <button v-if="session.ai" @click="panels.ask = ''; panels.sidebarMobile = false"><Sparkles :size="16" />{{ t('问 AI') }}</button>
       <button data-panel="inbox" :class="{ on: panels.inbox }" @click.stop="panels.inbox = !panels.inbox; panels.sidebarMobile = false"><Inbox :size="16" /><span class="grow">{{ t('收件箱') }}</span><span v-if="ws.unread" class="badge">{{ ws.unread > 99 ? '99+' : ws.unread }}</span></button>
     </div>

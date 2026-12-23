@@ -5,7 +5,7 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
-from .. import audit, derive, events, fts, serialize, ydoc
+from .. import audit, derive, events, fts, graph, serialize, ydoc
 from ..db import write_session
 from ..deps import ClientId, CurUser, Db, OptUser
 from ..derive import backlink_map
@@ -451,6 +451,18 @@ def database_backlinks(did: str, db: Db, user: CurUser):
     a = Access(db, user.id)
     a.require(did, VIEW)
     return fast(backlink_map(db, a, did))
+
+
+@router.get("/workspaces/{ws_id}/graph")
+def link_graph(ws_id: str, db: Db, user: CurUser, root: str | None = None, depth: int = 2):
+    """关系图。root 为空时看整个工作区；给了页面就从它往外找 depth 圈，给了数据库就从它的每一行往外找。"""
+    a = Access(db, user.id)
+    a.require_member(ws_id)
+    if root:
+        a.require_live(root, VIEW)
+        if a.node(root).workspace_id != ws_id:
+            raise not_found()
+    return fast(graph.build(db, a, ws_id, root, max(1, min(depth, 4))))
 
 
 # ── 个人状态 ─────────────────────────────────────────────

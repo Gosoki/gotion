@@ -932,6 +932,42 @@ test('合并重复条目：内容并在一起、链接改过来，一次撤销�
   await expect(cell(1, 0)).toContainText('陈屿')
 })
 
+test('关系图：看谁和谁相连，换中心、点开、新链接自动出现', async ({ page }) => {
+  await signUp(page, 'grapher')
+  await page.locator('nav.side').getByRole('button', { name: '关系图' }).click()
+  await expect(page.getByText('还没有任何链接')).toBeVisible()
+  const link = (title: string, to: string[]) => page.evaluate(async ({ title, to }) => {
+    const b = crypto.getRandomValues(new Uint8Array(16)), ms = Date.now()
+    for (let i = 0; i < 6; i++) b[i] = Math.floor(ms / 256 ** (5 - i)) % 256
+    b[6] = b[6]! & 15 | 112; b[8] = b[8]! & 63 | 128
+    const id = [...b].map((x) => x.toString(16).padStart(2, '0')).join(''), boot = await (await fetch('/api/boot')).json()
+    const r = await fetch('/api/tx', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gotion': '1' }, body: JSON.stringify({ workspace_id: boot.workspaces[0].id, ops: [{ op: 'page.create', id, title, markdown: to.map((x) => `[原文](/p/${x})`).join(' ') }] }) })
+    if (!r.ok) throw new Error(await r.text())
+    return id
+  }, { title, to })
+  const hub = await link('鲁迅', []), book = await link('呐喊', [hub])
+  await link('彷徨', [hub])
+  await link('读书笔记', [book])
+  const list = page.locator('aside'), item = (s: string) => list.getByRole('button', { name: s })
+  await expect(item('读书笔记')).toBeVisible()  // 停在这一页，新链接自己冒出来
+  await item('鲁迅').click()
+  await expect(list).toContainText('链接到它的2')
+  await list.getByRole('button', { name: '以它为中心' }).click()
+  await expect(page).toHaveURL(new RegExp(`root=${hub}`))
+  await page.locator('header').getByRole('combobox').selectOption('1')
+  await page.getByPlaceholder('按名称查找…').fill('笔记')
+  await expect(list).toContainText('找到 0 个')  // 只看一圈时，隔着一层的不在里面
+  await page.locator('header').getByRole('combobox').selectOption('2')
+  await expect(list).toContainText('找到 1 个')
+  await item('读书笔记').click()
+  await expect(list).toContainText('它链接到1')
+  await page.waitForTimeout(600)
+  // 刚选中的那个点会移到画面正中：双击它就在侧边打开
+  await page.locator('canvas').dblclick()
+  await expect(page).toHaveURL(/peek=/)
+  await expect(page.locator('.ProseMirror')).toContainText('原文')
+})
+
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {
   await signUp(page, 'robot')
   await page.locator('nav.side').getByRole('button', { name: '搜索' }).click()

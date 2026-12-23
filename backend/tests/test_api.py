@@ -1417,3 +1417,37 @@ def test_positions_stay_short(owner):
     with read_session() as db:
         rows = db.execute(select(Page.id, Page.position).where(Page.db_id == d).order_by(Page.position, Page.id)).all()
     assert [r.id for r in rows] == ids and max(len(r.position) for r in rows) < 32 and len({r.position for r in rows}) == len(ids)
+
+
+def test_link_graph(owner, member, outsider):
+    """关系图：正文链接、文字格里的链接、双向关联都算；看不到的页面和列不出现。"""
+    a, b = owner.database("图-书", []), owner.database("图-人", [])
+    owner.tx({"op": "prop.create", "database_id": a, "id": "au", "name": "作者", "type": "relation", "config": {"database_id": b, "mirror_id": "bk"}},
+             {"op": "prop.create", "database_id": b, "id": "bk", "name": "书", "type": "relation", "config": {"database_id": a, "mirror_id": "au"}},
+             {"op": "prop.create", "database_id": a, "id": "tx", "name": "备注", "type": "text"}, {"op": "prop.create", "database_id": a, "id": "hid", "name": "内情", "type": "page_ref"})
+    lu = row(owner, b, "鲁迅")
+    note, secret = owner.page("读书笔记"), owner.page("内情页")
+    book = row(owner, a, "呐喊", au=[lu], tx=f"见 [[{note}]]", hid=[secret])
+    far = owner.page("更远的一页", markdown=f"[笔记](/p/{note})")
+    names = lambda g: {n["title"] for n in g["nodes"]}
+    g = lambda u, **q: u.get(f"/workspaces/{owner.ws}/graph", params=q)
+    one = g(owner, root=book, depth=1)
+    assert names(one) == {"呐喊", "鲁迅", "读书笔记", "内情页"} and next(n for n in one["nodes"] if n["id"] == book)["n"] == 3
+    assert "更远的一页" in names(g(owner, root=book, depth=2))
+    assert {"呐喊", "鲁迅"} <= names(g(owner, root=lu, depth=1)) and names(g(owner, root=b, depth=1)) >= {"图-人", "鲁迅", "呐喊"}
+    whole = g(owner)
+    assert {"呐喊", "鲁迅", "更远的一页"} <= names(whole) and [book, note] in whole["edges"] and whole["dbs"][a]["title"] == "图-书"
+    assert {far, note} <= {n["id"] for n in whole["nodes"]}
+    # 私人页面别人看不到；共享了书表的人看不到隐藏列里的链接
+    assert names(g(member)).isdisjoint({"呐喊", "鲁迅", "内情页"})
+    member.get(f"/workspaces/{owner.ws}/graph", 404, params={"root": book})
+    outsider.get(f"/workspaces/{owner.ws}/graph", 404)
+    for x in (a, b, secret, note):
+        owner.req("PUT", f"/pages/{x}/share", json={"principal": f"user:{member.id}", "role": "content"})
+    assert "内情页" in names(g(member, root=book, depth=1))
+    owner.tx({"op": "prop.update", "database_id": a, "id": "hid", "set": {"config": {"restrict": "hidden"}}})
+    assert names(g(member, root=book, depth=1)) == {"呐喊", "鲁迅", "读书笔记"}
+    owner.tx({"op": "prop.update", "database_id": a, "id": "au", "set": {"config": {"database_id": b, "mirror_id": "bk", "restrict": "hidden"}}}, {"op": "prop.update", "database_id": b, "id": "bk", "set": {"config": {"database_id": a, "mirror_id": "au", "restrict": "hidden"}}})
+    assert names(g(member, root=book, depth=1)) == {"呐喊", "读书笔记"} and names(g(member, root=lu, depth=1)) == {"鲁迅"}
+    owner.tx({"op": "page.trash", "id": note})
+    assert "读书笔记" not in names(g(owner, root=book, depth=1))

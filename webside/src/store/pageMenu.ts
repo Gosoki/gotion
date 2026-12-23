@@ -1,5 +1,5 @@
 /** 页面的通用操作菜单：侧边栏、顶栏、卡片、搜索结果共用同一份。 */
-import { Archive, ArchiveRestore, ArrowUpRight, Copy, LayoutTemplate, CornerUpRight, Link2, PanelRight, PencilLine, Star, StarOff, Trash2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, ArrowUpRight, Copy, LayoutTemplate, CornerUpRight, Link2, PanelRight, PencilLine, Star, StarOff, Trash2, Waypoints } from '@lucide/vue'
 import { newId } from '@/lib/ids'
 import { t } from '@/lib/i18n'
 import { copyText, keyLabel } from '@/lib/util'
@@ -50,6 +50,7 @@ export function pageMenu(id: string, o: { rename?: () => void } = {}): MenuItem[
     { divider: true },
     { icon: fav ? StarOff : Star, label: fav ? t('取消收藏') : t('收藏'), run: () => toggleFavorite(id) },
     { icon: Link2, label: t('复制链接'), run: () => copyLink(id) },
+    { icon: Waypoints, label: t('在关系图里看'), run: () => router.push({ path: '/graph', query: { root: id } }) },
     { divider: true },
     { icon: PencilLine, label: t('重命名'), disabled: !edit, run: () => (o.rename ? o.rename() : renamePage(id)) },
     { icon: Copy, label: t('创建副本'), disabled: !edit, run: () => { const n = duplicatePage(id); if (!p.db_id) openPage(n) } },
