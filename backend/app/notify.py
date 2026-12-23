@@ -14,7 +14,7 @@ def notify(db, *, user_id: str, workspace_id: str, type: str, page_id: str | Non
         if Access(db, user_id).role(page_id) < VIEW:
             return  # 没有权限的人不会收到（否则通知会泄露标题与内容）
         sub = db.get(Subscription, (user_id, page_id))
-        if sub and (sub.level == "off" or (sub.level == "mentions" and type == "comment")):
+        if sub and type != "access" and (sub.level == "off" or (sub.level == "mentions" and type == "comment")):
             return
     n = Notification(id=new_id(), user_id=user_id, workspace_id=workspace_id, type=type, page_id=page_id, actor_id=actor_id, data=data or {}, created_at=now())
     db.add(n)

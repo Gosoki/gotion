@@ -375,7 +375,7 @@ class Notification(Base):
     id: Mapped[str] = mapped_column(Id, primary_key=True)
     user_id: Mapped[str] = _fk("users.id")
     workspace_id: Mapped[str] = _fk("workspaces.id")
-    type: Mapped[str] = mapped_column(String(32))  # mention / comment / reply / assign / share / reminder / automation
+    type: Mapped[str] = mapped_column(String(32))  # mention / comment / reply / assign / share / access / reminder / automation
     page_id: Mapped[str | None] = mapped_column(Id)
     actor_id: Mapped[str | None] = mapped_column(Id)
     data: Mapped[dict] = mapped_column(JSONType, default=dict)

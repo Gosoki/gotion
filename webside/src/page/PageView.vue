@@ -2,6 +2,7 @@
 import { Archive, ArchiveRestore, FileQuestion, Image, LayoutTemplate, MessageSquarePlus, MoveVertical, RotateCcw, Smile, Trash2 } from '@lucide/vue'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, provide, ref, watch, watchEffect } from 'vue'
 import { useRouter } from 'vue-router'
+import { post } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { holdKeys, releaseKeys } from '@/lib/typeahead'
 import { debounce } from '@/lib/util'
@@ -10,9 +11,9 @@ import { thumb } from '@/store/files'
 import { closePeek, type OpenMode } from '@/store/nav'
 import { outlines } from '@/store/presence'
 import { archive } from '@/store/pageMenu'
-import { rec, ws } from '@/store/records'
+import { rec } from '@/store/records'
 import { commit } from '@/store/tx'
-import { confirmBox, isMobile, prefs, type Anchor } from '@/store/ui'
+import { confirmBox, isMobile, prefs, toastError, type Anchor } from '@/store/ui'
 import { can, pageTitle } from '@/store/workspace'
 import Topbar from '@/layout/Topbar.vue'
 import IconPicker from '@/ui/IconPicker.vue'
@@ -34,6 +35,13 @@ const p = defineProps<{ id: string; peek?: 'side' | 'center' }>()
 const router = useRouter()
 const page = computed(() => rec.get(p.id)), detail = computed(() => detailOf(p.id))
 watch(() => p.id, (id) => void loadDetail(id), { immediate: true })
+// 打不开时申请访问。不管页面在不在，看到的回应都一样
+const asked = ref(''), askNote = ref(''), asking = ref(false)
+async function ask() {
+  const id = p.id
+  asking.value = true
+  try { await post(`/pages/${id}/request-access`, { message: askNote.value }); asked.value = id; askNote.value = '' } catch (e) { toastError(e) } finally { asking.value = false }
+}
 const trashed = computed(() => !!page.value?.trashed_at || !!detail.value?.trashed)
 const locked = computed(() => !!page.value?.settings?.locked)
 const editable = computed(() => can(p.id, 'content') && !trashed.value && !locked.value)
@@ -156,7 +164,8 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
       <CoverPicker v-if="coverAt" :anchor="coverAt" :page-id="id" :current="page.cover" @close="coverAt = null" @pick="set({ cover: $event, settings: { cover_pos: null } }, t('更改封面'))" />
     </template>
     <div v-else-if="detail?.status === 'missing'" class="empty" style="height: 100%">
-      <FileQuestion :size="40" :stroke-width="1.4" /><b style="color: var(--fg)">{{ t('页面不存在，或你没有访问权限') }}</b><span>{{ t('可以请「{name}」的成员把它分享给你。', { name: ws.info?.name ?? 'Gotion' }) }}</span>
+      <FileQuestion :size="40" :stroke-width="1.4" /><b style="color: var(--fg)">{{ t('页面不存在，或你没有访问权限') }}</b><template v-if="asked === id"><span>{{ t('申请已发出。如果这一页存在，能管理它的人会收到通知；对方同意后，这里会自动打开。') }}</span></template>
+      <form v-else class="ask" @submit.prevent="ask"><input v-model="askNote" class="input" maxlength="1000" :placeholder="t('留句话，说说为什么要看（可不填）')" :aria-label="t('附言')"><button class="btn primary" :disabled="asking">{{ t('申请访问') }}</button></form>
       <button class="btn" @click="peek ? closePeek() : router.push('/')">{{ t('回到首页') }}</button>
     </div>
     <div v-else class="wrap sk"><div class="skeleton" style="width: 46%; height: 40px; margin: 120px 0 28px" /><div v-for="w in [92, 85, 60]" :key="w" class="skeleton" :style="{ width: w + '%', height: '16px', marginBottom: '13px' }" /></div>
@@ -165,6 +174,7 @@ const clickBlank = (e: MouseEvent) => { const x = e.target as HTMLElement; if (e
 
 <style scoped>
 .page { height: 100%; display: flex; flex-direction: column; background: var(--bg); container-type: inline-size; }
+.ask { display: flex; gap: 8px; width: min(440px, 88%); margin: 4px 0; } .ask .input { flex: 1; min-width: 0; } .ask .btn { height: auto; }
 .banner { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 7px 12px; background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
 .banner.bad { background: var(--danger-soft); color: var(--danger); }
 .body { flex: 1; min-height: 0; display: flex; position: relative; }

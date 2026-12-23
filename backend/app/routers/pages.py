@@ -5,12 +5,12 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
-from .. import audit, derive, events, fts, graph, serialize, ydoc
+from .. import audit, derive, events, fts, graph, security, serialize, ydoc
 from ..db import write_session
 from ..deps import ClientId, CurUser, Db, OptUser
 from ..derive import backlink_map
 from ..errors import ApiError, bad, forbidden, not_found
-from ..models import (Activity, DbProperty, DbView, Discussion, Doc, Favorite, Member, Page, PageLink, PagePermission, PageText, PageVersion, Publish, Reminder, Subscription, User, Visit)
+from ..models import (Activity, DbProperty, DbView, Discussion, Doc, Favorite, GroupMember, Member, Notification, Page, PageLink, PagePermission, PageText, PageVersion, Publish, Reminder, Subscription, TeamspaceMember, User, Visit)
 from ..notify import activity, notify
 from ..ops import Tx, run_tx
 from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks
@@ -182,6 +182,45 @@ def share_set(pid: str, body: ShareBody, user: CurUser):
         if kind == "public" and body.role is None:
             db.execute(delete(Publish).where(Publish.page_id == pid))
         events.emit(db, f"ws:{p.workspace_id}", {"type": "perms"})
+    return {"ok": True}
+
+
+def _managers(db, a: Access, pid: str) -> list[str]:
+    """能管理这一页的人，按亲疏排：创建者、所在私人区的主人、直接授权的人、团队空间所有者；都没有才找工作区管理员。"""
+    node, root = a.node(pid), a.root(pid)
+    chain, cur = [], pid
+    while cur and cur not in chain:
+        chain.append(cur)
+        cur = a.node(cur).parent_id if a.node(cur) else None
+    direct = db.scalars(select(PagePermission.principal).where(PagePermission.page_id.in_(chain), PagePermission.role == "full")).all()
+    near = [db.get(Page, pid).created_by, root.owner_id, *(x[5:] for x in direct if x.startswith("user:")),
+            *db.scalars(select(TeamspaceMember.user_id).where(TeamspaceMember.teamspace_id == root.teamspace_id, TeamspaceMember.role == "owner")),
+            *db.scalars(select(GroupMember.user_id).where(GroupMember.group_id.in_([x[6:] for x in direct if x.startswith("group:")])).limit(50))]
+    far = db.scalars(select(Member.user_id).where(Member.workspace_id == node.workspace_id, Member.role.in_(("owner", "admin"))).limit(50))
+
+    def able(ids):
+        return [u for u in dict.fromkeys(ids) if u and db.get(Member, (node.workspace_id, u)) and Access(db, u).role(pid) >= FULL][:10]
+    return able(near) or able(far)
+
+
+class AskBody(BaseModel):
+    message: str = Field("", max_length=1000)
+
+
+@router.post("/pages/{pid}/request-access")
+def request_access(pid: str, body: AskBody, user: CurUser):
+    """打不开的页面可以申请访问。不管页面在不在、有没有通知到人，回应都一样，不泄露页面是否存在。"""
+    with write_session() as db:
+        security.throttle_check(db, f"ask:{user.id}", 20)
+        security.throttle_hit(db, f"ask:{user.id}", 3600_000)
+        a = Access(db, user.id)
+        if a.node(pid) and not a.outsider(pid) and a.role(pid) == NONE and not a.trashed(pid):
+            p, day = db.get(Page, pid), now() - 86_400_000
+            for uid in _managers(db, a, pid):
+                # 同一页一天只提醒同一个人一次
+                if not db.scalar(select(Notification.id).where(Notification.user_id == uid, Notification.workspace_id == p.workspace_id, Notification.type == "access",
+                                                               Notification.page_id == pid, Notification.actor_id == user.id, Notification.created_at > day).limit(1)):
+                    notify(db, user_id=uid, workspace_id=p.workspace_id, type="access", page_id=pid, actor_id=user.id, data={"title": p.title, "text": body.message.strip()})
     return {"ok": True}
 
 

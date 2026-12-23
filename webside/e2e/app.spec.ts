@@ -988,6 +988,34 @@ test('AI 助手接入：照着页面上的地址和令牌就能连上，写进�
   expect((await call('summarize_database', { id: db.id, numbers: ['金额'] })).groups[0].金额.sum).toBe(1400)
 })
 
+test('申请访问：打不开的页面点一下申请，对方在收件箱里放行后自动打开', async ({ page, browser }) => {
+  await signUp(page, 'warden')
+  await newPage(page, '年度预算')
+  await synced(page)
+  const id = page.url().match(/[0-9a-f]{32}|[0-9a-f-]{36}/)![0]
+  const token = await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!
+    return (await (await fetch(`/api/workspaces/${ws}/invites`, { method: 'POST', headers: h, body: JSON.stringify({ role: 'member' }) })).json()).token as string
+  })
+  const b = await second(browser), other = b.page
+  await signUp(other, 'visitor', token)
+  await other.goto(`/p/${id}`)
+  await expect(other.getByText('页面不存在，或你没有访问权限')).toBeVisible()
+  await other.getByLabel('附言').fill('要核对差旅费')
+  await other.getByRole('button', { name: '申请访问' }).click()
+  await expect(other.getByText('申请已发出')).toBeVisible()
+  // 对方那边立刻弹出提示，从提示直接进收件箱
+  await page.locator('.toast', { hasText: '想访问这个页面' }).getByRole('button', { name: '查看' }).click()
+  const inbox = page.locator('.n', { hasText: '要核对差旅费' })
+  await expect(inbox).toContainText('年度预算')
+  await inbox.getByRole('button', { name: '允许访问' }).click()
+  await page.getByRole('menuitemcheckbox', { name: /可编辑内容/ }).click()
+  await expect(inbox.getByText('已允许')).toBeVisible()
+  await expect(other.getByLabel('附言')).toHaveCount(0)
+  await expect(other.locator('.page')).toContainText('年度预算')
+  await b.close()
+})
+
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {
   await signUp(page, 'robot')
   await page.locator('nav.side').getByRole('button', { name: '搜索' }).click()

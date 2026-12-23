@@ -773,3 +773,30 @@ def test_hidden_columns_in_public_form(owner):
     assert "暗号" not in form()
     owner.tx({"op": "view.update", "id": v, "set": {"config": {"questions": [{"id": "title"}, {"id": "lv"}]}}})
     assert "暗号选项" in form()
+
+
+def test_request_access(owner, member, outsider):
+    """申请访问：通知到能管理的人；页面在不在、有没有权限，回应都一样。"""
+    def asks(u):
+        return [n for n in u.get(f"/workspaces/{owner.ws}/inbox")["items"] if n["type"] == "access" and n["page_id"] == p]
+    p = owner.page("机密计划")
+    member.get(f"/pages/{p}", 404)
+    ghost = "0" * len(p)
+    assert member.req("POST", f"/pages/{ghost}/request-access", json={}) == member.req("POST", f"/pages/{p}/request-access", json={"message": "要核对数字"}) == {"ok": True}
+    [n] = asks(owner)
+    assert n["actor_id"] == member.id and n["data"]["text"] == "要核对数字" and n["page_title"] == "机密计划" and n["granted"] is False
+    member.req("POST", f"/pages/{p}/request-access", json={"message": "再催一次"})
+    assert len(asks(owner)) == 1  # 一天只提醒一次
+    outsider.req("POST", f"/pages/{p}/request-access", json={})
+    assert len(asks(owner)) == 1  # 不在工作区里的人，申请不会送达
+    owner.req("PUT", f"/pages/{p}/share", json={"principal": f"user:{member.id}", "role": "view"})
+    assert asks(owner)[0]["granted"] is True and member.get(f"/pages/{p}")["role"] == "view"
+    # 页面主人不在时，由直接有完全访问的人处理；没有权限的成员收不到
+    q = member.page("成员的私人页")
+    other = owner.invite("askother")
+    other.req("POST", f"/pages/{q}/request-access", json={})
+    p = q
+    assert len(asks(member)) == 1 and not asks(owner)
+    for _ in range(19):
+        other.req("POST", f"/pages/{ghost}/request-access", json={})
+    other.req("POST", f"/pages/{ghost}/request-access", 429, json={})

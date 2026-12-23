@@ -137,6 +137,8 @@ export interface Discussion {
 export interface Notice {
   id: string; workspace_id: string; type: string; page_id?: string | null; actor_id?: string | null; data: Record<string, any>; created_at: number
   read_at?: number | null; archived_at?: number | null; page_title?: string; page_icon?: string
+  /** 申请访问：对方已经能打开了 */
+  granted?: boolean
 }
 export interface FileInfo { id: string; name: string; mime: string; size: number; url: string }
 

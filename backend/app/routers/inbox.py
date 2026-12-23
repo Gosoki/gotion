@@ -28,6 +28,8 @@ def inbox(ws_id: str, db: Db, user: CurUser, archived: bool = False, unread: boo
     for n in items:
         if n["page_id"] in titles and a.role(n["page_id"]) >= VIEW:
             n["page_title"], n["page_icon"] = titles[n["page_id"]]
+            if n["type"] == "access":  # 申请访问：已经有人放行了，就不用再处理
+                n["granted"] = Access(db, n["actor_id"]).role(n["page_id"]) >= VIEW
     return {"items": items, "unread": unread_count(db, user.id, ws_id)}
 
 
