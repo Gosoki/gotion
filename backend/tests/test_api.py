@@ -1464,3 +1464,84 @@ def test_image_crop_render():
     assert "width:200px" in out and "left:-100.000%" in out and out.count("<div") == out.count("</div>") == 1 and "<figcaption>图" in out
     for bad in (None, "x", [], {**good, "w": 0}, {**good, "x": 0.9}, {**good, "r": float("nan")}, {**good, "px": '1px"><script>'}, {**good, "h": None}):
         assert html(bad) == html(None) and "overflow" not in html(bad)
+
+
+def _zip(**files) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+    return buf.getvalue()
+
+
+def _doc(pid):
+    with read_session() as db:
+        return ydoc.to_json(ydoc.load_state(db, pid))["content"]
+
+
+def test_import_obsidian(owner):
+    """整个 Obsidian 库搬进来：双链、别名、附件、属性区都接得上。"""
+    png = __import__("base64").b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    z = _zip(**{
+        "我的库/.obsidian/app.json": "{}", "我的库/.obsidian/plugins/x/README.md": "# 插件说明",
+        "我的库/首页.md": "# 另起的标题\n先看 [[活着]]，再看[[许三观|那本卖血的]]。\n第二行 ==重点== %%只给自己看%% `[[不是链接]]` ^abc123\n\n![[图 1.png|300]]\n\n![[录音.m4a]]\n\n[[活着#摘录]]\n\n![[许三观]]\n\n还没写的 [[以后再说]]\n\n> [!note]- 折叠的\n> 内容",
+        "我的库/附件/图 1.png": png, "我的库/附件/录音.m4a": b"\0\0\0\x18ftypM4A ",
+        "我的库/书/活着.md": "---\ntags: [小说, 经典]\n作者: \"[[余华]]\"\n读完: 2026-05-01\n评分: 9\nstatus: 读完\naliases: [To Live]\n---\n# 活着\n摘录 [[许三观]]",
+        "我的库/书/许三观.md": "---\ntags:\n  - 小说\n作者: [[余华]]\n评分: 8\nstatus: 想读\n---\n正文",
+        "我的库/书/没写属性.md": "只有正文，英文名是 [[to live]]",
+        "我的库/人/余华.md": "---\n生年: 1960\n---\n写过 [[书/活着.md|活着]]"})
+    r = owner.req("POST", f"/workspaces/{owner.ws}/import", files=[("upload", ("v.zip", z))])
+    pages = {p["title"]: p for p in owner.boot()["pages"]}
+    root = r["pages"][0]
+    assert pages["我的库"]["id"] == root and "插件说明" not in pages and "README" not in pages
+    home, yu, books = pages["首页"]["id"], pages["余华"]["id"], next(p for p in owner.boot()["pages"] if p["title"] == "书" and p["parent_id"] == root)
+    b = owner.get(f"/databases/{books['id']}")
+    col, rows = {p["name"]: p for p in b["props"]}, {x["title"]: x for x in b["rows"]}
+    huozhe, xu = rows["活着"], rows["许三观"]
+    assert set(rows) == {"活着", "许三观", "没写属性"} and {k: col[k]["type"] for k in ("tags", "作者", "读完", "评分", "status")} == {"tags": "multi_select", "作者": "page_ref", "读完": "date", "评分": "number", "status": "status"}
+    assert huozhe["props"][col["作者"]["id"]] == xu["props"][col["作者"]["id"]] == [yu] and huozhe["props"][col["评分"]["id"]] == 9 and len(huozhe["props"][col["tags"]["id"]]) == 2
+    d = _doc(home)
+    kinds = [n["type"] for n in d]
+    assert kinds == ["heading", "paragraph", "image", "audio", "pageLink", "pageLink", "paragraph", "callout"] and d[4]["attrs"]["pageId"] == huozhe["id"] and d[5]["attrs"]["pageId"] == xu["id"]
+    line = d[1]["content"]
+    assert line[1] == {"type": "mention", "attrs": {**line[1]["attrs"], "kind": "page", "id": huozhe["id"], "label": "活着"}}
+    assert next(n for n in line if n.get("text") == "那本卖血的")["marks"][0]["attrs"]["href"] == f"/p/{xu['id']}"
+    text = "".join(n.get("text", "") for n in line)
+    assert "[[不是链接]]" in text and "只给自己看" not in text and "^abc" not in text and any(m["type"] == "highlight" for n in line if n.get("text") == "重点" for m in n["marks"]) and any(n["type"] == "hardBreak" for n in line)
+    assert d[2]["attrs"]["src"].startswith("/api/files/") and "[[以后再说]]" in d[6]["content"][0]["text"]
+    assert _doc(rows["没写属性"]["id"])[0]["content"][-1]["attrs"]["id"] == huozhe["id"]  # 别名也认
+    assert "生年" in str(_doc(yu)[0]) and any(n.get("type") == "mention" for n in _doc(yu)[1]["content"])
+    assert {x["page"]["id"] for x in owner.get(f"/pages/{yu}/backlinks")} >= {huozhe["id"], xu["id"]}
+
+
+def test_import_notion_relations(owner):
+    """Notion 导出的关联列是「标题 (网址)」：导入后仍然是链接，两张表互相指得到。"""
+    a, b, x, y = "a" * 32, "b" * 32, "1" * 32, "2" * 32
+    z = _zip(**{
+        f"项目 {a}.csv": f"Name,任务,备注\n网站改版,\"画图, 上色 (https://www.notion.so/x-{x}?pvs=21), 写稿 (任务%20{b}/写稿%20{y}.md)\",见 画图\n空项目,,\n",
+        f"任务 {b}.csv": "Name,项目\n\"画图, 上色\",网站改版 (https://www.notion.so/" + "9" * 32 + ")\n写稿,\n",
+        f"任务 {b}/画图 {x}.md": "# 画图, 上色\n\n项目: 网站改版\n\n见 [写稿](https://www.notion.so/" + y + ")",
+        f"任务 {b}/写稿 {y}.md": "# 写稿\n\n写着 [[不当成 Obsidian]]"})
+    r = owner.req("POST", f"/workspaces/{owner.ws}/import", files=[("upload", ("n.zip", z))])
+    dbs = {p["title"]: owner.get(f"/databases/{p['id']}") for p in owner.boot()["pages"] if p["id"] in r["pages"]}
+    get = lambda d: ({p["name"]: p for p in dbs[d]["props"]}, {q["title"]: q for q in dbs[d]["rows"]})  # noqa: E731
+    (pc, pr), (tc, tr) = get("项目"), get("任务")
+    assert pc["任务"]["type"] == tc["项目"]["type"] == "page_ref" and pc["备注"]["type"] == "text"
+    assert pr["网站改版"]["props"][pc["任务"]["id"]] == [tr["画图, 上色"]["id"], tr["写稿"]["id"]]
+    assert tr["画图, 上色"]["props"][tc["项目"]["id"]] == [pr["网站改版"]["id"]]
+    assert _doc(tr["画图, 上色"]["id"])[-1]["content"][-1]["attrs"]["id"] == tr["写稿"]["id"]
+
+
+def test_table_import_links(owner):
+    """往已有的表里导入：链接列按标题认，文字里的 [[标题]] 不分先后都接上，认不出的说出来。"""
+    who = owner.database("导入的人")
+    li, wang = new_id(), new_id()
+    d = owner.database("导入的事", [{"id": "who", "name": "找谁", "type": "relation", "config": {"database_id": who}}, {"id": "ref", "name": "参考", "type": "page_ref"}, {"id": "memo", "name": "备注", "type": "text"}])
+    owner.tx({"op": "page.create", "id": li, "db_id": who, "title": "导入的李四"}, {"op": "page.create", "id": wang, "db_id": who, "title": "王五, 小"})
+    text = '名称,找谁,参考,备注\n前一件,"导入的李四, 没这个人",,等 [[后一件]] 做完\n后一件,"王五, 小","[[前一件]]",\n'
+    res = owner.req("POST", f"/databases/{d}/import", files={"file": ("x.csv", text.encode())}, data={"has_header": "true"})
+    assert res == {"rows": 2, "columns": 0, "unlinked": ["没这个人"]}
+    b = owner.get(f"/databases/{d}")
+    r = {x["title"]: x for x in b["rows"]}
+    assert r["前一件"]["props"]["who"] == [li] and r["后一件"]["props"]["who"] == [wang] and r["后一件"]["props"]["ref"] == [r["前一件"]["id"]]
+    assert r["前一件"]["props"]["memo"] == f"等 [[{r['后一件']['id']}]] 做完"

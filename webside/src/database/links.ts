@@ -29,7 +29,8 @@ export class Draft {
     return s.replace(/\[\[([^[\]\n]+)\]\]/g, (all, l: string) => { const id = this.ids.get(l) ?? byTitle(l.trim()); return id ? `[[${id}]]` : all })
   }
 }
-function byTitle(s: string): string | undefined {
+/** 只认唯一对得上的标题，拿不准就不猜 */
+export function byTitle(s: string): string | undefined {
   if (/^[0-9a-f]{32}$/.test(s)) return s
   const k = s.toLowerCase(), hit = [...rec.values()].filter((r) => listed(r) && r.title.trim().toLowerCase() === k)
   return hit.length === 1 ? hit[0]!.id : undefined

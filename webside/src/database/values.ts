@@ -103,7 +103,7 @@ export function guess(vals: string[]): { type: PropType; config: Record<string, 
   if (l.length && l.filter((x) => parseCoord(x) && (/^https?:/.test(x) || /\.\d{3,}/.test(x))).length * 2 >= l.length) return { type: 'place', config: {} }
   if (all(/^https?:\/\/\S+$/)) return { type: 'url', config: {} }
   if (all(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)) return { type: 'email', config: {} }
-  if (all(/^\[\[[0-9a-f]{32}\]\]$/)) return { type: 'page_ref', config: {} }
+  if (all(/^(\[\[[0-9a-f]{32}\]\][\s,，、;；]*)+$/)) return { type: 'page_ref', config: {} }
   return { type: 'text', config: {} }
 }
 /** 文本 → 属性值。undefined 表示识别不了，保留原值不动。 */
@@ -125,7 +125,7 @@ export function fromText(p: Prop, s: string, pool: Pool): any {
     }
     case 'person': { const l = split().map((v) => ws.members.find((m) => m.name.toLowerCase() === v.toLowerCase() || m.email.toLowerCase() === v.toLowerCase())?.id).filter(Boolean); return l.length ? l : undefined }
     case 'relation': case 'page_ref': {
-      const ids = [...x.matchAll(TOKEN)].map((m) => m[1]!)
+      const ids = [...new Draft().close(x).matchAll(TOKEN)].map((m) => m[1]!)
       if (ids.length) return ids
       const d = dbs.get(p.config.database_id), pool2 = p.type === 'relation' ? (d ? dbRows(d) : []) : [...rec.values()].filter((r) => !r.trashed_at)
       const l = split().map((v) => pool2.find((r) => pageTitle(r).toLowerCase() === v.toLowerCase())?.id).filter(Boolean)

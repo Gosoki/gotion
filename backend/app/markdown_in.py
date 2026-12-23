@@ -11,6 +11,7 @@ _BLOCK_MATH = re.compile(r"^\$\$\s*\n?(.*?)\n?\s*\$\$$", re.S)
 _INLINE_MATH = re.compile(r"(?<![\\$\w])\$(?=\S)([^$\n]+?)(?<=\S)\$(?![\w$])")
 
 
+_CJK = re.compile(r"[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]")
 _EMOJI = re.compile(r"^([\U0001F000-\U0001FFFF\u2600-\u27BF]\uFE0F?)\s*(?=\S)")
 
 
@@ -129,11 +130,11 @@ class _Parser:
         if ty == "blockquote_open":
             inner = self.until("blockquote_close") or [{"type": "paragraph"}]
             first = inner[0].get("content") or []
-            m = re.match(r"^\[!(\w+)\]\s*", first[0]["text"]) if first and first[0]["type"] == "text" else None
+            m = re.match(r"^\[!(\w+)\][+-]?\s*", first[0]["text"]) if first and first[0]["type"] == "text" else None
             if m:
                 icon = {"tip": "💡", "warning": "⚠️", "caution": "🚨", "important": "❗"}.get(m.group(1).lower(), "📌")
                 first[0]["text"] = first[0]["text"][m.end():]
-                while first and first[0]["type"] == "text" and not first[0]["text"].strip():
+                while first and (first[0]["type"] == "hardBreak" or first[0]["type"] == "text" and not first[0]["text"].strip()):
                     first.pop(0)
                 if first and first[0]["type"] == "text":
                     icon, first[0]["text"] = _lead_emoji(first[0]["text"].lstrip(), icon)
@@ -246,10 +247,24 @@ class _Parser:
         return [{"type": "paragraph", "content": [{"type": "text", "text": txt}]}] if txt else []
 
 
-def parse(md: str) -> dict:
+def _breaks(tokens, keep: bool) -> None:
+    """段落里的单个换行：keep 时照原样换行（Obsidian 的习惯）；否则接成一行，中日文之间不添空格。"""
+    for t in tokens:
+        kids = t.children or []
+        for i, c in enumerate(kids):
+            if c.type == "softbreak":
+                if keep:
+                    c.type = "hardbreak"
+                elif 0 < i < len(kids) - 1 and _CJK.search(kids[i - 1].content[-1:]) and _CJK.search(kids[i + 1].content[:1]):
+                    c.type, c.content = "text", ""
+
+
+def parse(md: str, breaks: bool = False) -> dict:
     # $$ 块内的反斜杠和换行会被 CommonMark 改写，先换成代码围栏再还原
     md = re.sub(r"^\$\$[ \t]*\n(.*?)\n[ \t]*\$\$[ \t]*$", lambda m: f"```__math__\n{m.group(1)}\n```", md.replace("\r\n", "\n"), flags=re.S | re.M)
-    nodes = _Parser(_md.parse(md)).until(None)
+    tokens = _md.parse(md)
+    _breaks(tokens, breaks)
+    nodes = _Parser(tokens).until(None)
     out = []
     for n in nodes:
         if n["type"] == "codeBlock" and (n.get("attrs") or {}).get("language") == "__math__":

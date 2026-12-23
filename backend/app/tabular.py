@@ -8,6 +8,7 @@ import zipfile
 from .errors import ApiError, bad
 from .util import new_id, pos_sequence
 from .values import OptionPool, clean, from_plain, parse_date, parse_number
+from .wikilinks import Linker, connect, linkish
 
 MAX_ROWS = 100_000
 MAX_CELLS = 10_000_000  # 行数 × 最宽那行的列数
@@ -121,6 +122,8 @@ def guess_type(values: list[str]) -> str:
         return "url"
     if all(_MAIL.match(v) for v in vals):
         return "email"
+    if any(map(linkish, vals)):  # 写着链接的，先当文字收下，随后再接上
+        return "text"
     uniq = set(vals)
     if len(vals) >= 6 and len(uniq) <= min(20, len(vals) // 3) and all(len(v) <= 30 for v in uniq):
         return "select"
@@ -141,13 +144,13 @@ def status_options(values: list[str]) -> list[dict]:
     return sorted(out, key=lambda o: ("todo", "doing", "done").index(o["group"]))
 
 
-def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fresh: bool = False, locale: str = "zh") -> dict:
-    """fresh：数据库是这次导入刚建的，标题列直接用文件里的列名。"""
+def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fresh: bool = False, locale: str = "zh", links: Linker | None = None) -> dict:
+    """fresh：数据库是这次导入刚建的，标题列直接用文件里的列名。links：给了就把格子里写的链接当场接上。"""
     schema = {k: s for k, s in tx.schema(db_id).items() if not s.deleted_at}
     title = next(s for s in schema.values() if s.type == "title")
     limits = tx.access.limits(db_id)
     by_name = {s.name.strip().lower(): s for s in schema.values() if limits.get(s.id) != "hidden"}
-    settable = {"title", "text", "number", "select", "multi_select", "status", "date", "checkbox", "url", "email", "phone", "files", "place"}
+    settable = {"title", "text", "number", "select", "multi_select", "status", "date", "checkbox", "url", "email", "phone", "files", "place", *(("page_ref", "relation") if links else ())}
     mapping: list = []
     used, created = set(), 0
     for i, h in enumerate(headers):
@@ -163,7 +166,7 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
             mapping[first] = title
             if fresh:
                 title.name = headers[first][:200]
-    from .perms import EDIT
+    from .perms import CONTENT, EDIT
     for i, m in enumerate(mapping):
         if m is None:
             tx.database(db_id, EDIT)
@@ -180,12 +183,14 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
     from .models import Page
     last = tx.db.scalar(select(func.max(Page.position)).where(Page.db_id == db_id))
     positions = pos_sequence(len(rows), last)
-    out = []
-    for r, pos in zip(rows, positions):
+    out, refs = [], {}  # refs：第几行 -> {链接列: 写着的名字}
+    for n, (r, pos) in enumerate(zip(rows, positions)):
         name, props = "", {}
         for s, raw in zip(mapping, r):
             if s.type == "title":
                 name = raw
+            elif raw and s.type in ("page_ref", "relation"):
+                refs.setdefault(n, {})[s.id] = raw
             elif raw:
                 v = clean(s.type, from_plain(s.type, raw, pools.get(s.id)), s.config)
                 if v is not None:
@@ -195,5 +200,11 @@ def import_rows(tx, db_id: str, headers: list[str], rows: list[list[str]], *, fr
         if s.id in pools:
             s.config = pools[s.id].result()
             tx.props[(db_id, s.id)] = s
-    tx.bulk_rows(db_id, out)
-    return {"rows": len(rows), "columns": created}
+    ids = tx.bulk_rows(db_id, out)
+    if links:
+        links.unlinked.clear()
+        for n, cells in refs.items():
+            tx._set_props(tx.page(ids[n], CONTENT), {k: hit for k, raw in cells.items() if (hit := links.refs(raw, (tx.schema(db_id)[k].config or {}).get("database_id")))}, record=False)
+        if any(linkish(raw) for r in rows for raw in r):
+            connect(tx, db_id, links, ids=ids)
+    return {"rows": len(rows), "columns": created, **({"unlinked": list(links.unlinked)[:20]} if links and links.unlinked else {})}

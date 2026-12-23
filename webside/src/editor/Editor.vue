@@ -16,6 +16,7 @@ import * as Y from 'yjs'
 import { shortId } from '@/lib/ids'
 import { holdKeys, releaseKeys, typeInto } from '@/lib/typeahead'
 import { t } from '@/lib/i18n'
+import { byTitle } from '@/database/links'
 import { isUrl, pageIdOf } from '@/lib/links'
 import { debounce } from '@/lib/util'
 import { activeThread, discussionsOf, draft, useDiscussions } from '@/store/discussions'
@@ -24,7 +25,7 @@ import { outlines, viewers, words, type Heading } from '@/store/presence'
 import { rec } from '@/store/records'
 import { session } from '@/store/session'
 import { isMobile, openMenu, type Anchor } from '@/store/ui'
-import { can } from '@/store/workspace'
+import { can, pageTitle } from '@/store/workspace'
 import { offline } from '@/store/socket'
 import { announce, openDoc, type DocHandle } from '@/store/ydocs'
 import IconPicker from '@/ui/IconPicker.vue'
@@ -148,6 +149,10 @@ function onPaste(ev: ClipboardEvent): boolean {
     e.commands.insertContent({ type: 'text', text: url, marks: [{ type: 'link', attrs: { href: url } }] })
     pasted.value = { url, from, to: from + url.length }
     return true
+  }
+  if (text.includes('[[') && !html) {  // 从别处粘来的 [[标题]]：对得上唯一的页面就变成链接
+    const linked = text.split(/(```[\s\S]*?```|`[^`\n]*`)/).map((x, i) => (i % 2 ? x : x.replace(/(?<!!)\[\[([^[\]|\n#]+)(?:#[^[\]|\n]*)?(?:\|[^[\]\n]*)?\]\]/g, (all, s: string) => { const to = byTitle(s.trim()); return to ? `[${pageTitle(rec.get(to)).replace(/[[\]\\]/g, '\\$&')}](/p/${to})` : all }))).join('')
+    if (linked !== text) { ev.preventDefault(); e.commands.insertContent(mdToHtml(linked)); return true }
   }
   if (text && (!html || /vscode|<pre|<meta charset=.utf-8.>\s*<span/.test(html.slice(0, 600))) && looksMarkdown(text)) { ev.preventDefault(); e.commands.insertContent(mdToHtml(text)); return true }
   return false

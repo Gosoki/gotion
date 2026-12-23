@@ -14,6 +14,7 @@ from ..ops import Tx
 from ..perms import CONTENT, VIEW, Access
 from ..util import new_id, now
 from ..values import OptionPool, from_plain, to_plain
+from ..wikilinks import Linker
 from .pages import database_bundle
 
 router = APIRouter(prefix="/api/v1", tags=["public"])
@@ -87,6 +88,11 @@ def _page_out(db, a: Access, p: Page) -> dict:
     return out
 
 
+def _body(tx: Tx, md: str) -> dict:
+    """Markdown 里的 [[标题]] 也变成链接。"""
+    return Linker(tx.db, tx.access, tx.ws).doc(markdown_in.parse(md))
+
+
 def _props_in(tx: Tx, did: str, values: dict[str, Any]) -> tuple[str | None, dict]:
     title, out = None, {}
     hide = tx.access.hidden(did)
@@ -106,6 +112,8 @@ def _props_in(tx: Tx, did: str, values: dict[str, Any]) -> tuple[str | None, dic
             fresh = [o for o in pool.options if o["id"] not in ids]
             if fresh:
                 tx.prop_options({"database_id": did, "id": s.id, "upsert": fresh})
+        elif s.type == "text" and isinstance(v, str):
+            out[s.id] = Linker(tx.db, tx.access, tx.ws).cell(v)
         elif s.type == "date" and isinstance(v, str):
             out[s.id] = from_plain("date", v)
         else:
@@ -145,7 +153,9 @@ class PageIn(BaseModel):
 def api_page_create(body: PageIn, t: WriteToken):
     with write_session() as db:
         tx, pid = Tx(db, t.workspace_id, t.user_id), new_id()
-        op = {"id": pid, "title": body.title, "icon": body.icon, "parent_id": body.parent_id, "teamspace_id": body.teamspace_id, "markdown": body.markdown}
+        op = {"id": pid, "title": body.title, "icon": body.icon, "parent_id": body.parent_id, "teamspace_id": body.teamspace_id}
+        if body.markdown:
+            op["content"] = _body(tx, body.markdown)
         if body.database_id:
             title, props = _props_in(tx, tx.database(body.database_id, CONTENT).id, body.properties)
             op |= {"db_id": body.database_id, "props": props, "title": title or body.title}
@@ -202,7 +212,7 @@ class MdIn(BaseModel):
 def api_content(pid: str, body: MdIn, t: WriteToken):
     with write_session() as db:
         _access(db, t, pid, CONTENT)
-        write_body(db, pid, markdown_in.parse(body.markdown), body.mode == "replace", t.user_id)
+        write_body(db, pid, _body(Tx(db, t.workspace_id, t.user_id), body.markdown), body.mode == "replace", t.user_id)
     return {"ok": True}
 
 

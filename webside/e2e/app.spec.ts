@@ -1058,6 +1058,46 @@ test('裁剪图片：拖出范围、锁定比例，刷新和导出都一样，�
   await expect.poll(shown).toEqual([400, 200])
 })
 
+test('写着 [[标题]] 的内容搬进来就是链接：粘进表格、粘进正文、导入文件', async ({ page, context, browserName }) => {
+  test.skip(browserName === 'webkit', 'WebKit 不让测试读写系统剪贴板')
+  await signUp(page, 'mover')
+  const made = await page.evaluate(async () => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!, id = (n: number) => `0199cdcdcdcd7000800000000000${n.toString().padStart(4, '0')}`
+    await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [{ op: 'page.create', id: id(1), kind: 'database', title: '案子', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'memo', name: '备注', type: 'text' }] }, { op: 'page.create', id: id(2), db_id: id(1), title: '' }] }) })
+    return id(1)
+  })
+  await page.goto(`/p/${made}`)
+  // 前一行提到后一行；多出来的一列整列都是链接，自动成为链接列
+  await page.locator('.tbl .tr .td').first().click()
+  await paste(page, '搬家\t等 [[退租]] 办完\t[[退租]]\n退租\t\t[[搬家]]')
+  await expect(page.locator('.tbl .tr')).toHaveCount(2)
+  const first = page.locator('.tbl .tr').first()
+  await expect(first.locator('.td').nth(1)).toHaveText('等 退租 办完')
+  await expect(first.locator('.td').nth(2).locator('.pg')).toHaveText('退租')
+  await expect(page.locator('.tbl .tr').nth(1).locator('.td').nth(2).locator('.pg')).toHaveText('搬家')
+  // 正文里也一样
+  await newPage(page, '周记')
+  await expect(page.locator('.ProseMirror-focused')).toHaveCount(1)
+  await paste(page, '这周先 [[退租]]，再 [[搬家|搬过去]]，还没想好 [[以后]]')
+  await expect(doc(page).locator('.mention, [data-type="mention"]')).toHaveCount(2)
+  await expect(doc(page)).toContainText('[[以后]]')
+  // 导入 CSV：说清导了几条、哪些没链接上
+  await page.goto(`/p/${made}`)
+  await page.evaluate(async (db) => {
+    const h = { 'Content-Type': 'application/json', 'X-Gotion': '1' }, ws = localStorage.getItem('gotion:last-ws')!
+    await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: ws, ops: [{ op: 'prop.create', database_id: db, id: 'ref', name: '参考', type: 'page_ref' }] }) })
+  }, made)
+  await page.getByRole('button', { name: '更多' }).last().click()
+  await page.getByRole('menuitem', { name: /^导入/ }).click()
+  const pick = page.waitForEvent('filechooser')
+  await page.getByText('把文件拖到这里，或点击选择').click()
+  await (await pick).setFiles({ name: '案子.csv', mimeType: 'text/csv', buffer: Buffer.from('名称,参考\n签约,"搬家, 查无此事"\n') })
+  await page.getByRole('button', { name: '导入', exact: true }).click()
+  await expect(page.locator('.toast')).toContainText('已导入 1 条')
+  await expect(page.locator('.toast')).toContainText('查无此事')
+  await expect(page.locator('.tbl .tr', { hasText: '签约' }).locator('.pg').last()).toHaveText('搬家')
+})
+
 test('自动化：外部发来的 JSON 变成条目', async ({ page, playwright }) => {
   await signUp(page, 'robot')
   await page.locator('nav.side').getByRole('button', { name: '搜索' }).click()

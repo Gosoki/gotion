@@ -206,8 +206,9 @@ function start(initial?: string) {
 const high = ref(0)  // 编辑框撑开的高度。要写进模板，否则滚动引起重绘时会缩回一行
 const grow = () => { const el = catcher.value; if (el && editing.value) { el.style.height = '0'; high.value = Math.max(box.value.h, Math.min(320, el.scrollHeight)); el.style.height = high.value + 'px' } }
 /** 在最右边新增列并写入：grid 是「行 × 新列」的文字。 */
-function newColumns(grid: string[][], rows: string[], names: string[] = []) {
+function newColumns(cells: string[][], rows: string[], names: string[] = []) {
   together(t('新增一列'), () => {
+    const grid = cells.map((l) => l.map((x) => new Draft().close(x)))  // 写着 [[标题]] 的先换成链接，整列都是链接就成为链接列
     for (let j = 0; j < grid[0]!.length; j++) {
       const g = guess(grid.map((l) => l[j] ?? '')), id = db.addProp(g.type, { config: g.config, after: real.value.at(-1)!.p.id, name: names[j] }), p = db.d.props.get(id)!, pool = new Pool()
       setMany(grid.map((l, i) => ({ id: rows[i]!, p, v: fromText(p, l[j] ?? '', pool) })).filter((x) => x.v !== undefined && x.v !== null && x.v !== ''))
@@ -339,6 +340,8 @@ function parseTsv(s: string): string[][] {
   return out
 }
 async function paste(e: ClipboardEvent) {
+  // 点一下空格子就在输入状态；还没写字、粘的又是一片表格，那就按表格铺开，不挤进这一格
+  if (editing.value && !catcher.value!.value && e.clipboardData && (e.clipboardData.types.includes(MIME) || /[^\n]\t|\t[^\n]/.test(e.clipboardData.getData('text/plain')))) stop(false)
   if (editing.value || !range.value || !e.clipboardData || !db.writable.value) return
   e.preventDefault()
   const r = range.value, a = active.value!, files = [...e.clipboardData.files]
@@ -371,8 +374,11 @@ async function paste(e: ClipboardEvent) {
       void commit(ops)
       return db.d.props.get(p.id)!
     })
+    // 先写标题：同一批里的格子写着 [[标题]] 时，不分先后都找得到对方
+    const at = ps.findIndex((p) => p.type === 'title')
+    if (at >= 0) setMany(rowsAt.map((id, i) => ({ id, p: ps[at]!, v: fromClip(grid[i % grid.length]![at % grid[0]!.length] ?? { t: '', type: '', prop: '', db: '', v: null }, ps[at]!, pool) ?? '' })))
     rowsAt.forEach((id, i) => ps.forEach((p, k) => {
-      if (!isEditable(p)) return
+      if (!isEditable(p) || k === at) return
       const val = fromClip(grid[i % grid.length]![k % grid[0]!.length] ?? { t: '', type: '', prop: '', db: '', v: null }, p, pool)
       if (val === undefined) skipped++; else list.push({ id, p, v: val })
     }))

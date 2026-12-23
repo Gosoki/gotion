@@ -22,6 +22,7 @@ from .routers.public_api import _props_in, _schema, write_body
 from .tabular import status_options
 from .util import snippet
 from .values import LINK, OptionPool, clean, parse_date, parse_number, to_plain
+from .wikilinks import ID, Linker
 
 INSTRUCTIONS = """Gotion is a Notion-like workspace: pages (rich text) and databases (tables whose rows are pages).
 Start with `search` or `browse` to get ids; call `get_database` before writing rows so column names and options are right.
@@ -32,8 +33,6 @@ BODY = 60_000  # 一次最多给多少字的正文，再长要分段取
 TYPES = ("text", "number", "select", "multi_select", "status", "date", "person", "checkbox", "url", "email", "phone", "files", "place", "page_ref", "backlinks", "relation", "unique_id", "created_time", "created_by", "updated_time", "updated_by")
 COMPUTED = {"formula", "rollup", "button"}
 WORDS = {"zh": ("名称", "表格", ["未开始", "进行中", "已完成"]), "ja": ("名前", "テーブル", ["未着手", "進行中", "完了"]), "en": ("Name", "Table", ["Not started", "In progress", "Done"])}
-WIKI = re.compile(r"\[\[([^\[\]|\n]{1,300})(?:\|[^\[\]\n]*)?\]\]")
-ID = re.compile(r"[0-9a-f]{32}")
 
 
 class Args(BaseModel):
@@ -43,13 +42,12 @@ class Args(BaseModel):
 PageId = Field(description="Page, row or database id (32 hex characters) or its URL")
 
 
-class Ctx:
+class Ctx(Linker):
     """一次调用：数据库会话、权限、名字对照。"""
 
     def __init__(self, db, t: ApiToken):
-        self.db, self.t, self.a = db, t, Access(db, t.user_id)
-        self._titles: dict[str, str | None] = {}
-        self.unlinked: dict[str, None] = {}  # 没对上的 [[…]]，按出现的先后
+        super().__init__(db, Access(db, t.user_id), t.workspace_id)
+        self.t = t
         self._users: dict[str, tuple[str, str]] | None = None
 
     @property
@@ -62,14 +60,6 @@ class Ctx:
         if self._users is None:
             self._users = {i: (n, e) for i, n, e in self.db.execute(select(User.id, User.name, User.email).join(Member, Member.user_id == User.id).where(Member.workspace_id == self.t.workspace_id))}
         return self._users
-
-    def titles(self, ids) -> dict[str, str | None]:
-        """看不到的页面标题是 None。"""
-        for part in chunks({i for i in ids if i not in self._titles}):
-            self.a.preload(part)
-            found = {i: n for i, n in self.db.execute(select(Page.id, Page.title).where(Page.id.in_(part), Page.workspace_id == self.t.workspace_id)) if self.a.role(i) >= VIEW and not self.a.trashed(i)}
-            self._titles.update({i: found.get(i) for i in part})
-        return self._titles
 
     def page(self, ref: str, need: int = VIEW) -> Page:
         m = ID.search(ref)
@@ -84,13 +74,6 @@ class Ctx:
         if p.kind != "database":
             raise bad("not_a_database", f"{p.id} is a page" + (f"; its database is {p.db_id}" if p.db_id else ""))
         return p
-
-    def find(self, title: str, did: str | None = None) -> str | None:
-        """按标题找页面；重名时认最近改过的。did 限定在某张表里。"""
-        q = select(Page.id).where(Page.workspace_id == self.t.workspace_id, func.lower(Page.title) == title.strip().lower(), Page.trashed_at.is_(None), Page.is_template.is_(False)).order_by(Page.updated_at.desc()).limit(50)
-        ids = list(self.db.scalars(q.where(Page.db_id == did) if did else q))
-        self.a.preload(ids)
-        return next((i for i in ids if self.a.role(i) >= VIEW and not self.a.trashed(i)), None)
 
     # ── 输出 ──
     def value(self, r: dict, s: DbProperty):
@@ -136,13 +119,6 @@ class Ctx:
         return render.to_markdown(js, render.Ctx(names, {i: u[0] for i, u in self.users.items()}, synced=synced))
 
     # ── 输入 ──
-    def link(self, ref: str) -> str | None:
-        m = ID.fullmatch(ref.strip())
-        hit = (m[0] if self.titles([m[0]])[m[0]] is not None else None) if m else self.find(ref)
-        if hit is None:
-            self.unlinked[ref.strip()] = None
-        return hit
-
     def note(self) -> dict:
         """没对上的 [[…]] 留成了普通文字，得让模型知道，不然它会以为链接好了。"""
         return {"unlinked": list(self.unlinked)[:50]} if self.unlinked else {}
@@ -154,7 +130,7 @@ class Ctx:
         if v is None or v == "" or v == []:
             return None
         if s.type == "text":
-            return WIKI.sub(lambda m: f"[[{i}]]" if (i := self.link(m[1])) else m[0], str(v))
+            return self.cell(str(v))
         if s.type == "number" and isinstance(v, str):
             if (n := parse_number(v)) is None:
                 raise wrong(f"{v!r} is not a number")
@@ -200,35 +176,8 @@ class Ctx:
             raise bad("unknown_property", f"no column named {lost}; columns are {[s.name for s in cols]}. Use add_columns to create one")
         return _props_in(tx, did, {by[k].id: (v if by[k].type == "title" else self.parse(by[k], v)) for k, v in values.items()})
 
-    def doc(self, md: str) -> dict:
-        """Markdown 变成正文。[[…]] 和文字正好是标题的页面链接，变成会跟着对方改名的链接。"""
-        def swap(nodes: list[dict]) -> list[dict]:
-            out: list[dict] = []
-            for n in nodes:
-                if n.get("content"):
-                    n = {**n, "content": n["content"] if n["type"] == "codeBlock" else swap(n["content"])}
-                marks = n.get("marks") or []
-                if n.get("type") != "text" or any(m["type"] == "code" for m in marks):
-                    out.append(n)
-                    continue
-                href = next((m["attrs"].get("href") or "" for m in marks if m["type"] == "link"), "")
-                if m := re.search(r"/p/([0-9a-f]{32})", href):
-                    out.append(mention(m[1], n["text"]) if self.titles([m[1]])[m[1]] == n["text"] else n)
-                    continue
-                at = 0
-                for m in WIKI.finditer(n["text"]):
-                    if pid := self.link(m[1]):
-                        out += [{**n, "text": n["text"][at:m.start()]}] if m.start() > at else []
-                        out.append(mention(pid, self.titles([pid])[pid]))
-                        at = m.end()
-                out += [{**n, "text": n["text"][at:]}] if n["text"][at:] else []
-            return out
-        js = markdown_in.parse(md)
-        return {**js, "content": swap(js.get("content") or [])}
-
-
-def mention(pid: str, label: str | None) -> dict:
-    return {"type": "mention", "attrs": {"kind": "page", "id": pid, "label": label or ""}}
+    def body_in(self, md: str) -> dict:
+        return self.doc(markdown_in.parse(md))
 
 
 def iso(ms: int) -> str:
@@ -467,7 +416,7 @@ def create_pages(c: Ctx, x: CreatePages):
         if n.properties and (props := c.props_in(tx, did, n.properties)[1]):
             tx._set_props(p, props, record=False)
         if n.markdown:
-            ydoc.set_state(c.db, p.id, p.id, ydoc.from_json(c.doc(n.markdown)))
+            ydoc.set_state(c.db, p.id, p.id, ydoc.from_json(c.body_in(n.markdown)))
             derive.derive(c.db, p.id, c.t.user_id, quiet=True)
         out.append({"id": p.id, "title": p.title, "url": f"/p/{p.id}"})
     tx.finish()
@@ -517,7 +466,7 @@ def write_content(c: Ctx, x: WriteContent):
     p = c.page(x.id, CONTENT)
     if p.kind == "database":
         raise bad("invalid_value", "a database has no body; use create_pages to add rows")
-    write_body(c.db, p.id, c.doc(x.markdown), x.mode == "replace", c.t.user_id)
+    write_body(c.db, p.id, c.body_in(x.markdown), x.mode == "replace", c.t.user_id)
     return {"ok": True, "id": p.id, **c.note()}
 
 

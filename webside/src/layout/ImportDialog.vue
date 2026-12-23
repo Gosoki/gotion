@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileArchive, FileSpreadsheet, FileText, FileType2, FileUp, NotebookText } from '@lucide/vue'
+import { FileArchive, FileSpreadsheet, FileText, FileType2, FileUp, NotebookText, Waypoints } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { upload } from '@/lib/api'
 import { t } from '@/lib/i18n'
@@ -24,9 +24,10 @@ async function go() {
   try {
     if (intoDb.value) {
       form.append('file', files.value[0]!); form.append('has_header', String(header.value))
-      const r = await upload(`/databases/${p.place.parent_id}/import`, form, (x) => { ratio.value = x })
+      const r = await upload<{ rows: number; unlinked?: string[] }>(`/databases/${p.place.parent_id}/import`, form, (x) => { ratio.value = x })
       await loadDatabase(p.place.parent_id!, true)
-      toast(t('已导入 {n} 条', { n: r.count ?? r.created ?? 0 }), { kind: 'success' })
+      const lost: string[] = r.unlinked ?? []
+      toast(t('已导入 {n} 条', { n: r.rows }) + (lost.length ? ' · ' + t('没找到这些页面，没有链接上：{names}', { names: lost.slice(0, 6).join('、') + (lost.length > 6 ? '…' : '') }) : ''), { kind: 'success', ...(lost.length ? { ms: 10_000 } : {}) })
     } else {
       for (const f of files.value) form.append('upload', f)
       if (p.place.parent_id) form.append('parent_id', p.place.parent_id)
@@ -48,7 +49,7 @@ async function go() {
         <FileUp :size="30" :stroke-width="1.4" /><b v-if="files.length">{{ files.length === 1 ? files[0]!.name : t('已选择 {n} 个文件', { n: files.length }) }}</b><b v-else>{{ t('把文件拖到这里，或点击选择') }}</b><small v-if="files.length">{{ fileSize(files.reduce((a, f) => a + f.size, 0)) }}</small><small v-else>{{ intoDb ? 'CSV · TSV · Excel' : 'Word · Markdown · HTML · TXT · CSV · Excel · Evernote · ZIP' }}</small>
       </button>
       <button role="switch" :aria-checked="!!(header)" v-if="intoDb" class="row" @click="header = !header"><i class="switch" :class="{ on: header }" />{{ t('第一行是列名') }}</button>
-      <ul v-else><li><FileArchive :size="17" /><span><b>Notion</b>{{ t('在 Notion 里导出为「Markdown & CSV」或 HTML，把得到的 ZIP 直接拖进来，层级、数据库和图片都会还原。') }}</span></li><li><FileSpreadsheet :size="17" /><span><b>CSV / Excel</b>{{ t('自动变成数据库，数字、日期、选项等类型会自动识别。') }}</span></li><li><FileText :size="17" /><span><b>Markdown / HTML</b>{{ t('每个文件变成一页；ZIP 里的文件夹变成子页面。Obsidian 的库也可以打包导入。') }}</span></li><li><FileType2 :size="17" /><span><b>Word</b>{{ t('标题、列表、表格、图片、公式和脚注都会保留。旧版 .doc 请先另存为 .docx。') }}</span></li><li><NotebookText :size="17" /><span><b>Evernote</b>{{ t('把笔记本导出成 .enex。一个笔记本变成一个数据库，标签、时间和附件都在。') }}</span></li></ul>
+      <ul v-else><li><FileArchive :size="17" /><span><b>Notion</b>{{ t('在 Notion 里导出为「Markdown & CSV」或 HTML，把得到的 ZIP 直接拖进来，层级、数据库、关联和图片都会还原。') }}</span></li><li><Waypoints :size="17" /><span><b>Obsidian</b>{{ t('把整个库压成 ZIP。双链、附件都接得上；笔记写了属性的文件夹会变成数据库。') }}</span></li><li><FileSpreadsheet :size="17" /><span><b>CSV / Excel</b>{{ t('自动变成数据库，数字、日期、选项等类型会自动识别。') }}</span></li><li><FileText :size="17" /><span><b>Markdown / HTML</b>{{ t('每个文件变成一页；ZIP 里的文件夹变成子页面。') }}</span></li><li><FileType2 :size="17" /><span><b>Word</b>{{ t('标题、列表、表格、图片、公式和脚注都会保留。旧版 .doc 请先另存为 .docx。') }}</span></li><li><NotebookText :size="17" /><span><b>Evernote</b>{{ t('把笔记本导出成 .enex。一个笔记本变成一个数据库，标签、时间和附件都在。') }}</span></li></ul>
       <div v-if="busy" class="bar"><i :style="{ width: Math.max(4, ratio * 100) + '%' }" /></div>
       <div class="row" style="justify-content: flex-end"><button class="btn" @click="emit('close')">{{ t('取消') }}</button><button class="btn primary" :disabled="!files.length || busy" @click="go">{{ busy ? (ratio < 1 ? t('上传中…') : t('处理中…')) : t('导入') }}</button></div>
     </div>

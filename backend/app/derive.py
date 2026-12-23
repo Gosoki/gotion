@@ -1,7 +1,7 @@
 """正文变更后的派生处理：全文索引、反向链接、提及通知、提醒、历史版本、增量压缩。"""
 from datetime import timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, insert, select
 
 from . import events, fts, serialize, settings, ydoc
 from .models import DbProperty, Doc, DocUpdate, Page, PageLink, PageText, PageVersion, Reminder
@@ -43,9 +43,24 @@ def reindex(db, page: Page, body: str | None = None, schema=None) -> None:
     fts.index(db, page.workspace_id, page.id, page.title or "", "\n".join(filter(None, (props_text(page.props, schema) if page.db_id and page.props else "", body))))
 
 
+def reindex_many(db, pages: list[Page], schema_of) -> None:
+    for part in chunks(pages):
+        ids = [p.id for p in part]
+        texts = dict(db.execute(select(PageText.page_id, PageText.text).where(PageText.page_id.in_(ids))).all())
+        fts.remove(db, ids)
+        fts.index_new(db, part[0].workspace_id, [(p.id, p.title or "", "\n".join(filter(None, (props_text(p.props, schema_of(p.db_id)) if p.db_id and p.props else "", texts.get(p.id))))) for p in part])
+
+
 def reindex_db(db, did: str, schema: dict[str, DbProperty], cols: set[str]) -> None:
     """这几列的可见范围变了：填过它们的行，搜索内容与反向链接立刻重算。"""
-    rows = [p for p in db.execute(select(Page.id, Page.workspace_id, Page.title, Page.props, Page.is_template).where(Page.db_id == did)) if cols & (p.props or {}).keys()]
+    reindex_rows(db, [p for p in db.execute(ROW.where(Page.db_id == did)) if cols & (p.props or {}).keys()], schema)
+
+
+ROW = select(Page.id, Page.workspace_id, Page.title, Page.props, Page.is_template)
+
+
+def reindex_rows(db, rows: list, schema: dict[str, DbProperty]) -> None:
+    """同一张表里的一批行（ROW 查出来的）：成批重算搜索内容和反向链接。"""
     live = {k: s for k, s in schema.items() if not s.deleted_at}
     for part in chunks(rows):
         ids = [p.id for p in part]
@@ -186,6 +201,27 @@ def derive(db, doc_id: str, actor: str | None, *, force_version: bool = False, q
     ydoc.compact(db, doc_id)
     if actor and not quiet:
         emit_page(db, page)
+
+
+def fresh(db, actor: str, items: list[tuple[str, dict]]) -> None:
+    """导入专用：给一批还没有正文的页面写上正文，成批入库。搜索内容不在这里算，调用方把页面交给 Tx.to_index。"""
+    for part in chunks(items, 200):
+        docs, texts, links, versions, late, t = [], [], [], [], [], now()
+        pages = {p.id: p for p in db.scalars(select(Page).where(Page.id.in_([i for i, _ in part])))}
+        for pid, js in part:
+            p, state, refs = pages[pid], ydoc.from_json(js), extract_refs(js)
+            docs.append({"id": pid, "page_id": pid, "state": state, "updated_at": t, "derived_seq": 0})
+            if refs.reminders:  # 少见，走完整的一套
+                late.append(pid)
+                continue
+            texts.append({"page_id": pid, "text": to_text(js).replace("\x00", "")})
+            links += [{"source_id": pid, "target_id": x, "kind": "page"} for x in refs.pages if x != pid] + [{"source_id": pid, "target_id": x, "kind": "user"} for x in refs.users]
+            versions.append({"id": new_id(), "page_id": pid, "title": p.title, "icon": p.icon, "props": dict(p.props or {}), "state": state, "created_by": actor, "created_at": t})
+        for model, rows in ((Doc, docs), (PageText, texts), (PageLink, links), (PageVersion, versions)):
+            if rows:
+                db.execute(insert(model), rows)
+        for pid in late:
+            derive(db, pid, actor, quiet=True)
 
 
 def _snapshot(db, page: Page, state: bytes | None, actor: str | None, force: bool) -> None:

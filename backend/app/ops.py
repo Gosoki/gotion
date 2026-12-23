@@ -151,10 +151,17 @@ class Tx:
             run_triggers(self)
             db.flush()
         rows: dict[str, list[Page]] = {}
+        many = len(self.to_index) > 100
+        if many:
+            got = {i: p for i in self.to_index if (p := self._pages.get(i))}
+            for part in chunks(self.to_index - got.keys()):
+                got |= {p.id: p for p in db.scalars(select(Page).where(Page.id.in_(part)))}
+            derive.reindex_many(db, list(got.values()), self.schema)
         for pid in self.to_index:
-            p = self._pages.get(pid) or db.get(Page, pid)
+            p = got.get(pid) if many else self._pages.get(pid) or db.get(Page, pid)
             if p:
-                derive.reindex(db, p, schema=self.schema(p.db_id) if p.db_id else None)
+                if not many:
+                    derive.reindex(db, p, schema=self.schema(p.db_id) if p.db_id else None)
                 if p.db_id:
                     rows.setdefault(p.db_id, []).append(p)
         for did, l in rows.items():
@@ -305,23 +312,25 @@ class Tx:
             if t is None or t.workspace_id != self.ws or self.access.teamspace_role(ts) < EDIT:
                 raise forbidden("teamspace")
 
-    def bulk_rows(self, db_id: str, rows: list[tuple[str, dict, str]]) -> None:
+    def bulk_rows(self, db_id: str, rows: list[tuple[str, dict, str]]) -> list[str]:
         """导入专用：整批插入 (标题, 属性, 位置)。属性必须已清洗，且不含关联、人员、提醒这类有副作用的值。"""
         host, t = self.database(db_id, CONTENT), now()
         common = {"workspace_id": self.ws, "created_at": t}
         first = host.num or 1
         host.num = first + len(rows)
         self.db.flush()
-        schema = self.schema(db_id)
+        schema, ids = self.schema(db_id), []
         for i in range(0, len(rows), 1000):
             part = [{**common, "id": new_id(), "parent_id": db_id, "db_id": db_id, "kind": "page", "title": title[:TITLE_MAX].replace("\x00", ""), "props": props, "settings": {},
                      "position": pos, "inherit": True, "is_template": False, "num": first + i + n, "created_by": self.user, "updated_by": self.user, "updated_at": t}
                     for n, (title, props, pos) in enumerate(rows[i:i + 1000])]
             self.db.execute(insert(Page), part)
+            ids += [p["id"] for p in part]
             self.db.execute(insert(Activity), [{**common, "id": new_id(), "page_id": p["id"], "db_id": None, "user_id": self.user, "type": "created", "data": {}} for p in part])
             fts.index_new(self.db, self.ws, [(p["id"], p["title"], derive.props_text(p["props"], schema)) for p in part])
         activity(self.db, self.ws, db_id, self.user, "imported", {"count": len(rows)}, merge_ms=0)  # 整张表的记录里只写一条，不逐行刷屏
         self.reload.add(db_id)  # 行数可能很大，不逐行推送，通知前端整体重载
+        return ids
 
     def _init_database(self, p: Page, op: dict) -> None:
         props = op.get("properties") or [{"id": "title", "name": op.get("title_name") or "名称", "type": "title"}]

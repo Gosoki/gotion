@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import select
 from starlette.background import BackgroundTask
 
-from .. import audit, derive, files, markdown_in, render, settings, tabular, ydoc
+from .. import audit, derive, files, markdown_in, obsidian_in, render, settings, tabular, ydoc
 from ..db import read_session, write_session
 from ..deps import ClientId, CurUser, Db
 from ..derive import backlink_map
@@ -25,6 +25,7 @@ from ..ops import Tx
 from ..perms import EDIT, VIEW, Access, chunks, descendants_cte
 from ..util import new_id, pos_sequence
 from ..values import COLORS, LINK, to_plain
+from ..wikilinks import WIKI, Linker, clean_ref, connect
 
 router = APIRouter(prefix="/api")
 UNZIP_RATIO = 5  # 一次导入解压后的总量上限 = 单文件上传上限的几倍
@@ -240,6 +241,40 @@ def _clean_name(path: str) -> str:
     return _NOTION_ID.sub("", path)
 
 
+class FileLinker(Linker):
+    """[[…]] 先在这批文件里找（文件名、路径、别名），再到工作区里按标题找。"""
+
+    def __init__(self, tx: Tx):
+        super().__init__(tx.db, tx.access, tx.ws)
+        self.here = ""  # 正在处理的文件所在的文件夹：重名时先认同一个文件夹里的
+        self.by_name: dict[str, list[tuple[str, str]]] = {}  # 小写文件名 -> [(小写路径, 页面)]
+        self.alias: dict[str, str] = {}
+        self.seen: dict[str, str | None] = {}
+
+    @staticmethod
+    def key(ref: str) -> str:
+        return clean_ref(ref)
+
+    def add(self, stem: str, pid: str) -> None:
+        for s in {stem, _clean_name(stem)}:
+            l = self.by_name.setdefault(PurePosixPath(s).name.lower(), [])
+            if (s.lower(), pid) not in l:
+                l.append((s.lower(), pid))
+
+    def link(self, ref: str) -> str | None:
+        key = clean_ref(ref).lower()
+        if not key:  # [[#小节]]：指本页的某一节
+            return None
+        hits = [(s, i) for s, i in self.by_name.get(key.rsplit("/", 1)[-1], ()) if s == key or s.endswith("/" + key)]
+        if hits:
+            return min(hits, key=lambda h: (h[0].rpartition("/")[0] != self.here, h[0].count("/"), len(h[0])))[1]
+        if key in self.alias:
+            return self.alias[key]
+        if key not in self.seen:
+            self.seen[key] = super().link(clean_ref(ref))
+        return self.seen[key]
+
+
 class Importer:
     """把一批文件变成页面树。文件夹 = 子页面；CSV = 数据库；与 CSV 同名文件夹里的 .md = 该行正文。"""
 
@@ -249,18 +284,28 @@ class Importer:
         self.links: dict[str, str] = {}
         self.docs: dict[str, tuple[str, dict]] = {}
         self.files: dict[str, bytes] = {}
+        self.wiki, self.vault = FileLinker(tx), False
+        self.by_notion: dict[str, str] = {}  # Notion 文件名里的编号 -> 页面
+        self.tables: list[str] = []
+        self.meta: dict[str, dict] = {}
+        self.text: dict[str, str] = {}
+        self.base: dict[str, str] = {}
+        self._board_dirs: dict[str, list[str]] = {}
 
     def run(self, entries: dict[str, bytes]) -> None:
         # Notion 的「包中包」
         for n in [n for n in entries if n.lower().endswith(".zip")]:
             data = entries.pop(n)
             entries |= read_zip(data, self.limit * UNZIP_RATIO - sum(map(len, entries.values())))
-        names = [n for n in entries if not n.startswith("__MACOSX") and not PurePosixPath(n).name.startswith(".")]
+        names = [n for n in entries if not n.startswith("__MACOSX") and not any(x.startswith(".") for x in PurePosixPath(n).parts)]
         self.files = {n: entries[n] for n in names}
+        self._notes(entries)
         csvs = [n for n in names if n.lower().endswith(".csv") and not n.lower().endswith("_all.csv")]
         alls = {n[:-8] + ".csv": n for n in names if n.lower().endswith("_all.csv")}
         docs = [n for n in names if n.lower().endswith((".md", ".markdown", ".txt", ".html", ".htm", ".docx"))]
         rows_of: dict[str, dict[str, str]] = {}
+        row_at: dict[str, str] = {}  # 属性区变成的表里，每个文件对应的那一行
+        boards = self._board_dirs = self._boards(docs, csvs)
         # 文件夹 → 页面。Notion 新版导出里文件名带 ID、对应的文件夹不带，所以去掉 ID 的路径也登记一份
         dirs: dict[str, str] = {}
         # 按层级由浅入深建，保证父级先存在；同一层先建数据库，下一层的 .md 才能认领自己对应的行
@@ -275,10 +320,17 @@ class Importer:
                 titles = {t.strip().lower(): i for i, t in self.tx.db.execute(select(Page.id, Page.title).where(Page.db_id == pid))}
                 for key in {stem, _clean_name(stem)}:
                     rows_of[key] = {**titles, **rows_of.get(key, {})}
-                self.links[path] = pid
+                self._register(path, pid)
+                self.tables.append(pid)
                 continue
             title, js = self._parse(path)
             folder = str(PurePosixPath(path).parent)
+            if folder in boards and path not in row_at:
+                row_at |= self._board(folder, boards[folder], dirs)
+            if path in row_at:
+                self._register(path, row_at[path])
+                self.docs[path] = (row_at[path], js)
+                continue
             row = (rows_of.get(folder) or rows_of.get(_clean_name(folder)) or {}).get((title or "").strip().lower())
             if row:
                 pid, js = row, _strip_props(js)
@@ -287,16 +339,76 @@ class Importer:
             else:
                 pid = self._make(title or PurePosixPath(_clean_name(stem)).name, self._parent_of(path, dirs), "page")
                 self._claim(dirs, stem, pid)
-            self.links[path] = pid
+            self._register(path, pid)
             self.docs[path] = (pid, js)
         for n in names:
             if n.lower().endswith(".enex"):
                 self._notebook(n, self._parent_of(n, dirs))
+        self.tx.db.flush()
+        for did in self.tables:
+            connect(self.tx, did, self.wiki, fresh=True, by_notion=self.by_notion.get)
+        if self.vault:
+            self.wiki.titles([i for l in self.wiki.by_name.values() for _, i in l])
+            self.wiki.expect(k for x in self.text.values() for m in WIKI.finditer(x) if (k := clean_ref(m[1])) and k.rsplit("/", 1)[-1].lower() not in self.wiki.by_name)
+        ready: dict[str, dict] = {}
         for path, (pid, js) in self.docs.items():
+            if self.vault and path.lower().endswith((".md", ".markdown")):
+                self.wiki.here = str(PurePosixPath(path).parent).lower()
+                js = obsidian_in.highlight(self.wiki.doc(js))
             js = self._relink(path, pid, js)
-            if js.get("content"):
-                ydoc.set_state(self.tx.db, pid, pid, ydoc.from_json(js))
-                derive.derive(self.tx.db, pid, self.tx.user, quiet=True)
+            if js.get("content") and pid not in ready:
+                ready[pid] = js
+            elif js.get("content"):  # 两个文件落到同一页（同名的 .md 和 .html）：接在后面
+                ready[pid] = {**js, "content": ready[pid]["content"] + js["content"]}
+        self.tx.db.flush()
+        derive.fresh(self.tx.db, self.tx.user, list(ready.items()))
+        self.tx.to_index |= ready.keys()
+
+    def _register(self, path: str, pid: str) -> None:
+        stem = path.rsplit(".", 1)[0]
+        self.links[path] = pid
+        self.wiki.add(stem, pid)
+        if m := re.search(r"[ -]([0-9a-f]{32})$", stem):
+            self.by_notion[m[1]] = pid
+        names = (self.meta.get(path) or {}).get("aliases") or []
+        for a in names if isinstance(names, list) else [names]:
+            self.wiki.alias.setdefault(str(a).strip().lower(), pid)
+
+    def _notes(self, entries: dict[str, bytes]) -> None:
+        """先看一遍 .md：属性区取出来；有没有 [[链接]]，决定按不按 Obsidian 的习惯读。"""
+        for n, raw in self.files.items():
+            if n.lower().endswith((".md", ".markdown")):
+                self.meta[n], self.text[n] = obsidian_in.front_matter(_decode(raw))
+        notion = any(_NOTION_ID.search(n) for n in self.files)  # Notion 导出的文件名带编号，按它自己的规矩来
+        self.vault = not notion and (any("/.obsidian/" in "/" + n for n in entries) or any(WIKI.search(obsidian_in.no_code(x)) for x in self.text.values()))
+        if self.vault:
+            for n in sorted(self.files, key=lambda n: -n.count("/")):  # 附件只写文件名也找得到；重名时认最浅的
+                self.base[PurePosixPath(n).name.lower()] = n
+
+    def _boards(self, docs: list[str], csvs: list[str]) -> dict[str, list[str]]:
+        """一个文件夹里的笔记大多写了属性，就是一张表：文件夹 -> 其中的笔记。还有下级文件夹的不算，免得层级乱掉。"""
+        out: dict[str, list[str]] = {}
+        for n in docs:
+            out.setdefault(str(PurePosixPath(n).parent), []).append(n)
+        busy = {str(d) for n in docs + csvs for d in PurePosixPath(n).parent.parents} | {n.rsplit(".", 1)[0] for n in csvs}
+        return {d: l for d, l in out.items() if d != "." and d not in busy and (k := sum(bool(self.meta.get(n)) for n in l)) >= 2 and k * 2 >= len(l)}
+
+    def _board(self, folder: str, paths: list[str], dirs: dict[str, str]) -> dict[str, str]:
+        metas = [self.meta.get(n) or {} for n in paths]
+        keys = list(dict.fromkeys(k for m in metas for k in m if any(obsidian_in.plain(x.get(k)) for x in metas)))[:60]
+        lists = [k for k in keys if all(obsidian_in.is_list(m[k]) for m in metas if m.get(k)) or k.lower() in ("tags", "tag") and not any("[[" in str(m.get(k)) for m in metas)]
+        first = {"zh": "名称", "ja": "名前"}.get(self.locale[:2], "Name")
+        first += "*" * (first.lower() in {k.lower() for k in keys})
+        did = self._make(_clean_name(PurePosixPath(folder).name), dirs.get(folder) or self._parent_of(folder + "/x", dirs, make=False), "database",
+                         [{"id": "title", "name": first, "type": "title"}, *({"id": new_id()[-12:], "name": k, "type": "multi_select", "config": {"options": []}} for k in lists)])
+        dirs.setdefault(folder, did)
+        stems = [PurePosixPath(n).stem for n in paths]
+        cell = lambda m, k: re.sub(r"(^|,\s*)#", r"\1", obsidian_in.plain(m.get(k)).replace(" #", ", #")) if k in lists else obsidian_in.plain(m.get(k))  # noqa: E731
+        tabular.import_rows(self.tx, did, [first, *keys], [[s, *(cell(m, k) for k in keys)] for s, m in zip(stems, metas)], fresh=True, locale=self.locale)
+        self.tables.append(did)
+        self.wiki.add(folder, did)
+        ids = dict(self.tx.db.execute(select(Page.title, Page.id).where(Page.db_id == did)).all())
+        return {n: ids[s] for n, s in zip(paths, stems) if s in ids}
 
     def _notebook(self, path: str, parent: str | None) -> None:
         """Evernote 的笔记本变成数据库，一条笔记一行，标签、创建时间、来源网址各占一列。"""
@@ -322,8 +434,9 @@ class Importer:
         dirs[stem] = pid
         dirs.setdefault(_clean_name(stem), pid)
 
-    def _parent_of(self, path: str, dirs: dict[str, str]) -> str | None:
-        cur = PurePosixPath(path).parent
+    def _parent_of(self, path: str, dirs: dict[str, str], make: bool = True) -> str | None:
+        """make=False：不为最里面这层文件夹建页面（它马上会变成一张表）。"""
+        cur = PurePosixPath(path).parent if make else PurePosixPath(path).parent.parent
         while str(cur) not in (".", "/"):
             if pid := dirs.get(str(cur)) or dirs.get(_clean_name(str(cur))):
                 return pid
@@ -351,10 +464,7 @@ class Importer:
             base = PurePosixPath(path).parent
             self.files |= {str(base / k): v for k, v in images.items()}
             return title, js
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("gb18030", "replace")
+        text = _decode(raw)
         low = path.lower()
         if low.endswith((".html", ".htm")):
             from ..html_in import parse_html
@@ -362,12 +472,26 @@ class Importer:
             return title, js
         if low.endswith(".txt"):
             return "", {"type": "doc", "content": [{"type": "paragraph", **({"content": [{"type": "text", "text": ln}]} if ln else {})} for ln in text.splitlines()[:20000]]}
-        js = markdown_in.parse(text)
-        first = (js["content"] or [{}])[0]
+        text, meta = self.text.get(path, text), self.meta.get(path) or {}
+        js = markdown_in.parse(obsidian_in.prepare(text) if self.vault else text, breaks=self.vault)
+        first, stem = (js["content"] or [{}])[0], PurePosixPath(path).stem
+        if self.vault:  # 笔记名就是文件名，[[…]] 也是照它写的；正文里另起的大标题留在正文
+            if first.get("type") == "heading" and "".join(x.get("text", "") for x in first.get("content") or ()).strip().lower() == stem.lower():
+                js["content"].pop(0)
+            return stem, self._with_meta(path, js, meta)
+        js, name = self._with_meta(path, js, {k: v for k, v in meta.items() if k != "title"}), obsidian_in.plain(meta.get("title"))
+        if name:
+            return name, js
         if first.get("type") == "heading" and first["attrs"]["level"] == 1:
             js["content"].pop(0)
             return "".join(x.get("text", "") for x in first.get("content") or ()), js
         return "", js
+
+    def _with_meta(self, path: str, js: dict, meta: dict) -> dict:
+        """没能变成表格列的属性，写在正文最前面，不丢。"""
+        lines = [(k, obsidian_in.plain(v)) for k, v in meta.items()] if str(PurePosixPath(path).parent) not in self._board_dirs else []
+        body = [x for i, (k, v) in enumerate((k, v) for k, v in lines if v) for x in ([{"type": "hardBreak"}] if i else []) + [{"type": "text", "text": f"{k}: ", "marks": [{"type": "bold"}]}, {"type": "text", "text": v}]]
+        return {**js, "content": [{"type": "paragraph", "content": body}, *js["content"]]} if body else js
 
     def _relink(self, path: str, pid: str, js: dict) -> dict:
         base = PurePosixPath(path).parent
@@ -384,6 +508,8 @@ class Importer:
             return "/".join(parts)
 
         def upload(target: str) -> dict | None:
+            if target not in self.files:
+                target = self.base.get(PurePosixPath(target).name.lower(), "")
             data = self.files.get(target)
             if data is None:
                 return None
@@ -397,12 +523,18 @@ class Importer:
                 f = upload(t) if t else None
                 if f:
                     a["src"], a["name"] = f["url"], f["name"]
-                    if n["type"] == "file":
+                    kind = next((k for k in ("image", "video", "audio") if f["mime"].startswith(k + "/")), "file")
+                    if kind != "image":
                         a["size"] = f["size"]
+                    if n["type"] == "image" and kind != "image":  # ![[录音.m4a]]、![[合同.pdf]]
+                        return {"type": kind, "attrs": a}
                 return {**n, "attrs": a}
             for m in n.get("marks") or ():
                 if m["type"] == "link":
-                    t = resolve(m["attrs"].get("href") or "")
+                    href = m["attrs"].get("href") or ""
+                    t = resolve(href)
+                    if (old := re.search(r"notion\.(?:so|com)/[^\s()]*?([0-9a-f]{32})(?:[?#]|$)", href)) and old[1] in self.by_notion:
+                        return {"type": "mention", "attrs": {"kind": "page", "id": self.by_notion[old[1]], "label": n.get("text", "")}}
                     if t in self.links:
                         return {"type": "mention", "attrs": {"kind": "page", "id": self.links[t], "label": n.get("text", "")}}
             if n.get("content"):
@@ -412,6 +544,13 @@ class Importer:
                     return {"type": "pageLink", "attrs": {"pageId": c[0]["attrs"]["id"]}}
             return n
         return visit(js)
+
+
+def _decode(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030", "replace")
 
 
 def _strip_props(js: dict) -> dict:
