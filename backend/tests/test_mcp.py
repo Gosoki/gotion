@@ -100,6 +100,12 @@ def test_tables(ai, owner):
     ai("create_pages", bad=True, database=did, pages=[{"title": "好的"}, {"title": "坏的", "properties": {"价格": "x"}}])
     assert len(owner.get(f"/databases/{did}")["rows"]) == n
     assert "评分" in [c["name"] for c in ai("add_columns", database=did, columns=[{"name": "评分", "type": "number"}])["columns"]]
+    # 标题列又列了一遍、或没说哪列是标题：并成一列，不多出一列空的
+    for kw in ({"title_column": "名称"}, {}):
+        r = ai("create_database", title="器材", columns=[{"name": "名称", "type": "text"}, {"name": "数量", "type": "number"}], **kw)
+        assert [(c["name"], c["type"]) for c in r["columns"]] == [("名称", "title"), ("数量", "number")]
+    assert ai("create_database", title="数", columns=[{"name": "数量", "type": "number"}])["columns"][0] == {"name": "名称", "type": "title"}  # 跟着界面语言
+    assert "unique" in ai("create_database", bad=True, title="重", columns=[{"name": "甲", "type": "text"}, {"name": "乙", "type": "number"}, {"name": "乙", "type": "date"}])
     assert "already exist" in ai("add_columns", bad=True, database=did, columns=[{"name": "评分", "type": "text"}])
     assert "database or parent" in ai("create_pages", bad=True, database=did, parent=nahan, pages=[{"title": "x"}])
 
@@ -149,3 +155,20 @@ def test_permissions(ai, owner, member):
     ro = Mcp(owner, readonly=True)
     assert "create_pages" not in {t["name"] for t in ro.raw("tools/list").json()["result"]["tools"]} and "read-only" in ro("create_pages", bad=True, pages=[{"title": "x"}])
     assert ro("get_database", id=d)["columns"][1]["name"] == "底价"
+
+
+def test_links_in_any_order(ai):
+    """同一批里先写的可以链接后写的（正文、文字格子、关联列都行）；没对上的要说出来，不能默默变成文字。"""
+    did = ai("create_database", title="人物", columns=[{"name": "姓名", "type": "text"}, {"name": "备注", "type": "text"}, {"name": "师父", "type": "page_ref"}])["id"]
+    r = ai("create_pages", database=did, pages=[
+        {"title": "", "properties": {"姓名": "学徒阿一", "备注": "跟着 [[老周师傅]]", "师父": ["老周师傅"]}, "markdown": "今天 [[老周师傅]] 教了我，还提到 [[查无此人]]"},
+        {"title": "老周师傅", "markdown": "带过 [[学徒阿一]]"}])
+    (yi, zhou), names = (m["id"] for m in r["created"]), [m["title"] for m in r["created"]]
+    assert names == ["学徒阿一", "老周师傅"] and r["unlinked"] == ["查无此人"]
+    links = ai("get_links", id=zhou)["links"]
+    assert {(x["from_id"], x["to_id"]) for x in links} >= {(yi, zhou), (zhou, yi)}
+    row = next(x for x in ai("query_database", id=did)["rows"] if x["id"] == yi)
+    assert row["师父"] == [{"id": zhou, "title": "老周师傅"}] and row["备注"] == f"跟着 [[{zhou}|老周师傅]]"
+    assert ai("write_content", id=yi, markdown="再见 [[也没有]]")["unlinked"] == ["也没有"] and "unlinked" not in ai("write_content", id=yi, markdown="再见 [[老周师傅]]")
+    assert ai("update_page", id=yi, properties={"备注": "[[写错了]]"})["unlinked"] == ["写错了"]
+    assert "not a database row" in ai("update_page", bad=True, id=ai("create_pages", pages=[{"title": "散页"}])["created"][0]["id"], properties={"x": 1})

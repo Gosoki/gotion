@@ -689,8 +689,8 @@ test('对某个属性留言：就地展开，评论面板里点一下能回到�
   const line = page.locator('.rowprops .p', { hasText: '单价' })
   await line.hover()
   await line.getByRole('button', { name: '评论「单价」' }).click()
-  await page.waitForTimeout(300) // 浮层入场动画期间，WebKit 会把相隔 1 毫秒的连续输入弄反
-  await page.keyboard.type('能再谈谈吗')
+  await page.waitForTimeout(300) // 浮层入场动画期间，WebKit 会把几乎没有间隔的连续输入弄反；真人打字（隔 5 毫秒以上）碰不到
+  await page.keyboard.type('能再谈谈吗', { delay: 15 })
   await page.keyboard.press('ControlOrMeta+Enter')
   await expect(page.locator('.pop')).toContainText('能再谈谈吗')
   await page.keyboard.press('Escape')

@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select
 
-from . import fts, graph, markdown_in, render, serialize, ydoc
+from . import derive, fts, graph, markdown_in, render, serialize, ydoc
 from .db import read_session, write_session
 from .errors import ApiError, bad, not_found
 from .models import ApiToken, DbProperty, Member, Page, PageText, User
@@ -25,12 +25,13 @@ from .values import LINK, OptionPool, clean, parse_date, parse_number, to_plain
 
 INSTRUCTIONS = """Gotion is a Notion-like workspace: pages (rich text) and databases (tables whose rows are pages).
 Start with `search` or `browse` to get ids; call `get_database` before writing rows so column names and options are right.
-Links are first-class. Anywhere text goes (page Markdown or a text cell) write [[id]] or [[Exact title]] to link another page or row; backlinks appear automatically.
+Links are first-class. Anywhere text goes (page Markdown or a text cell) write [[id]] or [[Exact title]] to link another page or row; backlinks appear automatically. Names returned in `unlinked` matched no page and stayed plain text: fix the title or create that page.
 Property values use column names and option names. Dates are ISO strings ("2026-05-01", "2026-05-01T09:00:00Z") or {"start","end"}. Set a value to null to clear it.
 Formula and rollup columns are computed in the app and are not returned here."""
 BODY = 60_000  # 一次最多给多少字的正文，再长要分段取
 TYPES = ("text", "number", "select", "multi_select", "status", "date", "person", "checkbox", "url", "email", "phone", "files", "place", "page_ref", "backlinks", "relation", "unique_id", "created_time", "created_by", "updated_time", "updated_by")
 COMPUTED = {"formula", "rollup", "button"}
+WORDS = {"zh": ("名称", "表格", ["未开始", "进行中", "已完成"]), "ja": ("名前", "テーブル", ["未着手", "進行中", "完了"]), "en": ("Name", "Table", ["Not started", "In progress", "Done"])}
 WIKI = re.compile(r"\[\[([^\[\]|\n]{1,300})(?:\|[^\[\]\n]*)?\]\]")
 ID = re.compile(r"[0-9a-f]{32}")
 
@@ -48,7 +49,13 @@ class Ctx:
     def __init__(self, db, t: ApiToken):
         self.db, self.t, self.a = db, t, Access(db, t.user_id)
         self._titles: dict[str, str | None] = {}
+        self.unlinked: dict[str, None] = {}  # 没对上的 [[…]]，按出现的先后
         self._users: dict[str, tuple[str, str]] | None = None
+
+    @property
+    def words(self) -> tuple:
+        """没说名字时用的默认叫法：标题列、第一个视图、状态选项，跟着令牌主人的界面语言。"""
+        return WORDS.get((self.db.get(User, self.t.user_id).settings or {}).get("locale"), WORDS["en"])
 
     @property
     def users(self) -> dict[str, tuple[str, str]]:
@@ -130,9 +137,15 @@ class Ctx:
 
     # ── 输入 ──
     def link(self, ref: str) -> str | None:
-        if m := ID.fullmatch(ref.strip()):
-            return m[0] if self.titles([m[0]])[m[0]] is not None else None
-        return self.find(ref)
+        m = ID.fullmatch(ref.strip())
+        hit = (m[0] if self.titles([m[0]])[m[0]] is not None else None) if m else self.find(ref)
+        if hit is None:
+            self.unlinked[ref.strip()] = None
+        return hit
+
+    def note(self) -> dict:
+        """没对上的 [[…]] 留成了普通文字，得让模型知道，不然它会以为链接好了。"""
+        return {"unlinked": list(self.unlinked)[:50]} if self.unlinked else {}
 
     def parse(self, s: DbProperty, v):
         """把模型给的值变成存储形式；认不出来就说清楚哪里不对，让它自己改。"""
@@ -444,20 +457,21 @@ def create_pages(c: Ctx, x: CreatePages):
     parent = c.page(x.parent, EDIT) if x.parent else None
     if parent is not None and parent.kind == "database":
         raise bad("invalid_value", "that parent is a database; pass it as `database` to add rows")
-    for n in x.pages:
-        op: dict[str, Any] = {"title": n.title, "icon": n.icon, "parent_id": parent.id if parent is not None else None}
-        if did:
-            title, props = c.props_in(tx, did, n.properties)
-            op |= {"db_id": did, "props": props, "title": n.title or title or ""}
-        elif n.properties:
-            raise bad("invalid_value", "properties only apply to database rows")
+    if not did and any(n.properties for n in x.pages):
+        raise bad("invalid_value", "properties only apply to database rows")
+    # 先把整批都建出来，再填属性和正文：这样同一批里不管先后，都能用 [[标题]] 互相链接
+    names = {k for s in _schema(c.db, tx.access, did) if s.type == "title" for k in (s.name, s.id)} if did else set()
+    made = [tx.page_create({"title": n.title or next((str(v) for k, v in n.properties.items() if k in names and v), ""), "icon": n.icon, "db_id": did, "parent_id": parent.id if parent is not None else None}) for n in x.pages]
+    c.db.flush()
+    for p, n in zip(made, x.pages):
+        if n.properties and (props := c.props_in(tx, did, n.properties)[1]):
+            tx._set_props(p, props, record=False)
         if n.markdown:
-            op["content"] = c.doc(n.markdown)
-        p = tx.page_create(op)
-        c.db.flush()
-        out.append({"id": p.id, "title": p.title, "url": f"/p/{p.id}"})  # 同一批里后面的可以用 [[标题]] 链接前面的
+            ydoc.set_state(c.db, p.id, p.id, ydoc.from_json(c.doc(n.markdown)))
+            derive.derive(c.db, p.id, c.t.user_id, quiet=True)
+        out.append({"id": p.id, "title": p.title, "url": f"/p/{p.id}"})
     tx.finish()
-    return {"created": out}
+    return {"created": out, **c.note()}
 
 
 class UpdatePage(Args):
@@ -490,7 +504,7 @@ def update_page(c: Ctx, x: UpdatePage):
         tx.page_update({"id": p.id, "set": patch})
     tx.finish()
     row = tx.access.mask([serialize.page(c.db.get(Page, p.id))])[0]
-    return {"id": p.id, "title": row["title"], **({"properties": c.props(row, _schema(c.db, c.a, p.db_id))} if p.db_id else {})}
+    return {"id": p.id, "title": row["title"], **({"properties": c.props(row, _schema(c.db, c.a, p.db_id))} if p.db_id else {}), **c.note()}
 
 
 class WriteContent(Args):
@@ -504,7 +518,7 @@ def write_content(c: Ctx, x: WriteContent):
     if p.kind == "database":
         raise bad("invalid_value", "a database has no body; use create_pages to add rows")
     write_body(c.db, p.id, c.doc(x.markdown), x.mode == "replace", c.t.user_id)
-    return {"ok": True, "id": p.id}
+    return {"ok": True, "id": p.id, **c.note()}
 
 
 class Column(Args):
@@ -522,7 +536,7 @@ def column_op(c: Ctx, x: Column) -> dict:
             pool.id(o)
         conf = pool.result()
     elif x.type == "status":
-        conf = {"options": status_options(x.options or ["Not started", "In progress", "Done"])}
+        conf = {"options": status_options(x.options or c.words[2])}
     elif x.type == "relation":
         if not x.database:
             raise bad("invalid_value", f"column {x.name!r}: relation needs `database`")
@@ -530,19 +544,32 @@ def column_op(c: Ctx, x: Column) -> dict:
     return {"name": x.name, "type": x.type, "config": conf}
 
 
+def _no_dup(names: list[str]) -> None:
+    low = [n.lower() for n in names]
+    if dup := sorted({n for n in names if low.count(n.lower()) > 1}):
+        raise bad("invalid_value", f"column names must be unique: {dup}")
+
+
 class CreateDatabase(Args):
     title: str = Field(max_length=2000)
     icon: str | None = Field(None, max_length=16)
     parent: str | None = Field(None, description="Page to put it under; omit for the user's private pages")
-    title_column: str = Field("Name", max_length=200, description="Name of the title column, in the user's language")
-    view_name: str = Field("Table", max_length=100, description="Name of the first view, in the user's language")
-    columns: list[Column] = Field([], max_length=60)
+    title_column: str | None = Field(None, min_length=1, max_length=200, description="Name of the title column every database has, in the user's language. Do not repeat it in `columns`")
+    view_name: str | None = Field(None, max_length=100, description="Name of the first view, in the user's language")
+    columns: list[Column] = Field([], max_length=60, description="The other columns. If title_column is omitted and the first one is text, it becomes the title column")
 
 
 def create_database(c: Ctx, x: CreateDatabase):
+    # 模型常把标题列又当普通文字列列一遍：认出来并成一列，不留一列空的「名称」
+    name, cols = x.title_column, x.columns
+    if name is None and cols and cols[0].type == "text":
+        name = cols[0].name
+    name = name or c.words[0]
+    cols = [k for k in cols if not (k.type == "text" and k.name.lower() == name.lower())]
+    _no_dup([name, *(k.name for k in cols)])
     tx = Tx(c.db, c.t.workspace_id, c.t.user_id)
-    p = tx.page_create({"title": x.title, "icon": x.icon, "kind": "database", "parent_id": c.page(x.parent, EDIT).id if x.parent else None, "view_name": x.view_name,
-                        "properties": [{"id": "title", "name": x.title_column, "type": "title"}, *(column_op(c, k) for k in x.columns)]})
+    p = tx.page_create({"title": x.title, "icon": x.icon, "kind": "database", "parent_id": c.page(x.parent, EDIT).id if x.parent else None, "view_name": x.view_name or c.words[1],
+                        "properties": [{"id": "title", "name": name, "type": "title"}, *(column_op(c, k) for k in cols)]})
     tx.finish()
     c.db.flush()
     return get_database(Ctx(c.db, c.t), GetDatabase(id=p.id))
@@ -558,6 +585,7 @@ def add_columns(c: Ctx, x: AddColumns):
     have = {s.name.lower() for s in _schema(c.db, c.a, d.id)}
     if dup := [k.name for k in x.columns if k.name.lower() in have]:
         raise bad("invalid_value", f"columns already exist: {dup}")
+    _no_dup([k.name for k in x.columns])
     for k in x.columns:
         tx.prop_create({"database_id": d.id, **column_op(c, k)})
     tx.finish()
@@ -574,7 +602,7 @@ TOOLS: dict[str, tuple[Callable, type[Args], str, str, bool, bool]] = {
     "get_database": (get_database, GetDatabase, "Read database columns", "Columns, types and option names of a database. Call this before writing rows.", False, False),
     "query_database": (query_database, QueryDatabase, "Query rows", "List rows with filters, sorting and paging.", False, False),
     "summarize_database": (summarize_database, SummarizeDatabase, "Summarize rows", "Count rows and total number columns, optionally per group. Use this instead of reading every row to add things up.", False, False),
-    "create_pages": (create_pages, CreatePages, "Create pages or rows", "Create up to 100 pages, or rows in a database. New select options are created as needed. Later items may link earlier ones with [[Title]].", True, False),
+    "create_pages": (create_pages, CreatePages, "Create pages or rows", "Create up to 100 pages, or rows in a database. New select options are created as needed. Items may link each other with [[Title]] in any order.", True, False),
     "update_page": (update_page, UpdatePage, "Update page or row", "Change the title, icon or properties of a page or row, or move it to the trash. Only the given properties change.", True, True),
     "write_content": (write_content, WriteContent, "Write page body", "Append Markdown to a page, or replace the whole body.", True, True),
     "create_database": (create_database, CreateDatabase, "Create database", "Create a database (table) with the given columns.", True, False),
