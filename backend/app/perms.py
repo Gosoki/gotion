@@ -14,7 +14,7 @@ from collections import defaultdict
 from sqlalchemy import and_, literal, select
 
 from .errors import ApiError, forbidden, not_found
-from .models import DbProperty, Group, GroupMember, Member, Page, PagePermission, Teamspace, TeamspaceMember
+from .models import DbProperty, Group, GroupMember, Member, Page, PagePermission, Teamspace, TeamspaceMember, Workspace
 
 NONE, VIEW, COMMENT, CONTENT, EDIT, FULL = range(6)
 ROLES = {"view": VIEW, "comment": COMMENT, "content": CONTENT, "edit": EDIT, "full": FULL}
@@ -170,6 +170,15 @@ class Access:
     def hidden(self, did: str) -> set[str]:
         return {k for k, m in self.limits(did).items() if m == "hidden"}
 
+    def unseen(self, did: str | None, pid: str, cols) -> set[str]:
+        """动态、讨论里提到的列有哪些不能给看。条目可能换过表，要按记录当时所在的 did 判断；
+        那张表已经彻底删除时查不到哪些列隐藏过，只给能编辑这个条目的人看。"""
+        if not did or not cols:
+            return set()
+        if self.node(did) is None:
+            return set() if self.role(pid) >= EDIT else set(cols)
+        return self.hidden(did) & set(cols)
+
     def mask(self, rows: list[dict]) -> list[dict]:
         """去掉这个人不该看到的列值。rows 是 serialize 出来的页面，可以来自不同的数据库。"""
         dids = {r["db_id"] for r in rows if r.get("db_id") and r.get("props")}
@@ -308,6 +317,11 @@ class Access:
         """不是所在工作区的成员：匿名访客，或从公开链接进来的其他用户。"""
         n = self.node(pid)
         return n is None or self.member_role(n.workspace_id) is None
+
+    def may_export(self, ws_id: str) -> None:
+        """工作区限制了导出时，只有管理员能把内容整份带走。"""
+        if (self.db.get(Workspace, ws_id).settings or {}).get("no_export") and self.member_role(ws_id) not in ("owner", "admin"):
+            raise ApiError(403, "export_disabled")
 
     def require_member(self, ws_id: str, *roles: str) -> str:
         r = self.member_role(ws_id)

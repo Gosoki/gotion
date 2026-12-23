@@ -3,9 +3,10 @@
 PostgreSQL 里每个词前面都带上工作区的短码：同一个词在不同工作区是不同的索引项，
 搜索只碰自己工作区的那一小段，全库再大也不变慢。向量由这里直接拼好，不经过数据库自带的分词。
 """
-from sqlalchemy import select, text
+from sqlalchemy import bindparam, select, text
 
 from . import config
+from .perms import chunks
 from .util import query_terms, search_tokens
 
 MAX_INDEX_CHARS = 400_000
@@ -62,9 +63,9 @@ def index_new(db, workspace_id: str, docs: list[tuple[str, str, str]]) -> None:
 def remove(db, ids: list[str]) -> None:
     if not config.IS_SQLITE:
         return  # 外键级联
-    for i in ids:
-        db.execute(text("DELETE FROM page_fts WHERE rowid IN (SELECT rowid FROM page_fts_map WHERE page_id=:p)"), {"p": i})
-        db.execute(text("DELETE FROM page_fts_map WHERE page_id=:p"), {"p": i})
+    for part in chunks(ids):
+        for q in ("DELETE FROM page_fts WHERE rowid IN (SELECT rowid FROM page_fts_map WHERE page_id IN :p)", "DELETE FROM page_fts_map WHERE page_id IN :p"):
+            db.execute(text(q).bindparams(bindparam("p", expanding=True)), {"p": part})
 
 
 def search(db, workspace_id: str, q: str, limit: int = 200, title_only: bool = False) -> list[tuple[str, float]]:

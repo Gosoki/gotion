@@ -16,7 +16,7 @@ from ..ops import Tx, run_tx
 from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks
 from ..util import fast, new_id, now, pos_between, valid_id
 from ..values import link_ids
-from .comments import countable
+from .comments import open_counts
 
 router = APIRouter(prefix="/api")
 
@@ -73,6 +73,7 @@ def page_detail(pid: str, db: Db, user: OptUser):
     if p.kind == "database" or p.db_id:
         b = database_bundle(db, a, target)
         out["database"] = {"page": serialize.page(home), **b} if a.role(target) >= VIEW else {"page": None, "props": b["props"], "views": []}
+        out["database"]["role"] = ROLE_NAMES.get(a.role(target))  # 只分享到一行的人，也要知道哪些列改不了
         if out["member"] is None and p.db_id:
             live_props([out["page"]], b["props"])
             out["people"] = serialize.people(db, [out["page"]], out["database"]["props"], [])
@@ -81,9 +82,9 @@ def page_detail(pid: str, db: Db, user: OptUser):
         out["publish"] = {"slug": pub.slug, "indexable": pub.indexable, "allow_duplicate": pub.allow_duplicate, "expires_at": pub.expires_at}
     if user:
         links = select(func.count(PageLink.source_id.distinct())).join(Page, Page.id == PageLink.source_id).where(PageLink.target_id == pid, PageLink.kind != "user", Page.trashed_at.is_(None))
-        open_ = select(func.count()).select_from(Discussion).where(Discussion.page_id == pid, *countable(a, p.db_id))
         level = select(Subscription.level).where(Subscription.user_id == user.id, Subscription.page_id == pid)
-        out["backlinks"], out["open_comments"], level = db.execute(select(links.scalar_subquery(), open_.scalar_subquery(), level.scalar_subquery())).one()
+        out["backlinks"], level = db.execute(select(links.scalar_subquery(), level.scalar_subquery())).one()
+        out["open_comments"] = open_counts(db, a, Discussion.page_id == pid).get(pid, 0)
         out["subscription"] = level or "all"
     else:
         out["children"] = [c for c in serialize.pages_where(db, Page.parent_id == pid, Page.db_id.is_(None), Page.trashed_at.is_(None), order=Page.position) if a.role(c["id"]) >= VIEW]
@@ -280,6 +281,8 @@ def copy_to_workspace(pid: str, body: CopyTo, user: CurUser, cid: ClientId):
             raise forbidden("duplicate not allowed")
         if src.db_id:
             raise bad("cannot_copy_row")
+        if src.workspace_id != body.workspace_id and a.member_role(src.workspace_id):
+            a.may_export(src.workspace_id)  # 复制到自己的工作区再导出，等于绕过限制
         t = Tx(db, src.workspace_id, user.id, cid)
         nid = new_id()
         last = db.scalar(select(func.max(Page.position)).where(Page.workspace_id == body.workspace_id, Page.owner_id == user.id))
@@ -344,7 +347,7 @@ def page_activity(pid: str, db: Db, user: CurUser):
     a = Access(db, user.id)
     a.require(pid, CONTENT if a.outsider(pid) else VIEW)  # 动态里有属性的新旧值，公开页的外部访客不该看到
     rows = db.scalars(select(Activity).where(Activity.page_id == pid).order_by(Activity.created_at.desc()).limit(200))
-    return [x for x in (serialize.activity(r, a.hidden(r.db_id) if r.db_id else set()) for r in rows) if x]
+    return [x for x in (serialize.activity(r, a.unseen(r.db_id, pid, r.data) if r.type == "props" else set()) for r in rows) if x]
 
 
 @router.get("/pages/{pid}/viewers")

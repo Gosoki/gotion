@@ -43,9 +43,9 @@ def reindex(db, page: Page, body: str | None = None, schema=None) -> None:
     fts.index(db, page.workspace_id, page.id, page.title or "", "\n".join(filter(None, (props_text(page.props, schema) if page.db_id and page.props else "", body))))
 
 
-def reindex_db(db, did: str, schema: dict[str, DbProperty]) -> None:
-    """列的可见范围变了：这个库所有行的搜索内容与反向链接立刻重算。"""
-    rows = list(db.scalars(select(Page).where(Page.db_id == did)))
+def reindex_db(db, did: str, schema: dict[str, DbProperty], cols: set[str]) -> None:
+    """这几列的可见范围变了：填过它们的行，搜索内容与反向链接立刻重算。"""
+    rows = [p for p in db.execute(select(Page.id, Page.workspace_id, Page.title, Page.props, Page.is_template).where(Page.db_id == did)) if cols & (p.props or {}).keys()]
     live = {k: s for k, s in schema.items() if not s.deleted_at}
     for part in chunks(rows):
         ids = [p.id for p in part]

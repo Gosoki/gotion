@@ -131,7 +131,7 @@ export interface WsInfo { id: string; name: string; icon?: string | null; role: 
 export interface CommentSeg { t: 'text' | 'user' | 'page' | 'file'; v?: string; id?: string; url?: string; name?: string; mime?: string }
 export interface CommentItem { id: string; author_id: string; body: CommentSeg[]; created_at: number; edited_at?: number | null; reactions: Record<string, string[]> }
 export interface Discussion {
-  id: string; page_id: string; anchor: { from?: any; to?: any; doc?: string; prop?: string } | null; quote?: string | null; created_by: string; created_at: number
+  id: string; page_id: string; anchor: { from?: any; to?: any; doc?: string; prop?: string; db?: string } | null; quote?: string | null; created_by: string; created_at: number
   resolved_at?: number | null; resolved_by?: string | null; comments: CommentItem[]; muted?: boolean
 }
 export interface Notice {

@@ -6,7 +6,7 @@ import { ago, formatStamp } from '@/lib/dates'
 import { t } from '@/lib/i18n'
 import { activeThread, editComment, mute, react, removeComment, reply, resolve } from '@/store/discussions'
 import { copyLink } from '@/store/pageMenu'
-import { dbs, member, rec } from '@/store/records'
+import { dbs, member } from '@/store/records'
 import { session } from '@/store/session'
 import { openMenu, type Anchor, type MenuItem } from '@/store/ui'
 import { can } from '@/store/workspace'
@@ -25,7 +25,7 @@ const editing = ref(''), emoji = ref<{ at: Anchor; id: string } | null>(null), a
 /** 很长的讨论只先显示首尾，中间折起来 */
 const shown = computed(() => (all.value || p.d.comments.length <= 4 ? p.d.comments : [p.d.comments[0]!, ...p.d.comments.slice(-2)]))
 /** 挂在某个属性上的讨论：显示属性名 */
-const column = computed(() => (p.d.anchor?.prop ? dbs.get(rec.get(p.pageId)?.db_id ?? '')?.props.get(p.d.anchor.prop) : undefined))
+const column = computed(() => (p.d.anchor?.prop ? dbs.get(p.d.anchor.db ?? '')?.props.get(p.d.anchor.prop) : undefined))
 const who = (id: string) => member(id) ?? { id, name: t('已离开的成员') }
 const more = (e: Event, c: CommentItem) => openMenu(e, [
   { icon: Link2, label: t('复制评论链接'), run: () => copyLink(p.pageId, 'd-' + p.d.id) },

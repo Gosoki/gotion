@@ -30,6 +30,7 @@ export async function loadDetail(id: string, visit = true): Promise<void> {
     if (d.database && d.page.db_id) {
       if (d.database.page && !rec.has(d.database.page.id)) putPage(d.database.page)
       const st = dbState(d.page.db_id)
+      if (d.database.role) extraRoles[d.page.db_id] = d.database.role
       if (st.state.status === 'idle') { d.database.props.forEach(putProp); d.database.views.forEach(putView) }
     }
     if (extraRoles[id] && extraRoles[id] !== d.role && d.page.kind === 'database') void loadDatabase(id, true).catch(() => {})  // 能看到的列可能不同

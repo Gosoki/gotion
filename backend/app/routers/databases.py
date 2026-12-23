@@ -266,7 +266,7 @@ def _questions(db, v: DbView) -> list[tuple[dict, DbProperty]]:
     schema = {p.id: p for p in db.scalars(select(DbProperty).where(DbProperty.database_id == v.database_id, DbProperty.deleted_at.is_(None)))}
     for k in Access(db, v.created_by).limits(v.database_id):  # 提交是以表单创建者的身份写入的
         schema.pop(k, None)
-    qs = (v.config or {}).get("questions") or [{"id": p.id} for p in sorted(schema.values(), key=lambda p: p.position)]
+    qs = (v.config or {}).get("questions") or [{"id": p.id} for p in sorted(schema.values(), key=lambda p: p.position) if not (p.config or {}).get("restrict")]  # 限制过的列要明确选进来才出现
     return [(x, schema[x["id"]]) for x in qs if x.get("id") in schema and schema[x["id"]].type in FORM_TYPES and not x.get("hidden")]
 
 

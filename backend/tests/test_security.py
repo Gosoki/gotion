@@ -559,12 +559,15 @@ def test_column_limits(owner):
     owner.req("PUT", f"/pages/{a}/share", json={"principal": f"user:{ann.id}", "role": "full"})
     assert "zzsecret" not in ann.http.get(f"/api/pages/{a}").text  # 只对这一行有完全权限，仍看不到隐藏列
     own = ann.database("同名列", [{"id": "p1", "name": "暗号列二", "type": "text"}, {"id": "p2", "name": "备注", "type": "text"}])
-    ann.tx({"op": "page.move", "id": a, "db_id": own})
-    assert ann.get(f"/pages/{a}")["page"]["props"] == {"p2": "安改的"}
+    ann.tx({"op": "page.move", "id": a, "db_id": own}, expect=403)  # 移走再移回会清掉隐藏列和只读列
+    ann.tx({"op": "page.move", "id": a, "db_id": None, "parent_id": None}, expect=403)
+    assert owner.get(f"/pages/{a}")["page"]["props"]["pay"].startswith("zzsecret")
+    free = row(owner, d, "没有受限内容", memo="随便移")
+    owner.req("PUT", f"/pages/{free}/share", json={"principal": f"user:{ann.id}", "role": "full"})
+    ann.tx({"op": "page.move", "id": free, "db_id": own})
+    assert ann.get(f"/pages/{free}")["page"]["props"] == {"p2": "随便移"}
     owner.tx({"op": "page.move", "id": link, "db_id": None, "parent_id": None, "teamspace_id": ts})
     assert "zzsecret" not in ann.http.get(f"/api/pages/{link}").text
-    ann.tx({"op": "page.move", "id": a, "db_id": None, "parent_id": None})
-    assert "zzsecret" not in ann.http.get(f"/api/pages/{a}").text and "pay" not in str(ann.tx({"op": "page.update", "id": a, "set": {"title": "搬走了"}}))
     # 按钮是能改结构的人配好的：按得动；按钮本身也能限制
     b = row(owner, d, "第二条", pay="zzsecret", ok="no")
     out = ann.req("POST", "/buttons/run", json={"page_id": b, "prop_id": "btn"})
@@ -578,6 +581,7 @@ def test_column_limits(owner):
     assert "zzsecret" not in str(out) and owner.get(f"/pages/{e}")["page"]["props"] == {"ok": "no", "pay": "zzsecret"}
     owner.tx({"op": "prop.convert", "database_id": d, "id": "pay", "type": "url", "config": {}})
     assert "zzsecret" not in ann.http.get(f"/api/databases/{d}").text
+    assert "restricted_conversion" in str(owner.tx({"op": "prop.convert", "database_id": d, "id": "pay", "type": "created_time", "config": {}}, expect=400))
     # 公开出去也看不到
     owner.req("PUT", f"/pages/{d}/share", json={"principal": "public", "role": "view"})
     anon = TestClient(app)
@@ -690,3 +694,82 @@ def test_export_lock(owner):
     owner.req("PATCH", f"/workspaces/{owner.ws}", json={"settings": {"no_export": True}})
     assert [get(ann, x) for x in paths] == [403] * 3 and [get(owner, x) for x in paths] == [200] * 3
     assert "workspace.no_export" in str(owner.get(f"/workspaces/{owner.ws}/audit"))
+    ann.req("POST", f"/pages/{p}/copy-to", 403, json={"workspace_id": ann.req("POST", "/workspaces", json={"name": "自己的"})["id"]})  # 复制到自己的工作区再导出也不行
+    ann.req("POST", f"/pages/{p}/copy-to", json={"workspace_id": owner.ws})
+
+
+def test_column_limits_survive_moves(owner):
+    """条目换了表，旧记录、旧留言里的列仍按原来那张表的权限算；换表后的改动不并进换表前的记录。"""
+    ann = owner.invite("cols-move")
+    ts = owner.boot()["teamspaces"][0]["id"]
+    cols = [{"id": "pay", "name": "底价", "type": "text"}, {"id": "memo", "name": "备注", "type": "text"}]
+    a, b = owner.database("甲", cols, teamspace_id=ts), owner.database("乙", [{**cols[0], "id": "pay2"}, {**cols[1], "id": "memo2"}], teamspace_id=ts)
+    for i in (a, b):
+        owner.req("PUT", f"/pages/{i}/share", json={"principal": "workspace", "role": "content"})
+        owner.req("PUT", f"/pages/{i}/inherit", json={"inherit": False})
+    r = row(owner, a, "条目")
+    for i, k in ((a, "pay"), (b, "pay2")):
+        owner.tx({"op": "prop.update", "database_id": i, "id": k, "set": {"config": {"restrict": "hidden"}}})
+    owner.req("POST", f"/pages/{r}/discussions", json={"id": new_id(), "anchor": {"prop": "pay"}, "body": [{"t": "text", "v": "暗号留言"}]})
+    owner.tx({"op": "page.props", "id": r, "set": {"memo": "公开的"}})
+    owner.tx({"op": "page.move", "id": r, "db_id": b})
+    owner.tx({"op": "page.props", "id": r, "set": {"pay2": "暗号九百"}})
+    seen = lambda u: "".join(u.http.get(f"/api{x}").text for x in (f"/pages/{r}", f"/pages/{r}/activity", f"/databases/{a}/activity", f"/databases/{b}/activity", f"/pages/{r}/discussions", f"/databases/{b}/comment-counts"))  # noqa: E731
+    assert "公开的" in seen(ann) and "暗号" not in seen(ann) and "暗号九百" in seen(owner) and "暗号留言" in seen(owner)
+    assert ann.get(f"/pages/{r}")["open_comments"] == 0 and owner.get(f"/pages/{r}")["open_comments"] == 1
+    assert [x["data"] for x in owner.get(f"/databases/{b}/activity")["items"] if x["type"] == "props"] == [{"pay2": [None, "暗号九百"]}]
+    # 变成普通页面、原来的表彻底删除之后也一样
+    owner.tx({"op": "page.move", "id": r, "db_id": None, "parent_id": None, "teamspace_id": ts})
+    assert "暗号" not in seen(ann)
+    for i in (a, b):
+        owner.tx({"op": "page.trash", "id": i})
+        owner.tx({"op": "page.purge", "id": i})
+    ann_sees = ann.http.get(f"/api/pages/{r}/activity").text + ann.http.get(f"/api/pages/{r}/discussions").text
+    owner.req("PUT", f"/pages/{r}/share", json={"principal": "workspace", "role": "content"})
+    assert owner.get(f"/pages/{r}")["role"] == "full" and "暗号" in owner.http.get(f"/api/pages/{r}/activity").text
+    assert ann.get(f"/pages/{r}")["role"] in ("edit", "full") or "暗号" not in ann_sees
+
+
+def test_column_limits_pairing(owner):
+    """后来才打开双向关联，另一边也跟着隐藏；改不了对面时不许只藏一边。模板、按钮写只读的双向关联照常能用。"""
+    ann, bob = owner.invite("pair-ann"), owner.invite("pair-bob")
+    ts = owner.boot()["teamspaces"][0]["id"]
+    a = owner.database("甲", [{"id": "btn", "name": "关联", "type": "button", "config": {"actions": []}}], teamspace_id=ts)
+    b = owner.database("乙", teamspace_id=ts)
+    for i in (a, b):
+        owner.req("PUT", f"/pages/{i}/share", json={"principal": "workspace", "role": "content"})
+        owner.req("PUT", f"/pages/{i}/inherit", json={"inherit": False})
+    rb = row(owner, b, "乙一")
+    owner.tx({"op": "prop.create", "database_id": a, "id": "x", "name": "乙们", "type": "relation", "config": {"database_id": b}})
+    limit = lambda u, m, expect=200: u.tx({"op": "prop.update", "database_id": a, "id": "x", "set": {"config": {"restrict": m}}}, expect=expect)  # noqa: E731
+    limit(owner, "hidden")
+    owner.tx({"op": "prop.create", "database_id": b, "id": "y", "name": "甲们", "type": "relation", "config": {"database_id": a, "mirror_id": "x"}},
+             {"op": "prop.update", "database_id": a, "id": "x", "set": {"config": {"mirror_id": "y"}}})
+    ra = row(owner, a, "甲一", x=[rb])
+    assert owner.get(f"/pages/{rb}")["page"]["props"] == {"y": [ra]} and ra not in ann.http.get(f"/api/pages/{rb}").text
+    limit(owner, None)
+    owner.req("PUT", f"/pages/{a}/share", json={"principal": f"user:{bob.id}", "role": "edit"})
+    assert "mirror_forbidden" in str(limit(bob, "hidden", 403))
+    tpl = row(owner, a, "模板", x=[rb])
+    owner.tx({"op": "page.update", "id": tpl, "set": {"is_template": True}},
+             {"op": "prop.update", "database_id": a, "id": "btn", "set": {"config": {"actions": [{"type": "set_props", "set": {"x": [rb]}}]}}})
+    for mode in ("locked", "hidden"):
+        limit(owner, mode)
+        ann.tx({"op": "page.create", "id": (n := new_id()), "db_id": a, "title": "照模板", "template_id": tpl})
+        assert owner.get(f"/pages/{n}")["page"]["props"] == {"x": [rb]} and n in owner.get(f"/pages/{rb}")["page"]["props"]["y"]
+        m = row(ann, a, "按一下")
+        assert "error" not in ann.req("POST", "/buttons/run", json={"page_id": m, "prop_id": "btn"})
+        assert m in owner.get(f"/pages/{rb}")["page"]["props"]["y"]
+        ann.tx({"op": "page.props", "id": rb, "set": {"y": []}}, expect=403 if mode == "locked" else 400)
+
+
+def test_hidden_columns_in_public_form(owner):
+    """没挑过题目的公开表单不会自动带上受限的列；明确选进去的保留。"""
+    d = owner.database("报名", [{"id": "lv", "name": "暗号等级", "type": "select", "config": {"options": [{"id": "o", "name": "暗号选项"}]}}])
+    owner.tx({"op": "view.create", "id": (v := new_id()), "database_id": d, "name": "表单", "type": "form", "config": {"public": True}})
+    form = lambda: owner.http.get(f"/api/forms/{v}").text  # noqa: E731
+    assert "暗号选项" in form()
+    owner.tx({"op": "prop.update", "database_id": d, "id": "lv", "set": {"config": {"restrict": "hidden"}}})
+    assert "暗号" not in form()
+    owner.tx({"op": "view.update", "id": v, "set": {"config": {"questions": [{"id": "title"}, {"id": "lv"}]}}})
+    assert "暗号选项" in form()

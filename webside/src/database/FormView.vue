@@ -15,7 +15,7 @@ import { visible, type When } from './questions'
 defineProps<{ comments: Record<string, number> }>()
 const db = useDb(), c = db.config, FORM = ['title', 'text', 'number', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone']
 interface Q { id: string; label?: string; description?: string; required?: boolean; long?: boolean; hidden?: boolean; when?: When }
-const qs = computed<Q[]>(() => (c.value.questions as Q[] | undefined) ?? db.props.value.filter((p) => FORM.includes(p.type)).map((p) => ({ id: p.id })))
+const qs = computed<Q[]>(() => (c.value.questions as Q[] | undefined) ?? db.props.value.filter((p) => FORM.includes(p.type) && !p.config.restrict).map((p) => ({ id: p.id })))
 const live = computed(() => qs.value.filter((q) => db.d.props.get(q.id) && !db.d.props.get(q.id)!.deleted_at)), missing = computed(() => db.props.value.filter((p) => FORM.includes(p.type) && !qs.value.some((q) => q.id === p.id)))
 const save = (l: Q[]) => db.set({ questions: l }, t('编辑表单')), upd = (id: string, x: Partial<Q>) => save(qs.value.map((q) => (q.id === id ? { ...q, ...x } : q)))
 const cur = ref(''), preview = ref(false), drag = ref(''), over = ref(''), demo = ref<Record<string, any>>({})

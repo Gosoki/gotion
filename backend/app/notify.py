@@ -34,10 +34,11 @@ def unread_count(db, user_id: str, workspace_id: str) -> int:
 
 def activity(db, workspace_id: str, page_id: str, user_id: str | None, type: str, data: dict | None = None, merge_ms: int = 600_000) -> None:
     """记录页面动态；同一人十分钟内的同类操作合并成一条。"""
-    data = data or {}
+    data, p = data or {}, db.get(Page, page_id)
+    did = (p.db_id or (p.id if p.kind == "database" else None)) if p else None
     if merge_ms:
         last = db.scalars(select(Activity).where(Activity.page_id == page_id).order_by(Activity.created_at.desc()).limit(1)).first()
-        if last and last.type == type and last.user_id == user_id and now() - last.created_at < merge_ms:
+        if last and last.type == type and last.user_id == user_id and last.db_id == did and now() - last.created_at < merge_ms:
             if type == "props":
                 merged = dict(last.data)
                 for k, (old, new) in data.items():
@@ -45,5 +46,4 @@ def activity(db, workspace_id: str, page_id: str, user_id: str | None, type: str
                 last.data = merged
             last.created_at = now()
             return
-    p = db.get(Page, page_id)
-    db.add(Activity(id=new_id(), workspace_id=workspace_id, page_id=page_id, db_id=(p.db_id or (p.id if p.kind == "database" else None)) if p else None, user_id=user_id, type=type, data=data, created_at=now()))
+    db.add(Activity(id=new_id(), workspace_id=workspace_id, page_id=page_id, db_id=did, user_id=user_id, type=type, data=data, created_at=now()))

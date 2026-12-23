@@ -1,7 +1,7 @@
 """评论：讨论串、回复、表情回应、解决。只要有评论权限就能用，不会改动正文。"""
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, select
 
 from .. import events
 from ..db import write_session
@@ -52,14 +52,15 @@ def load(db, page_id: str, ids: list[str] | None = None) -> list[dict]:
 
 
 def _column(db, page_id: str, anchor: dict | None) -> tuple[str, str] | None:
-    """挂在某个属性上的讨论 → (数据库, 列)。那一列对谁隐藏，讨论也对谁隐藏。"""
-    did = db.get(Page, page_id).db_id if anchor and anchor.get("prop") else None
-    return (did, anchor["prop"]) if did else None
+    """挂在某个属性上的讨论 → (数据库, 列)。那一列对谁隐藏，讨论也对谁隐藏。
+
+    数据库记在讨论里：条目搬到别的表之后，仍按留言时那一列的权限算。"""
+    return (anchor["db"], anchor["prop"]) if anchor and anchor.get("prop") else None
 
 
 def _hidden(db, a: Access, page_id: str, anchor: dict | None) -> bool:
     on = _column(db, page_id, anchor)
-    return bool(on) and on[1] in a.hidden(on[0])
+    return bool(on) and bool(a.unseen(on[0], page_id, {on[1]}))
 
 
 def _push(db, page_id: str, did: str) -> dict | None:
@@ -70,11 +71,15 @@ def _push(db, page_id: str, did: str) -> dict | None:
     return d
 
 
-def countable(a: Access, did: str | None) -> list:
-    """数未解决讨论时的条件：挂在隐藏列上的不算，否则角标有数字、点开却是空的。"""
-    hide = a.hidden(did) if did else None
+def open_counts(db, a: Access, *where) -> dict[str, int]:
+    """每一页未解决的讨论数。挂在隐藏列上的不算，否则角标有数字、点开却是空的。"""
     on = Discussion.anchor["prop"].as_string()
-    return [Discussion.resolved_at.is_(None), *([or_(on.is_(None), on.not_in(hide))] if hide else [])]
+    live = select(Discussion.page_id).where(Discussion.resolved_at.is_(None), *where)
+    out = dict(db.execute(live.add_columns(func.count()).where(on.is_(None)).group_by(Discussion.page_id)).all())
+    for pid, anchor in db.execute(live.add_columns(Discussion.anchor).where(on.is_not(None))):
+        if not _hidden(db, a, pid, anchor):
+            out[pid] = out.get(pid, 0) + 1
+    return out
 
 
 @router.get("/pages/{pid}/discussions")
@@ -90,7 +95,7 @@ def comment_counts(did: str, db: Db, user: CurUser):
     """数据库视图里每一行的未解决评论数。"""
     a = Access(db, user.id)
     a.require_live(did, COMMENT if a.outsider(did) else VIEW)
-    out = dict(db.execute(select(Discussion.page_id, func.count()).join(Page, Page.id == Discussion.page_id).where(Page.db_id == did, *countable(a, did)).group_by(Discussion.page_id)).all())
+    out = open_counts(db, a, Discussion.page_id.in_(select(Page.id).where(Page.db_id == did)))
     a.preload(out)
     return {i: n for i, n in out.items() if a.role(i) >= VIEW}
 
@@ -125,9 +130,10 @@ def discussion_create(pid: str, body: DiscussionCreate, user: CurUser):
         a = Access(db, user.id)
         a.require(pid, COMMENT)
         page, prop = db.get(Page, pid), (body.anchor or {}).get("prop")
-        if prop is not None and (not page.db_id or db.get(DbProperty, (page.db_id, str(prop))) is None or _hidden(db, a, pid, body.anchor)):
+        if prop is not None and (not page.db_id or db.get(DbProperty, (page.db_id, str(prop))) is None or prop in a.hidden(page.db_id)):
             raise bad("unknown_property")
-        d = Discussion(id=body.id, page_id=pid, anchor=body.anchor, quote=body.quote, created_by=user.id, created_at=now())
+        anchor = {"prop": prop, "db": page.db_id} if prop is not None else body.anchor
+        d = Discussion(id=body.id, page_id=pid, anchor=anchor, quote=body.quote, created_by=user.id, created_at=now())
         db.add(d)
         db.flush()
         c = Comment(id=new_id(), discussion_id=d.id, author_id=user.id, body=_body(body.body), created_at=now())

@@ -22,7 +22,7 @@ function errorText(code: string, detail: string, extra: Record<string, any>): st
     invalid_url: t('网址无效'), field_required: t('请填写必填项'), invalid_value: t('填写的内容无效'), too_deep: t('嵌套层数过多'), id_conflict: t('内容有冲突，请刷新后重试'), too_large: t('内容过大'), geocoder_off: t('管理员没有开启地名搜索，可以粘贴坐标或地图网址'), ai_off: t('还没有配置 AI 服务'), ai_failed: t('AI 服务出错：{why}', { why: detail }), login_required: t('需要先登录'), fetch_failed: t('对方服务没有响应，请稍后再试'), stt_off: t('还没有配置语音转文字服务'), stt_failed: t('转写失败：{why}', { why: detail }), emoji_taken: t('已经有同名的表情'),
     passkey_failed: t('通行密钥验证失败，请重试'), passkey_exists: t('这台设备已经添加过了'), passkey_unknown: t('这个通行密钥没有绑定任何账号，可能已被删除'), relogin_required: t('为了安全，请退出后重新登录，再做这个操作'), last_login_method: t('这是唯一的登录方式，请先设置密码再删除'),
     oidc_off: t('管理员没有开启单点登录'), oidc_failed: t('单点登录失败：{why}', { why: detail }), oidc_expired: t('登录过程超时或中断了，请重新开始'), oidc_taken: t('这个身份已经绑定了别的账号'), oidc_email_unverified: t('身份服务没有提供已验证的邮箱，请联系管理员'),
-    oidc_link_required: t('这个邮箱已经有账号了。请先用密码登录，再到「设置 → 我的账号」里绑定单点登录'), oidc_no_admin: t('请先用邮箱注册管理员账号'), locked_property: t('「{name}」只有能改结构的人能改', { name: detail }), row_cannot_be_database: t('数据库不能作为另一个数据库的行'),
+    oidc_link_required: t('这个邮箱已经有账号了。请先用密码登录，再到「设置 → 我的账号」里绑定单点登录'), oidc_no_admin: t('请先用邮箱注册管理员账号'), mirror_forbidden: t('对方数据库里的「{name}」列存着同样的内容，而你不能编辑那个数据库，所以没法隐藏', { name: detail }), restricted_conversion: t('「{name}」设了隐藏，这种类型不支持隐藏。请先取消隐藏再转换', { name: detail }), locked_property: t('「{name}」只有能改结构的人能改', { name: detail }), row_cannot_be_database: t('数据库不能作为另一个数据库的行'),
   }
   return map[code] ?? (detail || t('操作失败，请重试'))
 }

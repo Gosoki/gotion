@@ -428,7 +428,7 @@ class Tx:
                 props[pid] = v
             diff[pid] = (old, v)
             if prop.type == "relation":
-                self._sync_mirror(p, prop, old or [], v or [])
+                self._sync_mirror(p, prop, old or [], v or [], checked and p.db_id != self.trusted)
             elif prop.type == "person" and not p.is_template:
                 secret = (prop.config or {}).get("restrict") == "hidden"
                 for uid in set(v or []) - set(old or []):
@@ -448,8 +448,8 @@ class Tx:
             if not p.is_template:
                 self.triggers.append(("prop_changed", p, diff))
 
-    def _sync_mirror(self, p: Page, prop: DbProperty, old: list, new: list) -> None:
-        """双向关联：同步对方那一列。
+    def _sync_mirror(self, p: Page, prop: DbProperty, old: list, new: list, checked: bool = True) -> None:
+        """双向关联：同步对方那一列。按模板新建、按钮动作写的是能改结构的人配好的值，不受对面的列限制（checked=False）。
 
         列配置由客户端写入，不能单方面相信：两边互相指认才算一对（对面那列只有能改对面结构的人才设得上）。"""
         cfg = prop.config or {}
@@ -472,7 +472,7 @@ class Tx:
                 cur.remove(p.id)
             else:
                 continue
-            if mirror in self.access.limits(target_db) and target_db != self.trusted:
+            if checked and target_db != self.trusted and mirror in self.access.limits(target_db):
                 raise ApiError(403, "locked_property", back.name)
             props = dict(t.props or {})
             if cur:
@@ -561,12 +561,12 @@ class Tx:
         if not old_values:
             return
         if old_db:
+            if self.access.limits(old_db).keys() & old_values.keys():
+                raise forbidden("locked column")  # 移走会丢掉这些列的值，等于改了不该他改的内容
             for k, v in old_values.items():  # 解除旧库的双向关联
                 s = self.schema(old_db).get(k)
                 if s is not None and s.type == "relation":
                     self._sync_mirror(p, s, v, [])
-            hide = self.access.hidden(old_db)  # 看不到的列不能靠移走来看到
-            old_values = {k: v for k, v in old_values.items() if k not in hide}
         if not new_db:
             p.props = old_values  # 变回普通页面时先留着原值，移回来还能用
             return
@@ -821,7 +821,9 @@ class Tx:
         d = self.database(op.get("database_id"), EDIT)
         if op.get("type") == "relation":
             self.database((op.get("config") or {}).get("database_id"), VIEW)
-        self._add_prop(d.id, op)
+        p = self._add_prop(d.id, op)
+        if p.type == "relation" and (p.config or {}).get("mirror_id"):
+            self._pair(p)
         self.touch(d)
 
     def _prop(self, op: dict) -> DbProperty:
@@ -847,14 +849,31 @@ class Tx:
             target = conf.get("database_id")
             if p.type == "relation" and target and target != (p.config or {}).get("database_id"):
                 self.database(target, VIEW)
-            was = (p.config or {}).get("restrict")
+            was, pair = (p.config or {}).get("restrict"), (p.config or {}).get("mirror_id")
             p.config = _limit(p.type, _merge(p.config, conf))
             if p.config.get("restrict") != was:
                 self._relimit(p, was)
+            elif p.config.get("mirror_id") != pair:
+                self._pair(p)
+
+    def _pair(self, p: DbProperty) -> None:
+        """刚配成双向关联：两边内容相同，按限制更严的那边统一。"""
+        m = self._mirror_of(p, False)
+        if m is None or (m.config or {}).get("mirror_id") != p.id or (m.config or {}).get("database_id") != p.database_id:
+            return
+        a, b = p.config.get("restrict"), m.config.get("restrict")
+        mode = "hidden" if "hidden" in (a, b) else a or b
+        if mode and a != b:
+            p.config = _merge(p.config, {"restrict": mode})
+            self._relimit(p, b)
 
     def _relimit(self, p: DbProperty, was: str | None) -> None:
         """列限制变了：双向关联的另一边存着同样的内容，一起改；搜索与反向链接重算，所有人重新加载。"""
         mode, m = p.config.get("restrict"), self._mirror_of(p)
+        if mode == "hidden" and m is None:
+            back = self._mirror_of(p, False)
+            if back is not None and (back.config or {}).get("mirror_id") == p.id and (back.config or {}).get("restrict") != "hidden":
+                raise ApiError(403, "mirror_forbidden", back.name)  # 只藏一边，从对面那张表照样看得到
         if m:
             m.config = _merge(m.config, {"restrict": mode})
             self.props[(m.database_id, m.id)] = m
@@ -863,7 +882,7 @@ class Tx:
         for d in {x.database_id for x in (p, m) if x}:
             self.reload.add(d)
             if "hidden" in (mode, was):
-                derive.reindex_db(self.db, d, self.schema(d))
+                derive.reindex_db(self.db, d, self.schema(d), {x.id for x in (p, m) if x and x.database_id == d})
 
     def prop_options(self, op: dict) -> None:
         """增量改选项：upsert 新增或改几个、remove 删几个、order 排序、restore 把值写回各行（撤销删除用）。"""
@@ -911,6 +930,8 @@ class Tx:
         config = _check_json(op.get("config") or {})
         if typ in OPTIONISH and old_type in OPTIONISH and "options" not in config:
             config["options"] = old_config.get("options", [])
+        if old_config.get("restrict") == "hidden" and typ not in LIMITABLE:
+            raise bad("restricted_conversion", p.name)  # 这种类型设不了隐藏，换过去等于把历史里的旧值公开
         if old_config.get("restrict") and typ in LIMITABLE:  # 换个类型不等于放开限制
             config["restrict"] = old_config["restrict"]
         _limit(typ, config)
@@ -973,11 +994,12 @@ class Tx:
             tbn = {t.strip().lower(): i for i, t in self.db.execute(select(Page.id, Page.title).where(Page.db_id == config["database_id"], Page.trashed_at.is_(None))) if t.strip()}
         return users, titles, ubn, tbn
 
-    def _mirror_of(self, p: DbProperty) -> DbProperty | None:
+    def _mirror_of(self, p: DbProperty, mine: bool = True) -> DbProperty | None:
+        """双向关联的另一边。mine：只在自己也能改那边结构时才给。"""
         cfg = p.config or {}
         if p.type != "relation" or not cfg.get("mirror_id") or not cfg.get("database_id"):
             return None
-        if self.access.role(cfg["database_id"]) < EDIT:
+        if mine and self.access.role(cfg["database_id"]) < EDIT:
             return None
         return self.schema(cfg["database_id"]).get(cfg["mirror_id"])
 
