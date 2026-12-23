@@ -469,12 +469,15 @@ async function alive(tab: string): Promise<boolean> {
     bus.postMessage({ ask: tab })
   })
 }
-let resumed = ''
-/** 启动时接手上次断网、崩溃、登录过期留下的操作；排在这次打开后的新操作前面。 */
-export async function resumeQueue(): Promise<void> {
+let resumed: { uid: string; run: Promise<void> } | null = null
+/** 启动时接手上次断网、崩溃、登录过期留下的操作；排在这次打开后的新操作前面。重复调用等的是同一次。 */
+export function resumeQueue(): Promise<void> {
   const uid = session.user?.id
-  if (!uid || resumed === uid) return
-  resumed = uid
+  if (!uid) return Promise.resolve()
+  if (resumed?.uid !== uid) resumed = { uid, run: resume(uid) }
+  return resumed.run
+}
+async function resume(uid: string): Promise<void> {
   const saved: { ops: Op[]; ws: string; at: number }[] = []
   for (const k of await cacheKeys(`queue:${uid}:`)) if (k !== keyOf(clientId) && !(await alive(k.split(':')[2]!))) saved.push(...((await cacheTake<typeof saved>(k)) ?? []))
   if (!saved.length) return

@@ -1,6 +1,7 @@
 /** 页面详情：权限、发布状态、订阅、反链数……打开页面时拉取，离线时用本地已有信息。 */
 import { reactive } from 'vue'
 import { ApiError, get } from '@/lib/api'
+import { router } from '@/router'
 import type { Role } from '@/types'
 import { debounce } from '@/lib/util'
 import { addPeople, bulk, putPage, putProp, putView, rec, dbState, ws } from './records'
@@ -24,6 +25,8 @@ export async function loadDetail(id: string, visit = true): Promise<void> {
       if (!shown(id)) return  // 已经离开这一页（例如正在切到别的工作区），不要再切回去
       await openWorkspace(d.page.workspace_id)
     }
+    // 靠公开链接进来、只能看的外人用公开页看：实时协作不对他们开放
+    if (visit && !d.member && d.role === 'view' && shown(id)) { void router.replace('/v/' + id); return }
     addPeople(d.people)
     bulk(at, () => putPage(d.page))
     reapply()

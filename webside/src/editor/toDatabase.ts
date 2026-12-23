@@ -1,6 +1,7 @@
 /** 正文里随手画的表格、列的清单，直接变成数据库：列类型按内容猜，页面链接保留，清单的下级内容成为条目正文。 */
 import type { Editor } from '@tiptap/core'
 import type { Node } from '@tiptap/pm/model'
+import { TableMap } from '@tiptap/pm/tables'
 import { AUTO_COLORS } from '@/lib/colors'
 import { Selection } from '@tiptap/pm/state'
 import { t } from '@/lib/i18n'
@@ -38,7 +39,12 @@ function textOf(n: Node): string {
 type Row = { title: string; props: Record<string, any>; content?: any[] }
 function fromTable(n: Node): { props: Partial<Prop>[]; rows: Row[] } {
   const grid: string[][] = [], head = n.firstChild ? Array.from({ length: n.firstChild.childCount }, (_, i) => n.firstChild!.child(i)).every((c) => c.type.name === 'tableHeader') : false
-  n.forEach((r) => { const l: string[] = []; r.forEach((c) => { l.push(textOf(c)) }); grid.push(l) })
+  // 合并过的单元格：竖着合并的每行都填上同样的值，横着合并的只填第一列，后面的列才不会错位
+  const map = TableMap.get(n)
+  for (let y = 0; y < map.height; y++) grid.push(Array.from({ length: map.width }, (_, x) => {
+    const at = map.map[y * map.width + x]!, c = map.findCell(at)
+    return c.left === x && !(head && y && !c.top) ? textOf(n.nodeAt(at)!) : ''
+  }))
   const names = head ? grid.shift()!.map(plain) : [], width = Math.max(...grid.map((l) => l.length), names.length, 1), pool = new Pool(), used = new Set<string>()
   const props = Array.from({ length: width }, (_, i): Prop => {
     let name = names[i]?.trim() || (i ? t('列 {n}', { n: i + 1 }) : t('名称'))

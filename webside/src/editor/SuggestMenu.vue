@@ -9,7 +9,7 @@ import { shortId } from '@/lib/ids'
 import { debounce, fuzzy } from '@/lib/util'
 import { emojiContent, findEmojis } from '@/store/emojis'
 import { ancestors, listed, rec, ws } from '@/store/records'
-import { createPage, pageTitle } from '@/store/workspace'
+import { can, createPage, pageTitle } from '@/store/workspace'
 import Avatar from '@/ui/Avatar.vue'
 import PageIcon from '@/ui/PageIcon.vue'
 import type { Member, Page } from '@/types'
@@ -70,7 +70,7 @@ const items = computed<Item[]>(() => {
     out.push(...ws.members.map((m) => ({ m, s: q ? Math.max(fuzzy(q, m.name), fuzzy(q, m.email.split('@')[0]!)) : 1 })).filter((o) => o.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 6 : 4).map(({ m }) => ({ id: m.id, group: t('成员'), label: m.name, user: m, icon: UserRound, run: mention({ kind: 'user', id: m.id, label: m.name }) })))
   }
   out.push(...pages(q))
-  if (q) out.push({ id: 'new', group: t('新建'), label: t('新建子页面「{name}」', { name: q }), icon: FilePlus2, run: (e) => { if (lineEmpty()) newSubPage(e, ctx, q, false); else mention({ kind: 'page', id: createPage({ parent_id: ctx.pageId, title: q }) })(e) } })
+  if (q && can(ctx.pageId, 'edit')) out.push({ id: 'new', group: t('新建'), label: t('新建子页面「{name}」', { name: q }), icon: FilePlus2, run: (e) => { if (lineEmpty()) newSubPage(e, ctx, q, false); else mention({ kind: 'page', id: createPage({ parent_id: ctx.pageId, title: q }) })(e) } })
   return out
 })
 watch(items, () => { at.value = 0 })

@@ -1,9 +1,9 @@
 import { reactive } from 'vue'
 import { api, get, patch, setUnauthorizedHandler } from '@/lib/api'
-import { cacheGet, cacheSet, cacheWipe } from '@/lib/cache'
-import { LOCALES, locale, t, type Locale } from '@/lib/i18n'
+import { cacheGet, cacheSet } from '@/lib/cache'
+import { LOCALES, locale, type Locale } from '@/lib/i18n'
 import type { Me, WsInfo } from '@/types'
-import { changeLocale, confirmBox } from './ui'
+import { changeLocale } from './ui'
 
 export const session = reactive({
   ready: false,
@@ -24,8 +24,12 @@ export const session = reactive({
   offline: false,
 })
 
+/** 断网时退出的：服务端那边还登录着，下次连上先补上注销 */
+export const LEFT = 'gotion:logout'
+export const forgetLogout = () => localStorage.removeItem(LEFT)
 export async function loadSession(): Promise<void> {
   try {
+    if (localStorage.getItem(LEFT)) { await api('POST', '/auth/logout').catch((e) => { if (e.offline) throw e }); forgetLogout() }
     const b = await get('/boot')
     applyBoot(b)
     // 语言跟着账号走：在别的设备上改过，这里也跟着变。断网用的是旧缓存，不据此切换
@@ -64,17 +68,6 @@ export async function saveMe(p: { name?: string; avatar?: string | null; setting
 export function setLanguage(l: Locale) {
   changeLocale(l)
   if (session.user) saveMe({ settings: { locale: l } }).catch(() => {})
-}
-export async function logout() {
-  const { disconnect } = await import('./socket'), { closeAllDocs, flushDocs } = await import('./ydocs'), { drain } = await import('./tx')
-  // 退出会清空本机缓存，先把没提交的改动送出去；送不出去就让人自己决定
-  const done = (await Promise.all([drain(3000), flushDocs(3000)])).every(Boolean)
-  if (!done && !(await confirmBox({ title: t('还有改动没有同步'), text: t('现在退出，这些改动会从这台设备上清除，无法找回。可以等网络恢复、同步完成后再退出。'), ok: t('仍然退出'), danger: true }))) return
-  closeAllDocs()
-  disconnect()
-  await api('POST', '/auth/logout').catch(() => {})
-  await cacheWipe()
-  location.href = '/login'
 }
 setUnauthorizedHandler(() => {
   // 没登录的访客看公开页时，个别接口返回 401 属于正常，不该赶去登录

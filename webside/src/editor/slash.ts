@@ -12,7 +12,7 @@ import { keyLabel, pickFiles } from '@/lib/util'
 import { openPage } from '@/store/nav'
 import { session } from '@/store/session'
 import { commit } from '@/store/tx'
-import { createPage, databaseOp, viewLabel } from '@/store/workspace'
+import { can, createPage, databaseOp, viewLabel } from '@/store/workspace'
 import { VIEW_ICONS } from '@/database/icons'
 import type { ViewType } from '@/types'
 import { currentRange, deleteBlocks, duplicateBlocks, setBlockAttr, turnInto, type Kind } from './blocks'
@@ -104,7 +104,7 @@ export function slashItems(ctx: EditorCtx): SlashItem[] {
   return [
     ...(session.ai ? [I('ai', 'AI', t('用 AI 写'), Sparkles, 'ai write xiezuo gpt 書く', (e) => window.dispatchEvent(new CustomEvent('gotion:ai', { detail: e })), { hint: keyLabel('mod+j') })] : []),
     ...turnKinds(),
-    I('page', base, t('页面'), FileText, 'page subpage yemian ziyemian ページ', (e) => newSubPage(e, ctx), { desc: t('在此页下新建子页面') }),
+    ...(can(ctx.pageId, 'edit') ? [I('page', base, t('页面'), FileText, 'page subpage yemian ziyemian ページ', (e) => newSubPage(e, ctx), { desc: t('在此页下新建子页面') })] : []),
     I('divider', base, t('分割线'), Minus, 'divider hr line fengexian 区切り', (e) => insertBlock(e, { type: 'horizontalRule' }), { hint: '---' }),
     I('table', base, t('简单表格'), Table, 'table simple biaoge 表', (e) => insertBlock(e, { type: 'table', content: [0, 1, 2].map((r) => ({ type: 'tableRow', content: [0, 1, 2].map(() => ({ type: r ? 'tableCell' : 'tableHeader', attrs: { colwidth: [180] }, content: [p0()] })) })) }, true)),
     I('link', base, t('链接到页面'), Link2, 'link page lianjie リンク', (e) => { e.commands.insertContent('[[') }, { hint: '[[' }),
@@ -115,7 +115,7 @@ export function slashItems(ctx: EditorCtx): SlashItem[] {
     I('file', media, t('文件'), FileUp, 'file attachment wenjian fujian ファイル', file('')),
     I('bookmark', media, t('网页书签'), Bookmark, 'bookmark web shuqian ブックマーク', (e) => ask(e, { type: 'bookmark' })),
     I('embed', media, t('嵌入网页'), AppWindow, 'embed iframe youtube bilibili figma map qianru 埋め込み', (e) => ask(e, { type: 'embed' })),
-    ...views.map((v) => I(`db-${v}`, db, t('{view}视图', { view: viewLabel(v) }), VIEW_ICONS[v], `database ${v} shujuku データベース ${viewLabel(v)} ${VKEYS[v]}`, (e) => newDatabase(e, ctx, v))),
+    ...(can(ctx.pageId, 'edit') ? views : []).map((v) => I(`db-${v}`, db, t('{view}视图', { view: viewLabel(v) }), VIEW_ICONS[v], `database ${v} shujuku データベース ${viewLabel(v)} ${VKEYS[v]}`, (e) => newDatabase(e, ctx, v))),
     I('db-linked', db, t('引用已有数据库'), Database, 'linked database view yinyong shujuku リンク', (e) => ask(e, { type: 'database' })),
     I('columns2', adv, t('两栏'), Columns2, 'columns 2 fenlan 列', (e) => insertBlock(e, columns(2), true)),
     I('columns3', adv, t('三栏'), Columns3, 'columns 3 fenlan 列', (e) => insertBlock(e, columns(3), true)),

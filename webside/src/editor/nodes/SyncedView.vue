@@ -7,7 +7,6 @@ import { t } from '@/lib/i18n'
 import { openPage } from '@/store/nav'
 import { page, pageTitle } from '@/store/workspace'
 import { toast } from '@/store/ui'
-import { shortId } from '@/lib/ids'
 import { copyText } from '@/lib/util'
 import { useCtx } from '../context'
 import { freshIds } from '../schema'
@@ -25,8 +24,10 @@ async function copy() {
   toast(t('已复制，粘贴到任意页面即可同步显示'))
 }
 function unsync() {
-  const json = inner.value?.editor?.getJSON?.()?.content ?? [], pos = p.getPos()!
-  p.editor.chain().focus().insertContentAt({ from: pos, to: pos + p.node.nodeSize }, json.length ? freshIds(json) : { type: 'paragraph', attrs: { id: shortId() } }).run()
+  const json = inner.value?.editor?.getJSON?.()?.content ?? []
+  if (!json.length) { toast(t('内容还没加载出来，稍后再试'), { kind: 'error' }); return }  // 没加载出来就替换，等于把内容删了
+  const pos = p.getPos()!
+  p.editor.chain().focus().insertContentAt({ from: pos, to: pos + p.node.nodeSize }, freshIds(json)).run()
 }
 </script>
 

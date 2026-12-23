@@ -63,7 +63,7 @@ const watchable = computed(() => db.props.value.filter((p) => !['formula', 'roll
         <div v-if="x.trigger.type === 'schedule'" class="row"><select class="input sm" :value="x.trigger.every" @change="trig({ every: val($event) })"><option value="day">{{ t('每天') }}</option><option value="week">{{ t('每周') }}</option><option value="month">{{ t('每月') }}</option></select><select v-if="x.trigger.every === 'week'" class="input sm" :value="x.trigger.weekday ?? 0" @change="trig({ weekday: Number(val($event)) })"><option v-for="(d, i) in DAYS" :key="i" :value="i">{{ d }}</option></select><select v-if="x.trigger.every === 'month'" class="input sm" :value="x.trigger.day ?? 1" @change="trig({ day: Number(val($event)) })"><option v-for="n in 31" :key="n" :value="n">{{ t('{n} 号', { n }) }}</option></select><input type="time" class="input sm" :value="x.trigger.at" @change="trig({ at: val($event) })"></div>
         <h4>{{ t('就') }}</h4>
         <ActionsEditor :model-value="x.actions" :source="source" :database-id="db.id" @update:model-value="save({ actions: $event })" />
-        <p v-if="x.last_error" class="err hint">{{ t('上次执行出错：{e}', { e: x.last_error }) }}</p>
+        <p v-if="x.last_error" class="err hint">{{ x.last_error === 'creator_no_access' ? t('创建它的人已经不能编辑这张表，所以停用了。重新打开后以你的身份运行') : t('上次执行出错：{e}', { e: x.last_error }) }}</p>
         <p v-else-if="x.last_run_at" class="hint">{{ t('上次执行：{time}', { time: formatStamp(x.last_run_at) }) }}</p>
       </section>
       <div v-else-if="loaded" class="empty"><Zap :size="34" :stroke-width="1.4" /><b>{{ t('让重复的事自动发生') }}</b><span>{{ t('比如：状态变为「已完成」时，自动填上完成日期并通知负责人。') }}</span><button class="btn primary" @click="add">{{ t('新建自动化') }}</button></div>

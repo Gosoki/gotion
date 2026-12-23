@@ -3,9 +3,10 @@ import * as Y from 'yjs'
 import { IndexeddbPersistence } from 'y-indexeddb'
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import { clientId } from '@/lib/api'
+import { cacheDel, cacheGet, cacheKeys, cacheSet } from '@/lib/cache'
 import { attachDoc, FRAME, online, onConnected, sendFrame } from './socket'
 import { session } from './session'
-import { unsaved } from './tx'
+import { resumeQueue, unsaved } from './tx'
 
 export interface DocHandle {
   id: string
@@ -19,11 +20,13 @@ export interface DocHandle {
   pending: Ref<boolean>
   release: () => void
 }
-interface Entry extends DocHandle { refs: number; destroy: () => void; gc?: ReturnType<typeof setTimeout> }
+interface Entry extends DocHandle { refs: number; flush: () => void; destroy: () => void; gc?: ReturnType<typeof setTimeout> }
 
 const open = new Map<string, Entry>()
 export const pendingDocs = shallowRef(new Set<string>())
 const REMOTE = Symbol('remote')
+/** 还有正文没交给服务端的文档记一笔（值是所属页面）：关掉标签页后再打开，不用逐页点开也会补交 */
+const waiting = () => `unsent:${session.user?.id}:`
 
 /** 打开（或复用）一篇正文。离开页面后保留 30 秒，来回切换不用重新加载。 */
 export function openDoc(id: string, pageId = id): DocHandle {
@@ -64,8 +67,11 @@ function create(id: string, pageId: string): Entry {
   let buffer: Uint8Array[] = []
   let flushTimer: ReturnType<typeof setTimeout> | undefined
   let inflight = 0
+  let noted: boolean | null = null
+  const note = waiting() + id
   const mark = () => {
     pending.value = buffer.length > 0 || inflight > 0
+    if (pending.value ? noted !== true : synced.value && noted !== false) { noted = pending.value; void (noted ? cacheSet(note, pageId) : cacheDel(note)) }
     const s = new Set(pendingDocs.value)
     if (pending.value) s.add(id)
     else s.delete(id)
@@ -86,8 +92,8 @@ function create(id: string, pageId: string): Entry {
   let seen: Uint8Array = EMPTY  // 服务端最近一次给的内容，用来判断本地的删除是不是新的
   const sync = async () => {
     await loaded
-    const wait = unsaved(id)
-    if (wait && !(await wait.settled)) return
+    await resumeQueue()  // 上次没提交的新建操作要先接手过来，否则页面还不存在，会被当成没有权限
+    for (const x of new Set([pageId, id])) { const wait = unsaved(x); if (wait && !(await wait.settled)) return }
     if (gone || !online.value) return  // 断开了就等下次连上再来
     inflight = 0
     synced.value = false
@@ -98,7 +104,7 @@ function create(id: string, pageId: string): Entry {
   const detach = attachDoc(id, (kind, data) => {
     if (kind === FRAME.DENIED) {
       access.value = new TextDecoder().decode(data) as 'write' | 'read' | 'none'
-      if (access.value === 'none') { ready.value = false; idb.clearData() }
+      if (access.value === 'none') { ready.value = false; idb.clearData(); buffer = []; inflight = 0; synced.value = true; mark() }
     } else if (kind === FRAME.SYNC) {
       if (data.length > 2) Y.applyUpdate(doc, data, REMOTE)
       seen = data.length > 2 ? data : EMPTY
@@ -141,7 +147,7 @@ function create(id: string, pageId: string): Entry {
   void loaded.then(() => { if (!stored) void idb.whenSynced.then(() => { if (online.value) void sync() }) })
 
   return {
-    id, doc, awareness, ready, synced, access, pending, refs: 0, release: () => {},
+    id, doc, awareness, ready, synced, access, pending, refs: 0, release: () => {}, flush,
     destroy() {
       clearTimeout(flushTimer)
       flush()
@@ -182,7 +188,28 @@ export function announce(h: DocHandle, field: Record<string, unknown> = {}) {
 }
 /** 等还没确认的正文提交完，最多 ms 毫秒；返回是否都提交了 */
 export async function flushDocs(ms: number): Promise<boolean> {
-  for (const end = Date.now() + ms; pendingDocs.value.size && Date.now() < end;) await new Promise((r) => setTimeout(r, 100))
-  return !pendingDocs.value.size
+  const left = async () => pendingDocs.value.size > 0 || (await cacheKeys(waiting())).length > 0
+  for (const end = Date.now() + ms; await left() && Date.now() < end;) await new Promise((r) => setTimeout(r, 100))
+  return !(await left())
+}
+let resending = false
+/** 把上次没交完的正文补交上去：逐篇在后台打开、对账、关掉。正开着的由它自己对账。 */
+async function resend() {
+  if (resending || !session.user) return
+  resending = true
+  try {
+    for (const k of await cacheKeys(waiting())) {
+      const id = k.slice(waiting().length), pageId = await cacheGet<string>(k)
+      if (!online.value) return
+      if (!pageId || open.has(id)) continue
+      const h = openDoc(id, pageId)
+      for (const end = Date.now() + 20_000; online.value && Date.now() < end && (!h.synced.value || h.pending.value);) await new Promise((r) => setTimeout(r, 100))
+      h.release()
+    }
+  } finally { resending = false }
+}
+if (typeof window !== 'undefined') {
+  onConnected(() => void resend())
+  addEventListener('pagehide', () => { for (const e of open.values()) e.flush() })
 }
 export function closeAllDocs() { for (const e of open.values()) { clearTimeout(e.gc); e.destroy() } open.clear() }

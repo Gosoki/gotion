@@ -5,7 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, post } from '@/lib/api'
 import { locale, LOCALES, t } from '@/lib/i18n'
 import { loginPasskey, passkeyReady } from '@/lib/passkey'
-import { loadSession, session } from '@/store/session'
+import { forgetLogout, loadSession, session } from '@/store/session'
 import { changeLocale, toastError } from '@/store/ui'
 import AuthFrame from './AuthFrame.vue'
 
@@ -20,6 +20,7 @@ onMounted(() => { const { sso_error: code, detail } = route.query; if (code) toa
 const ssoUrl = computed(() => `/api/auth/oidc/start?${new URLSearchParams({ next: next.value, invite: invite.value ?? '', locale: locale.value, tz: String(-new Date().getTimezoneOffset()) })}`)
 async function enter() {
   session.ready = false
+  forgetLogout()
   await loadSession()
   await router.push(invite.value && p.mode === 'login' ? `/invite/${invite.value}` : next.value)
 }

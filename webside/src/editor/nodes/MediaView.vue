@@ -56,7 +56,7 @@ const align = (v: string | null) => p.updateAttributes({ align: v })
         <button v-if="a.src" v-tip:top="t('下载')" @click="download(a.src + (a.src.startsWith('/') ? '?download=1' : ''))"><Download :size="15" /></button><button v-if="type === 'image'" v-tip:top="t('全屏查看')" @click="open"><Maximize2 :size="15" /></button><button v-if="edit" v-tip:top="t('删除')" @click="deleteNode"><Trash2 :size="15" /></button>
       </div>
     </div>
-    <figcaption v-if="a.caption || cap" ref="capEl" :contenteditable="edit ? 'plaintext-only' : 'false'" :data-ph="t('写一句说明…')" @blur="saveCap" @keydown.enter.prevent="capEl?.blur()" @keydown.stop>{{ a.caption }}</figcaption>
+    <figcaption v-if="a.caption || cap" ref="capEl" :contenteditable="edit ? 'plaintext-only' : 'false'" :data-ph="t('写一句说明…')" @blur="saveCap" @keydown.enter="!$event.isComposing && ($event.preventDefault(), capEl?.blur())" @keydown.stop>{{ a.caption }}</figcaption>
     <CropDialog v-if="cropping" :src="src" :crop="a.crop" @close="cropping = false" @done="cropping = false; updateAttributes({ crop: $event })" />
   </NodeViewWrapper>
 </template>

@@ -35,15 +35,19 @@ const tagOf = (n: PMNode, t: 'ins' | 'del') => (n.isText ? n.marks.find((m) => m
 const insOf = (n: PMNode) => tagOf(n, 'ins'), delOf = (n: PMNode) => tagOf(n, 'del')
 const mine = (x?: Tag | null) => !!x && x.by === me()
 
+/** 这个位置在不在自己新增的块里 */
+const myBlock = (doc: PMNode, pos: number) => { const $p = doc.resolve(pos); for (let d = $p.depth; d > 0; d--) { const s = blockOf($p.node(d)); if (s?.t === 'ins') return mine(s) } return false }
 /** 这段内容是不是全都是自己刚提议新增的（那就可以直接改，不用再叠一层建议） */
 function own(doc: PMNode, from: number, to: number): boolean {
   let ok = true
-  if (to > from) doc.nodesBetween(from, to, (n, pos) => {
+  if (to > from) doc.nodesBetween(from, to, (n, pos, parent) => {
     if (!ok) return false
-    if (n.isInline) { ok = mine(insOf(n)); return false }
+    // 自己新增的块里也可能有别人写的字，所以要一直查到文字；代码块里的字不带标记，跟着块走
+    if (n.isInline) { ok = mine(insOf(n)) || (!!parent && !parent.type.allowsMarkType(doc.type.schema.marks.sugIns!) && myBlock(doc, pos)); return false }
     if (pos < from) return true
-    ok = blockOf(n)?.t === 'ins' && mine(blockOf(n))
-    return false
+    const s = blockOf(n)
+    ok = s ? s.t === 'ins' && mine(s) : myBlock(doc, pos)
+    return ok
   })
   return ok
 }
@@ -103,7 +107,7 @@ function convert(tr: Transaction, state: EditorState): Transaction | null {
     }
     if (pos < from || pos + n.nodeSize > to || !('sug' in n.attrs)) return true
     const s = blockOf(n)
-    if (s?.t === 'ins' && mine(s)) bin.push([a, b])
+    if (s ? s.t === 'ins' && mine(s) : myBlock(state.doc, pos)) { if (!own(state.doc, a, b)) return true; bin.push([a, b]) }
     else if (!s) out.setNodeAttribute(pos, 'sug', { ...tag, t: 'del' })
     return false
   })

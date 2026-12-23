@@ -38,7 +38,7 @@ import { CTX } from './context'
 import { diffDocs } from './diff'
 import { Keys } from './keys'
 import { SafariCaret } from './safariCaret'
-import { looksMarkdown, mdToHtml, toMarkdown } from './markdown'
+import { looksMarkdown, mdToHtml, mdToPaste, toMarkdown } from './markdown'
 import MobileBar from './MobileBar.vue'
 import PasteMenu from './PasteMenu.vue'
 import { loadGrammars, schemaExtensions } from './schema'
@@ -152,9 +152,9 @@ function onPaste(ev: ClipboardEvent): boolean {
   }
   if (text.includes('[[') && !html) {  // 从别处粘来的 [[标题]]：对得上唯一的页面就变成链接
     const linked = text.split(/(```[\s\S]*?```|`[^`\n]*`)/).map((x, i) => (i % 2 ? x : x.replace(/(?<!!)\[\[([^[\]|\n#]+)(?:#[^[\]|\n]*)?(?:\|[^[\]\n]*)?\]\]/g, (all, s: string) => { const to = byTitle(s.trim()); return to ? `[${pageTitle(rec.get(to)).replace(/[[\]\\]/g, '\\$&')}](/p/${to})` : all }))).join('')
-    if (linked !== text) { ev.preventDefault(); e.commands.insertContent(mdToHtml(linked)); return true }
+    if (linked !== text) { ev.preventDefault(); e.commands.insertContent(mdToPaste(linked)); return true }
   }
-  if (text && (!html || /vscode|<pre|<meta charset=.utf-8.>\s*<span/.test(html.slice(0, 600))) && looksMarkdown(text)) { ev.preventDefault(); e.commands.insertContent(mdToHtml(text)); return true }
+  if (text && (!html || /vscode|<pre|<meta charset=.utf-8.>\s*<span/.test(html.slice(0, 600))) && looksMarkdown(text)) { ev.preventDefault(); e.commands.insertContent(mdToPaste(text)); return true }
   return false
 }
 

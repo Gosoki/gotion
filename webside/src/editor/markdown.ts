@@ -6,6 +6,10 @@ import { formatDate } from '@/lib/dates'
 import { pageUrl } from '@/store/nav'
 
 const md = new MarkdownIt({ html: true, linkify: true, breaks: true })
+/** 不认识的标签其实是文字（`List<String>`、`<你的名字>`），照原样显示，不能当标签吞掉 */
+const TAGS = new Set('a abbr address article aside audio b big blockquote br caption center cite code col colgroup dd del details dfn div dl dt em embed figcaption figure font footer h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label li link main mark meta nav object ol p picture pre q rp rt ruby s samp script section small source span strike strong style sub summary sup svg table tbody td tfoot th thead time title tr tt u ul var video wbr body'.split(' '))
+const known = (s: string) => s.replace(/<\/?([a-z][\w:-]*)[^<>]*>/gi, (all, n: string) => (TAGS.has(n.toLowerCase()) ? all : all.replace(/</g, '&lt;').replace(/>/g, '&gt;')))
+md.renderer.rules.html_inline = md.renderer.rules.html_block = (x, i) => known(x[i]!.content)
 /** 模型写的内容不可信：不认 HTML，也不加载图片（图片网址可以把内容带出去） */
 const plain = new MarkdownIt({ linkify: true, breaks: true })
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
@@ -23,7 +27,7 @@ export function mdToHtml(src: string, engine = md): string {
   const text = src.replace(/\r\n?/g, '\n').split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((seg, i) => (i % 2 ? seg : seg
     .replace(/\$\$([\s\S]+?)\$\$/g, (_, x) => `\n\n${keep(`<div data-type="mathBlock" data-latex="${esc(x.trim())}"></div>`)}\n\n`)
     .replace(/(^|[^\\$\w])\$([^\s$][^$\n]*?)\$(?!\d)/g, (_, p, x) => p + keep(`<span data-type="mathInline" data-latex="${esc(x)}"></span>`))
-    .replace(/==([^=\n]+)==/g, (_, x) => keep('<mark>') + x + keep('</mark>')))).join('')
+    .replace(/(?<![\w=])==(?=[^\s=])([^=\n]*[^\s=])==(?![\w=])/g, (_, x) => keep('<mark>') + x + keep('</mark>')))).join('')
   const box = document.createElement('div')
   box.innerHTML = safe(engine.render(text)).replace(/<p>\s*\u0002(\d+)\u0003\s*<\/p>/g, (_, i) => math[+i]!).replace(/\u0002(\d+)\u0003/g, (_, i) => math[+i]!)
   for (const li of box.querySelectorAll('li')) {
@@ -33,8 +37,23 @@ export function mdToHtml(src: string, engine = md): string {
     tx!.textContent = tx!.textContent!.slice(m[0].length)
     li.dataset.type = 'taskItem'
     li.dataset.checked = String(m[1] !== ' ')
-    const ul = li.parentElement!
-    if (ul.dataset.type !== 'taskList') ul.dataset.type = 'taskList'
+  }
+  // 勾选项和普通项混在一个清单里：按连续的同类拆开，否则普通项会带上勾选框或者丢掉
+  for (const list of box.querySelectorAll('ul, ol')) {
+    const all = [...list.children] as HTMLElement[]
+    if (!all.some((x) => x.dataset.type === 'taskItem')) continue
+    let run: HTMLElement | null = null
+    all.forEach((li, i) => {
+      const task = li.dataset.type === 'taskItem'
+      if (!run || (run.dataset.type === 'taskList') !== task) {
+        run = document.createElement(task ? 'ul' : list.tagName)
+        if (task) run.dataset.type = 'taskList'
+        else if (list instanceof HTMLOListElement) (run as HTMLOListElement).start = list.start + i
+        list.before(run)
+      }
+      run.append(li)
+    })
+    list.remove()
   }
   // > [!NOTE] 风格的提示块
   for (const q of box.querySelectorAll('blockquote')) {
@@ -49,7 +68,21 @@ export function mdToHtml(src: string, engine = md): string {
     q.replaceWith(c)
   }
   for (const im of box.querySelectorAll('p > img')) { const p = im.parentElement!; if (p.childNodes.length === 1) p.replaceWith(im) }
+  // 源码里的换行不是内容：留着的话，换行后的每一行前面会多出一个空格
+  const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), texts: Text[] = []
+  while (walk.nextNode()) texts.push(walk.currentNode as Text)
+  for (const x of texts) {
+    if (x.parentElement!.closest('pre')) continue
+    if ((x.previousSibling as Element | null)?.tagName === 'BR') x.data = x.data.replace(/^\n/, '')
+    if (/^\n\s*$/.test(x.data) && /^(DIV|UL|OL|LI|BLOCKQUOTE|DETAILS|TABLE|THEAD|TBODY|TR)$/.test(x.parentElement!.tagName)) x.remove()
+  }
   return box.innerHTML
+}
+/** 粘贴用：只有一段文字时不带段落，直接接在光标处，不把当前行断开 */
+export function mdToPaste(src: string): string {
+  const box = document.createElement('div')
+  box.innerHTML = mdToHtml(src)
+  return box.childNodes.length === 1 && box.firstElementChild?.tagName === 'P' ? box.firstElementChild.innerHTML : box.innerHTML
 }
 /** 只去掉脚本与事件属性；真正的过滤由编辑器 schema 完成（不认识的标签一律丢弃）。 */
 function safe(html: string): string {

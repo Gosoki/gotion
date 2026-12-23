@@ -6,20 +6,21 @@ import { copyText, keyLabel } from '@/lib/util'
 import { copyLink } from '@/store/pageMenu'
 import { commit } from '@/store/tx'
 import { toast, type MenuItem } from '@/store/ui'
-import { currentRange, deleteBlocks, duplicateBlocks, moveBlocks, nodesIn, setBlockAttr, turnInto } from './blocks'
+import { currentRange, deleteBlocks, duplicateBlocks, groupItems, moveBlocks, nodesIn, setBlockAttr, take, turnInto } from './blocks'
 import type { EditorCtx } from './context'
 import { toMarkdown } from './markdown'
 import { COLORS } from './schema'
 import { colorName, insertBlock, turnKinds } from './slash'
 import { source, toDatabase } from './toDatabase'
 import { kids } from '@/store/records'
+import { can } from '@/store/workspace'
 
 export function blockMenu(e: Editor, ctx: EditorCtx, onComment: () => void, extra: MenuItem[] = []): MenuItem[] {
   const r = currentRange(e.state)
   if (!r) return []
   const nodes = nodesIn(e.state.doc, r), first = nodes[0]!, n = nodes.length
   const go = (f: () => any) => () => { const tr = f(); if (tr) e.view.dispatch(tr); e.view.focus() }
-  const data = n === 1 || /Item$/.test(first.type.name) ? source(e, r) : null
+  const data = !can(ctx.pageId, 'edit') ? null : n === 1 || /Item$/.test(first.type.name) ? source(e, r) : null
   const styled = 'color' in first.attrs && first.type.name !== 'callout', alignable = nodes.some((x) => 'align' in x.attrs && x.type.name !== 'image')
   const ro = !e.isEditable
   const color = (k: 'color' | 'bg', c: string | null): MenuItem => ({ label: c ? colorName(c) : k === 'color' ? t('默认颜色') : t('默认背景'), color: c ? `var(--${k === 'color' ? 'c' : 'b'}-${c})` : k === 'color' ? 'var(--fg)' : 'var(--bg)', checked: (first.attrs[k] ?? null) === c, run: go(() => setBlockAttr(e.state, currentRange(e.state)!, k, c)) })
@@ -29,7 +30,7 @@ export function blockMenu(e: Editor, ctx: EditorCtx, onComment: () => void, extr
     ...extra,
     { icon: Repeat2, label: t('转换为'), children: [
       ...turnKinds().map((k): MenuItem => ({ icon: k.icon, label: k.label, run: go(() => turnInto(e.state, currentRange(e.state)!, k.turn!)) })),
-      { icon: FileOutput, label: t('子页面'), run: () => toPage(e, ctx) },
+      ...(can(ctx.pageId, 'edit') ? [{ icon: FileOutput, label: t('子页面'), run: () => toPage(e, ctx) }] : []),
     ] },
     ...(data ? [{ icon: Database, label: t('转成数据库'), run: () => toDatabase(e, ctx, data) }] : []),
     { icon: Palette, label: t('颜色'), disabled: !styled, children: [{ title: t('文字颜色') }, color('color', null), ...COLORS.map((c) => color('color', c)), { title: t('背景颜色') }, color('bg', null), ...COLORS.map((c) => color('bg', c))] },
@@ -46,11 +47,15 @@ export function blockMenu(e: Editor, ctx: EditorCtx, onComment: () => void, extr
     { icon: Trash2, label: t('删除'), hint: 'Del', danger: true, run: go(() => deleteBlocks(e.state, currentRange(e.state)!)) },
   ]
 }
-/** 选中的块变成一个子页面：第一行作标题，其余成为正文。 */
+/** 选中的块变成一个子页面：第一行作标题，其余成为正文。第一行放不进标题的东西（图片、提及、链接）留在正文里。 */
 function toPage(e: Editor, ctx: EditorCtx) {
   const r = currentRange(e.state)!, nodes = nodesIn(e.state.doc, r), id = newId()
-  const title = nodes[0]!.isTextblock ? nodes[0]!.textContent : nodes[0]!.firstChild?.textContent ?? ''
-  const rest = nodes.length > 1 ? nodes.slice(1).map((x) => x.toJSON()) : (nodes[0]!.type.name === 'toggle' ? (nodes[0]!.child(1).toJSON().content ?? []) : [])
+  const head = /^(codeBlock|mathBlock)$/.test(nodes[0]!.type.name) ? null : take(nodes[0]!)
+  const title = head ? head.inline.textBetween(0, head.inline.size, ' ', ' ').trim() : ''
+  let lossy = title.length > 200
+  head?.inline.forEach((x) => { if (!x.isText || x.marks.some((m) => m.type.name === 'link')) lossy = true })
+  const kept = head ? [...(lossy ? [e.schema.nodes.paragraph!.create({ id: shortId() }, head.inline)] : []), ...head.rest, ...nodes.slice(1)] : nodes
+  const rest = groupItems(e.schema, kept, e.state.doc.resolve(r.from).parent).map((x) => x.toJSON())
   void commit({ op: 'page.create', id, kind: 'page', parent_id: ctx.pageId, title: title.slice(0, 200), position: posBetween(kids(ctx.pageId).at(-1)?.position, null), content: { type: 'doc', content: rest.length ? rest : [{ type: 'paragraph' }] } }, { undo: false })
   e.view.dispatch(deleteBlocks(e.state, r))
   const { $from } = e.state.selection

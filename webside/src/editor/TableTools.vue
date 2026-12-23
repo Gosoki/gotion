@@ -6,6 +6,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Database, GripHorizontal, Gr
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '@/lib/i18n'
 import { menu, openMenu, type MenuItem } from '@/store/ui'
+import { can } from '@/store/workspace'
 import { useCtx } from './context'
 import { COLORS } from './schema'
 import { colorName } from './slash'
@@ -53,7 +54,7 @@ function open(kind: 'row' | 'col', e: MouseEvent) {
     { icon: Palette, label: t('背景颜色'), children: colors() },
     { icon: Merge, label: t('合并单元格'), run: () => c().mergeCells().run() }, { icon: Split, label: t('拆分单元格'), run: () => c().splitCell().run() },
     { divider: true },
-    { icon: Database, label: t('转成数据库'), run: convert },
+    ...(can(ctx.pageId, 'edit') ? [{ icon: Database, label: t('转成数据库'), run: convert }] : []),
     { icon: Trash2, label: row ? t('删除行') : t('删除列'), danger: true, run: () => (row ? c().deleteRow() : c().deleteColumn()).run() },
     { icon: Trash2, label: t('删除表格'), danger: true, run: () => c().deleteTable().run() },
   ])

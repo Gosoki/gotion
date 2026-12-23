@@ -103,9 +103,17 @@ function start(e: DragEvent) {
 function end() { dragging.value = null; drop = null; line.value = null; document.documentElement.classList.remove('block-dragging') }
 
 const COL_ZONE = 44
+/** 被拖的块里就包着这个编辑器（把同步块拖进它自己里面）：放下去会连同内容一起消失 */
+function inSelf(d: NonNullable<typeof dragging.value>): boolean {
+  if (d.editor === p.editor || d.editor.isDestroyed) return false
+  let hit = false
+  d.editor.state.doc.nodesBetween(d.range.from, d.range.to, (_, pos) => { if (pos >= d.range.from && d.editor.view.nodeDOM(pos)?.contains(p.editor.view.dom)) hit = true; return !hit })
+  return hit
+}
 function over(e: DragEvent) {
   const d = dragging.value, files = !!e.dataTransfer?.types.includes('Files'), pages = draggedPages.value.length > 0
   if (!d && !files && !pages) return
+  if (d && inSelf(d)) { line.value = null; drop = null; return }
   if ((e.target as HTMLElement).closest?.('.db-inline, .editor.nested') && !ctx.nested) { line.value = null; drop = null; return }
   e.preventDefault()
   e.stopPropagation()

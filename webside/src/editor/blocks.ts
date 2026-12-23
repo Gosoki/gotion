@@ -65,6 +65,7 @@ export function currentRange(state: EditorState): Range | null {
   const s = state.selection
   if (s instanceof BlockSelection) return { from: s.from, to: s.to }
   if (s instanceof NodeSelection && !s.node.isInline) return { from: s.from, to: s.to }
+  if (!s.from && s.to === state.doc.content.size) return { from: 0, to: s.to }  // 全选
   const r = BlockSelection.between(state.doc, s.from, s.to)
   return r && { from: r.from, to: r.to }
 }
@@ -115,7 +116,7 @@ export function insertBlocks(tr: Transaction, pos: number, nodes: PMNode[], like
   return { from: pos, to: pos + Fragment.from(out).size }
 }
 /** 散落的列表项包回列表 */
-function groupItems(s: Schema, nodes: PMNode[], like?: PMNode | null): PMNode[] {
+export function groupItems(s: Schema, nodes: PMNode[], like?: PMNode | null): PMNode[] {
   const out: PMNode[] = []
   let run: PMNode[] = []
   const flush = () => { if (run.length) out.push(listFor(s, run[0]!, like).create({ id: shortId() }, run)); run = [] }
@@ -172,7 +173,8 @@ function restore(tr: Transaction, keep: Selection, r: Range, to: number): Transa
 export type Drop = { pos: number; side: 'before' | 'after' | 'left' | 'right' | 'in' }
 /** 拖放：放到某块的上 / 下，或左 / 右侧形成分栏，或放进折叠列表。 */
 export function dropBlocks(state: EditorState, r: Range | null, nodes: PMNode[], d: Drop, copy = false): Transaction | null {
-  const tr = state.tr, target = state.doc.nodeAt(d.pos)
+  const tr = state.tr
+  let target = state.doc.nodeAt(d.pos)
   if (!target || (r && !copy && d.pos >= r.from && d.pos < r.to)) return null
   const s = state.schema, src = r ? state.doc.resolve(r.from).parent : null
   if (r && copy) nodes = nodes.map(reId)
@@ -185,12 +187,15 @@ export function dropBlocks(state: EditorState, r: Range | null, nodes: PMNode[],
       tr.insert(at, node)
       ins = { from: at + 1, to: at + 1 + node.content.size }
     } else {
+      // 来源就在目标里面（把折叠列表里的一段拖到它旁边）：先拿出来再包，否则会留下两份
+      const within = !!r && !copy && r.from > d.pos && r.to < d.pos + target.nodeSize
+      if (within) { removeRange(tr, r.from, r.to); target = tr.doc.nodeAt(d.pos); if (!target) return null }
       const wrapped = s.nodes.column!.create({ id: shortId() }, target), moved = s.nodes.column!.create({ id: shortId() }, body)
       const cols = s.nodes.columns!.create({ id: shortId() }, d.side === 'left' ? [moved, wrapped] : [wrapped, moved])
       tr.replaceWith(d.pos, d.pos + target.nodeSize, cols)
       const at = d.pos + 1 + (d.side === 'left' ? 0 : wrapped.nodeSize)
       ins = { from: at + 1, to: at + 1 + moved.content.size }
-      if (r && !copy) {
+      if (r && !copy && !within) {
         // 目标块被重新包装，源位置在它之后的要手动加上偏移
         const shift = r.from > d.pos ? cols.nodeSize - target.nodeSize : 0, a = r.from + shift, b = r.to + shift
         const before = tr.steps.length
@@ -214,7 +219,7 @@ export function dropBlocks(state: EditorState, r: Range | null, nodes: PMNode[],
 // ── 转换类型 ─────────────────────────────────────────────
 export interface Kind { type: string; attrs?: Record<string, unknown> }
 /** 拆成「第一行文字」和「其余子块」，再按目标类型重新组装。 */
-function take(n: PMNode): { inline: Fragment; rest: PMNode[] } | null {
+export function take(n: PMNode): { inline: Fragment; rest: PMNode[] } | null {
   const kids: PMNode[] = []
   n.forEach((c) => kids.push(c))
   switch (n.type.name) {

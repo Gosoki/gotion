@@ -9,10 +9,12 @@ export interface SuggestState { kind: SuggestKind | ''; query: string; range: Ra
 export const suggest = reactive<SuggestState>({ kind: '', query: '', range: null, rect: null, editor: null, onKey: null })
 const KEYS: Record<SuggestKind, PluginKey> = { slash: new PluginKey('slash'), mention: new PluginKey('mention'), link: new PluginKey('pagelink'), emoji: new PluginKey('emoji') }
 const TRIGGER: Record<SuggestKind, RegExp> = {
-  slash: /(?:^|[\s\u2018-\u2026\u3000-\u9fff\uff00-\uffef(])([/／])([^/／\s]{0,24}(?: [^/／\s]{0,16})?)$/u,
+  // 紧跟在汉字、假名后面时只认字母：「图片/视频」「中文／英文」是普通的斜杠
+  slash: /(?:(?:^|[\s\u2018-\u2026\u3000-\u303f\uff00-\uffef(])(?=[/／])|(?<=[\u3040-\u9fff])(?=[/／][a-z0-9 ]*$))([/／])([^/／\s]{0,24}(?: [^/／\s]{0,16})?)$/iu,
   mention: /(?:^|[\s\u2018-\u2026\u3000-\u9fff\uff00-\uffef(])([@＠])([^@＠\n]{0,40})$/u,
   link: /(\[\[|【【)([^\]】\n]{0,60})$/,
-  emoji: /(?:^|[\s\u2018-\u2026\u3000-\u9fff\uff00-\uffef])([:：])([a-z0-9_\u3040-\u9fff]{2,24})$/iu,
+  // 只在行首、空白和左括号后：「时间：下午」里的冒号不该弹出来，回车时会把字换成表情
+  emoji: /(?:^|[\s(\[（「『【《])([:：])([a-z0-9_\u3040-\u9fff]{2,24})$/iu,
 }
 export const closeSuggest = (e: Editor, kind: SuggestKind) => exitSuggestion(e.view, KEYS[kind])
 
