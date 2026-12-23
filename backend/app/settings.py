@@ -12,6 +12,7 @@ SPEC: dict[str, tuple] = {
     "max_upload_mb": (int, 200, 1, 10240),                 # 单文件上传上限
     "trash_days": (int, 30, 0, 3650),                      # 回收站保留天数，0 = 永久
     "history_days": (int, 90, 0, 3650),                    # 历史版本保留天数，0 = 永久
+    "history_full_days": (int, 7, 0, 3650),                # 这么多天以内的历史版本全留，更早的每天只留最后一个，0 = 一直全留
     "history_interval_min": (int, 10, 1, 1440),            # 两个历史版本的最短间隔（分钟）
     "activity_days": (int, 0, 0, 3650),                    # 条目与页面动态保留天数，0 = 永久
     "audit_days": (int, 365, 0, 3650),                     # 操作记录保留天数，0 = 永久

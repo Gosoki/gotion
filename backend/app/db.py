@@ -32,7 +32,8 @@ if config.IS_SQLITE:
     def _on_connect(dbapi, _):
         dbapi.isolation_level = None  # 由下面的 begin 事件显式开启事务
         cur = dbapi.cursor()
-        for p in ("journal_mode=WAL", "synchronous=NORMAL", "temp_store=MEMORY", "foreign_keys=ON", "cache_size=-65536", "mmap_size=268435456"):
+        for p in ("journal_mode=WAL", "synchronous=NORMAL", "temp_store=MEMORY", "foreign_keys=ON", "cache_size=-65536", "mmap_size=268435456",
+                  "journal_size_limit=67108864"):
             cur.execute(f"PRAGMA {p}")
         cur.close()
 

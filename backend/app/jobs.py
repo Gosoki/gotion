@@ -1,6 +1,8 @@
 """后台任务：到点提醒、定时自动化、发布到期、回收站清理、历史与垃圾回收、补做中断的派生。多进程下靠数据库条件更新避免重复执行。"""
 import asyncio
 import logging
+import re
+import time
 
 from sqlalchemy import delete, func, select, text, update
 from starlette.concurrency import run_in_threadpool
@@ -10,7 +12,7 @@ from .db import engine, read_session, write_session
 from .models import (Activity, AuditEntry, AuthFlow, Automation, CustomEmoji, DbProperty, Doc, DocUpdate, File, Outbox, Page, PagePermission, PageText, PageVersion, PasswordReset, Publish, Reminder, Setting, Throttle, User,
                      UserSession)
 from .notify import notify
-from .perms import Access
+from .perms import Access, chunks
 from .util import now, pos_fill
 
 log = logging.getLogger("gotion.jobs")
@@ -200,29 +202,68 @@ def _tidy(db, spot) -> None:
     t.finish()
 
 
+ID = re.compile(rb"(?=([0-9a-f]{32}))")  # 前瞻写法：紧挨着别的十六进制字符时也不会错过
+
+
+def _mentioned(db, ws: str, want: set[bytes], after: int | None = None) -> set[bytes]:
+    """这些附件 id 里，工作区的哪些地方还在提到。after 不为空时只看编号更大的正文增量。"""
+    from sqlalchemy import String, cast, or_
+    hit: set[bytes] = set()
+    path = "/api/files/"
+    props = cast(Page.props, String)
+    texts = [select(Page.cover, Page.icon, props).where(Page.workspace_id == ws, or_(Page.cover.contains(path), Page.icon.contains(path), props.contains(path))), select(CustomEmoji.url).where(CustomEmoji.workspace_id == ws)]
+    updates = select(DocUpdate.data).join(Doc, Doc.id == DocUpdate.doc_id).join(Page, Page.id == Doc.page_id).where(Page.workspace_id == ws)
+    states = select(Doc.state).join(Page, Page.id == Doc.page_id).where(Page.workspace_id == ws, Doc.state.is_not(None))
+    bodies = [states, updates] if after is None else [states.where(Doc.derived_seq > after), updates.where(DocUpdate.id > after)]  # 新增量可能已经并进快照
+    for q in texts + bodies:
+        for row in db.execute(q.execution_options(yield_per=50)):
+            for v in row:
+                if v:
+                    hit |= want.intersection(ID.findall(v if isinstance(v, bytes) else v.encode()))
+    return hit
+
+
 def sweep_files() -> None:
     """所属页面已彻底删除的文件：确认同工作区内没有任何地方仍在引用，才删除实体。"""
-    from sqlalchemy import String, cast, or_
-    with write_session() as db:
-        for f in list(db.scalars(select(File).where(File.page_id == "purged").limit(100))):
-            key = f"/api/files/{f.id}/"
-            used = db.scalar(select(Page.id).where(Page.workspace_id == f.workspace_id, or_(Page.cover.contains(key), Page.icon.contains(key), cast(Page.props, String).contains(key))).limit(1))
-            used = used or db.scalar(select(CustomEmoji.id).where(CustomEmoji.workspace_id == f.workspace_id, CustomEmoji.url.contains(key)).limit(1))
-            if not used:
-                raw = f.id.encode()
-                for st in db.execute(select(Doc.state).join(Page, Page.id == Doc.page_id).where(Page.workspace_id == f.workspace_id, Doc.state.is_not(None))).yield_per(50):
-                    if raw in st[0]:
-                        used = True
-                        break
-                used = used or any(raw in u[0] for u in db.execute(select(DocUpdate.data).join(Doc, Doc.id == DocUpdate.doc_id).join(Page, Page.id == Doc.page_id).where(Page.workspace_id == f.workspace_id)).yield_per(200))
-            if used:
-                f.page_id = None
-                continue
-            sha = f.sha256
-            db.delete(f)
-            db.flush()
-            if not db.scalar(select(File.id).where(File.sha256 == sha).limit(1)):
-                backup.discard(sha)
+    with read_session() as db:
+        todo: dict[str, list[str]] = {}
+        for fid, ws in db.execute(select(File.id, File.workspace_id).where(File.page_id == "purged").limit(5000)):
+            todo.setdefault(ws, []).append(fid)
+    for ws, ids in todo.items():
+        # 通读一遍正文可能要几秒：不占着写锁做，读完再用很短的事务删，删之前补看这期间新写的
+        with read_session() as db:
+            if not config.IS_SQLITE:
+                db.connection(execution_options={"isolation_level": "READ COMMITTED"})  # 边读边取要在事务里
+            seen = db.scalar(select(func.max(DocUpdate.id))) or 0
+            used = _mentioned(db, ws, {i.encode() for i in ids})
+        for part in chunks(ids, 200):
+            with write_session() as db:
+                keep = {i.decode() for i in used | _mentioned(db, ws, {i.encode() for i in part}, seen)}
+                gone = []
+                for f in db.scalars(select(File).where(File.id.in_(part), File.page_id == "purged")):
+                    if f.id in keep:
+                        f.page_id = None
+                    else:
+                        gone.append(f.sha256)
+                        db.delete(f)
+                db.flush()
+                for sha in set(gone) - set(db.scalars(select(File.sha256).where(File.sha256.in_(gone)))):
+                    backup.discard(sha)
+
+
+def thin_history() -> None:
+    """很久以前的历史版本每页每天只留最后一个：每个版本都是一整份正文，全留着几个月就能攒到几百 MB。"""
+    with read_session() as db:
+        days = settings.get(db, "history_full_days")
+        if not days:
+            return
+        day = (PageVersion.created_at + time.localtime().tm_gmtoff * 1000) // DAY
+        nth = func.row_number().over(partition_by=(PageVersion.page_id, day), order_by=(PageVersion.created_at.desc(), PageVersion.id.desc())).label("nth")
+        q = select(PageVersion.id, nth).where(PageVersion.created_at < now() - days * DAY).subquery()
+        extra = list(db.scalars(select(q.c.id).where(q.c.nth > 1)))
+    for part in chunks(extra, 200):
+        with write_session() as db:
+            db.execute(delete(PageVersion).where(PageVersion.id.in_(part)))
 
 
 async def loop() -> None:
@@ -237,6 +278,7 @@ async def loop() -> None:
                 await _safe(fn)
         if tick % 4320 == 0:  # 每天
             await _safe(tidy_positions)
+            await _safe(thin_history)
         tick += 1
         await asyncio.sleep(20)
 

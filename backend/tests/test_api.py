@@ -9,13 +9,13 @@ from datetime import datetime, timedelta, timezone
 import psycopg
 import pycrdt
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app import automations, config, events, jobs, ydoc
 from app.db import read_session, unavailable, write_session
 from app.routers import feeds
-from app.models import AuditEntry, Automation, File, Page, PageText, Reminder
+from app.models import AuditEntry, Automation, File, Page, PageText, PageVersion, Reminder
 from app.util import new_id, now, pos_between, pos_sequence, query_terms, search_tokens
 from tests.conftest import TestClient, User, app
 
@@ -1074,9 +1074,33 @@ def test_files(owner, outsider):
     evil = owner.req("POST", "/files", files={"file": ("x.html", b"<script>alert(1)</script>")}, data={"workspace_id": owner.ws})
     r = owner.http.get(evil["url"])
     assert "attachment" in r.headers["content-disposition"] and "sandbox" in r.headers["content-security-policy"]
+    # 同样的图也贴在别的页面、别的行里：原来的页面删了也不能动它
+    kept = [owner.req("POST", "/files", files={"file": (f"{i}.txt", str(i).encode())}, data={"workspace_id": owner.ws, "page_id": p}) for i in range(3)]
+    owner.page("引用", markdown=f"![图]({kept[0]['url']})")
+    d = owner.database("引用库", [{"id": "f", "name": "文件", "type": "files"}])
+    row(owner, d, "一行", f=[{"name": "1.txt", "url": kept[1]["url"]}])
+    owner.page("封面", cover=kept[2]["url"])
     owner.tx({"op": "page.trash", "id": p}, {"op": "page.purge", "id": p})
     jobs.sweep_files()
     assert owner.http.get(f["url"]).status_code == 404
+    assert [owner.http.get(k["url"]).status_code for k in kept] == [200] * 3
+
+
+def test_history_thinning(owner):
+    """近几天的历史版本全留，更早的每天只留最后一个。"""
+    p = owner.page("常改的页")
+    day, today = 86_400_000, now() // 86_400_000 * 86_400_000 - time.localtime().tm_gmtoff * 1000  # 服务器所在时区的零点
+    at = [today - 20 * day + h * 3_600_000 for h in (1, 9, 23)] + [today - 19 * day + 3_600_000] + [today - 2 * day + h * 3_600_000 for h in (1, 9)]
+    with write_session() as db:
+        db.execute(delete(PageVersion).where(PageVersion.page_id == p))
+        db.add_all(PageVersion(id=new_id(), page_id=p, title="t", props={}, state=b"x", created_by=owner.id, created_at=t) for t in at)
+    left = lambda: sorted(v["created_at"] for v in owner.get(f"/pages/{p}/versions"))
+    owner.req("PATCH", "/admin/settings", json={"history_full_days": 0})
+    jobs.thin_history()
+    assert left() == at
+    owner.req("PATCH", "/admin/settings", json={"history_full_days": 7})
+    jobs.thin_history()
+    assert left() == at[2:]
 
 
 def test_export_import_roundtrip(owner):
