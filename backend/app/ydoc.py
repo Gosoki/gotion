@@ -259,3 +259,47 @@ def append_content(state: bytes | None, nodes: list[dict]) -> bytes:
     with d.transaction():
         _append(frag, nodes)
     return d.get_update(before)
+
+
+_NO_LINK = {"code", "link", "sugIns", "sugDel"}
+
+
+def link_phrase(state: bytes | None, phrase: re.Pattern, page_id: str) -> bytes | None:
+    """把正文里第一处匹配的文字换成页面链接，返回增量；没有可以换的就返回 None。代码、已有链接和未采纳的建议不动。"""
+    if not state:
+        return None
+    d = YDoc()
+    frag = d.get(FIELD, type=XmlFragment)
+    d.apply_update(state)
+
+    def visit(parent) -> bool:
+        for i, el in enumerate(parent.children):
+            if not isinstance(el, XmlText):
+                if el.tag != "codeBlock" and visit(el):
+                    return True
+                continue
+            runs, at = el.diff(), 0  # 位置按 UTF-8 字节算
+            whole = "".join(t for t, _ in runs)
+            for n, (t, attrs) in enumerate(runs):
+                pos = sum(len(x) for x, _ in runs[:n])
+                # 在整段里找，词的边界才判断得准；命中的文字必须落在同一种格式里
+                m = None if _NO_LINK & {(h.group(1) if (h := _HASHED.match(k)) else k) for k in attrs or ()} else phrase.search(whole, pos)
+                if m and m.end() <= pos + len(t):
+                    a, b = m.start() - pos, m.end() - pos
+                    rest = [(t[b:], attrs), *runs[n + 1:]]
+                    del el[at + len(t[:a].encode()):len(el)]
+                    node = parent.children.insert(i + 1, XmlElement("mention"))
+                    node.attributes["kind"], node.attributes["id"] = "page", page_id
+                    tail, end = parent.children.insert(i + 2, XmlText()), 0
+                    for x, f in rest:
+                        if x:
+                            tail.insert(end, x, f or None)
+                            end += len(x.encode())
+                    return True
+                at += len(t.encode())
+        return False
+
+    before = d.get_state()
+    with d.transaction():
+        found = visit(frag)
+    return d.get_update(before) if found else None

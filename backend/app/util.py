@@ -128,6 +128,15 @@ def query_terms(q: str) -> list[tuple[str, bool]]:
     return out
 
 
+def phrase(title: str) -> re.Pattern | None:
+    """在文字里找这个名字用的正则。西文要整词匹配（Art 不算出现在 party 里）；单个字、纯数字到处都是，不找。"""
+    s = title.strip()
+    if len(s) < 2 or not re.search(r"[^\W\d_]", s):
+        return None
+    edge = r"[0-9A-Za-z_À-ɏ]"
+    return re.compile((f"(?<!{edge})" if re.match(edge, s) else "") + re.escape(s) + (f"(?!{edge})" if re.match(edge, s[-1]) else ""), re.I)
+
+
 def fast(data) -> Response:
     """直接输出 JSON：大响应跳过框架的逐字段转换，整表几千行时差十几倍。"""
     try:

@@ -84,7 +84,9 @@ def search(db, workspace_id: str, q: str, limit: int = 200, title_only: bool = F
         pre = workspace_id[-8:]
         match = " & ".join(_quote(pre + w[:MAX_WORD]) + (":" + "*" * prefix + "A" * title_only if prefix or title_only else "") for w, prefix in terms)
         # 先按相关度截断再去核对页面，命中几千条时不必逐条查 pages；多取两倍给回收站里的留余量
+        # 按主键逐条核对（OFFSET 0 不让条件下推）：刚导入大量条目、统计信息还没更新时，直接 JOIN 会反复扫整个工作区
         rows = db.execute(text("""WITH f AS MATERIALIZED (SELECT page_id, ts_rank(tsv, CAST(:m AS tsquery)) AS s FROM page_fts WHERE tsv @@ CAST(:m AS tsquery) ORDER BY s DESC LIMIT :n * 3)
-                                  SELECT f.page_id, f.s FROM f JOIN pages p ON p.id=f.page_id WHERE p.workspace_id=:w AND p.trashed_at IS NULL ORDER BY f.s DESC LIMIT :n"""),
+                                  SELECT f.page_id, f.s FROM f, LATERAL (SELECT workspace_id, trashed_at FROM pages WHERE id=f.page_id OFFSET 0) p
+                                  WHERE p.workspace_id=:w AND p.trashed_at IS NULL ORDER BY f.s DESC LIMIT :n"""),
                           {"m": match, "w": workspace_id, "n": limit}).all()
     return [(r[0], float(r[1])) for r in rows]

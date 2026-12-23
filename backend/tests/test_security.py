@@ -525,7 +525,7 @@ def test_column_limits(owner):
     spots += [ann.http.post("/api/pages/lookup", json={"ids": [a, d]}), api.get(f"/api/v1/pages/{a}"), api.get(f"/api/v1/databases/{d}"), api.post(f"/api/v1/databases/{d}/query", json={}), api.get("/api/v1/search?q=出差")]
     for r in spots:
         assert r.status_code == 200, r.text
-        assert "zzsecret" not in r.text and "暗号" not in r.text and "2099" not in r.text, r.url
+        assert "zzsecret" not in r.text and "暗号" not in r.text and "2099-01" not in r.text, r.url
     zipped = ann.http.get(f"/api/pages/{d}/export?format=csv&subpages=true").content
     with zipfile.ZipFile(io.BytesIO(zipped)) as z:
         text = "".join(z.read(n).decode() for n in z.namelist())

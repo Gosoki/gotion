@@ -5,7 +5,7 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
-from .. import audit, derive, events, serialize, ydoc
+from .. import audit, derive, events, fts, serialize, ydoc
 from ..db import write_session
 from ..deps import ClientId, CurUser, Db, OptUser
 from ..derive import backlink_map
@@ -14,8 +14,8 @@ from ..models import (Activity, DbProperty, DbView, Discussion, Doc, Favorite, M
 from ..notify import activity, notify
 from ..ops import Tx, run_tx
 from ..perms import CONTENT, FULL, NONE, ROLE_NAMES, ROLES, VIEW, Access, chunks
-from ..util import fast, new_id, now, pos_between, valid_id
-from ..values import link_ids
+from ..util import fast, new_id, now, phrase, pos_between, valid_id
+from ..values import LINK, link_ids
 from .comments import open_counts
 
 router = APIRouter(prefix="/api")
@@ -378,6 +378,71 @@ def backlinks(pid: str, db: Db, user: CurUser):
         if via or "page" in kinds[p["id"]]:  # 只剩已删除的属性在引用，就不算
             out.append({"page": p, "via": via})
     return fast(out)
+
+
+MENTIONS = 50  # 一次最多列出多少处
+
+
+@router.get("/pages/{pid}/mentions")
+def mentions(pid: str, db: Db, user: CurUser):
+    """文字里写到了这一页的名字、却没有链接过来的地方。已经链接过来的页面不再列出。"""
+    a = Access(db, user.id)
+    a.require(pid, VIEW)
+    ws, title = db.execute(select(Page.workspace_id, Page.title).where(Page.id == pid)).one()
+    find = phrase(title or "")
+    if find is None:
+        return []
+    linked = set(db.scalars(select(PageLink.source_id).where(PageLink.target_id == pid, PageLink.kind != "user")))
+    ids = [i for i, _ in fts.search(db, ws, title, 400) if i != pid and i not in linked]
+    a.preload(ids)
+    ids = [i for i in ids if a.role(i) >= VIEW and not a.trashed(i) and not a.archived(i)]
+    out: list[dict] = []
+    for part in chunks(ids, 100):
+        pages = {p["id"]: p for p in a.mask(serialize.pages_where(db, Page.id.in_(part), Page.is_template.is_(False)))}
+        texts = dict(db.execute(select(PageText.page_id, PageText.text).where(PageText.page_id.in_(part))).all())
+        cols: dict[str, list] = {}
+        for s in db.scalars(select(DbProperty).where(DbProperty.database_id.in_({p["db_id"] for p in pages.values() if p.get("db_id")}), DbProperty.type == "text", DbProperty.deleted_at.is_(None)).order_by(DbProperty.position)):
+            cols.setdefault(s.database_id, []).append(s)
+        for p in (pages[i] for i in part if i in pages):
+            can, props = a.role(p["id"]) >= CONTENT, p.get("props") or {}
+            hit = next(((s, v) for s in cols.get(p.get("db_id"), []) if isinstance(v := props.get(s.id), str) and find.search(LINK.sub(" ", v))), None)
+            if hit:
+                s, raw = hit
+                text = LINK.sub(" ", raw)
+                can = can and s.id not in a.limits(p["db_id"])
+            else:
+                s, text = None, texts.get(p["id"], "")
+            m = find.search(text)
+            if m:
+                at = max(0, m.start() - 30)
+                out.append({"page": p, "prop": s and {"id": s.id, "name": s.name, "linked": find.sub(f"[[{pid}]]", raw, count=1)}, "can": can,
+                            "text": ["…" * (at > 0) + text[at:m.start()], m.group(), text[m.end():m.end() + 60] + "…" * (len(text) > m.end() + 60)]})
+                if len(out) == MENTIONS:
+                    return fast(out)
+    return fast(out)
+
+
+class LinkMention(BaseModel):
+    target: str
+
+
+@router.post("/pages/{pid}/link-mention")
+def link_mention(pid: str, body: LinkMention, user: CurUser):
+    """把这一页正文里第一处写到 target 名字的文字换成链接，正在协作的人会实时看到。"""
+    with write_session() as db:
+        a = Access(db, user.id)
+        a.require_live(pid, CONTENT)
+        a.require(body.target, VIEW)
+        db.get(Page, pid, with_for_update=True)
+        find = phrase(db.scalar(select(Page.title).where(Page.id == body.target)) or "")
+        for did in db.scalars(select(Doc.id).where(Doc.page_id == pid).order_by(Doc.id != pid)) if find else ():
+            data = ydoc.link_phrase(ydoc.load_state(db, did), find, body.target)
+            if data:
+                ydoc.append_update(db, did, data, user.id)
+                events.emit(db, f"doc:{did}", {"type": "doc", "kind": 2, "doc": did, "data": data, "origin": None})
+                derive.derive(db, did, user.id)
+                return {"ok": True}
+    raise ApiError(409, "mention_gone")
 
 
 @router.get("/databases/{did}/backlinks")

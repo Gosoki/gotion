@@ -1,13 +1,16 @@
 <script setup lang="ts">
-/** 页脚：正文没有引用到的子页面（保证删掉链接后子页面不会「失踪」）+ 谁链接到了这里（正文、表格里的链接都算），按来源的表归组。 */
-import { Link2 } from '@lucide/vue'
+/** 页脚：正文没有引用到的子页面（保证删掉链接后子页面不会「失踪」）+ 谁链接到了这里（正文、表格里的链接都算），按来源的表归组 + 文字里写到了这里的名字却没链接的地方，点一下就链接过来。 */
+import { Link2, Unlink2 } from '@lucide/vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { get } from '@/lib/api'
+import { get, post } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { hoverCard } from '@/editor/hovercard'
 import { clickMode, openPage, peek } from '@/store/nav'
-import { kids } from '@/store/records'
+import { kids, rec } from '@/store/records'
 import { onMessage } from '@/store/socket'
+import { absorb, commit } from '@/store/tx'
+import { toastError } from '@/store/ui'
+import { session } from '@/store/session'
 import { page, pageTitle } from '@/store/workspace'
 import type { Page } from '@/types'
 import PageIcon from '@/ui/PageIcon.vue'
@@ -19,7 +22,33 @@ const open = ref(true), links = ref<Link[] | null>(null)
 async function load() { const id = p.id, r = await get(`/pages/${id}/backlinks`).catch(() => null); if (id === p.id && r) links.value = r }
 watch(() => [p.id, p.count] as const, ([id, n], old) => { if (id !== old?.[0]) links.value = null; if (n) void load() }, { immediate: true })
 const total = computed(() => links.value?.length ?? p.count)
-onUnmounted(onMessage((m) => { if (m.type === 'links' && m.targets.includes(p.id)) void load() }))
+interface Mention { page: Page; prop: { id: string; name: string; linked: string } | null; can: boolean; text: [string, string, string] }
+const loosely = ref<Mention[]>([]), show = ref(false), busy = ref(false)
+const able = computed(() => loosely.value.filter((m) => m.can))
+let wait: ReturnType<typeof setTimeout> | undefined
+/** 要全文查一遍，等页面显示稳了再查；改名之后重新查 */
+async function look() { const id = p.id, r = await get(`/pages/${id}/mentions`).catch(() => null); if (id === p.id && r) loosely.value = r }
+const lookSoon = (ms: number) => { clearTimeout(wait); wait = setTimeout(look, ms) }
+watch(() => [p.id, rec.get(p.id)?.title] as const, ([id], old) => { if (id !== old?.[0]) { loosely.value = []; show.value = false } if (session.user) lookSoon(old ? 1500 : 600) }, { immediate: true })
+async function link(list: Mention[]) {
+  busy.value = true
+  try {
+    for (const m of list) {
+      if (m.prop) {
+        const now = rec.get(m.page.id)
+        if (now?.props && now.props[m.prop.id] !== m.page.props?.[m.prop.id]) continue  // 列出来之后又被改过：重新查
+        if (!now?.props) absorb({ pages: [m.page] })
+        if (!(await commit({ op: 'page.props', id: m.page.id, set: { [m.prop.id]: m.prop.linked } }, { label: t('链接到这里') }))) continue
+      } else await post(`/pages/${m.page.id}/link-mention`, { target: p.id })
+      loosely.value = loosely.value.filter((x) => x !== m)
+    }
+  } catch (e) { toastError(e) }
+  busy.value = false
+  void load()
+  void look()
+}
+onUnmounted(() => clearTimeout(wait))
+onUnmounted(onMessage((m) => { if (m.type === 'links' && m.targets.includes(p.id)) { void load(); lookSoon(1500) } }))
 const groups = computed(() => {
   const by = new Map<string, { id: string; name: string; icon?: string | null; list: Link[] }>()
   for (const x of links.value ?? []) {
@@ -39,6 +68,10 @@ const go = (id: string, e: MouseEvent) => openPage(id, clickMode(e, peek.value ?
       <button class="tog" :aria-expanded="open" @click="open = !open"><Link2 :size="15" />{{ t('{n} 处链接到这里', { n: total }) }}</button>
       <template v-if="open"><div v-for="g in groups" :key="g.id"><h4><PageIcon v-if="g.id" :icon="g.icon" kind="database" :size="14" />{{ g.name }}</h4><button v-for="x in g.list" :key="x.page.id" class="line" @click="go(x.page.id, $event)" @pointerenter="hoverCard(x.page.id, $event)" @pointerleave="hoverCard('')"><PageIcon :icon="x.page.icon" :kind="x.page.kind" :size="18" /><span class="ellipsis">{{ pageTitle(x.page) }}</span><small v-if="x.via.length" class="dimmer ellipsis">{{ x.via.join('、') }}</small></button></div></template>
     </section>
+    <section v-if="loosely.length" class="maybe">
+      <div class="bar"><button class="tog" :aria-expanded="show" @click="show = !show"><Unlink2 :size="15" />{{ t('{n} 处提到但没链接', { n: loosely.length < 50 ? loosely.length : '50+' }) }}</button><button v-if="show && able.length > 1" class="act" :disabled="busy" @click="link(able)">{{ t('全部链接') }}</button></div>
+      <template v-if="show"><div v-for="m in loosely" :key="m.page.id" class="hit"><button class="line" @click="go(m.page.id, $event)" @pointerenter="hoverCard(m.page.id, $event)" @pointerleave="hoverCard('')"><PageIcon :icon="m.page.icon" :kind="m.page.kind" :size="18" /><span class="what"><span class="ellipsis">{{ pageTitle(m.page) }}</span><span class="ctx ellipsis"><template v-if="m.prop">{{ m.prop.name }}：</template>{{ m.text[0] }}<mark>{{ m.text[1] }}</mark>{{ m.text[2] }}</span></span></button><button v-if="m.can" class="act" :disabled="busy" @click="link([m])">{{ t('链接') }}</button></div></template>
+    </section>
   </div>
 </template>
 
@@ -52,4 +85,13 @@ h4 { display: flex; align-items: center; gap: 6px; margin: 10px 0 2px; font-size
 .line:hover { background: var(--bg-hover); }
 .tog { display: flex; align-items: center; gap: 7px; color: var(--fg-3); }
 .tog:hover { color: var(--fg); }
+.bar { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
+.hit { display: flex; align-items: center; gap: 8px; }
+.hit .line { flex: 1; min-width: 0; text-align: left; }
+.what { display: flex; flex-direction: column; min-width: 0; }
+.ctx { font-size: 13px; font-weight: 400; color: var(--fg-3); }
+.ctx mark { background: none; color: var(--fg); font-weight: 600; }
+.act { flex: none; padding: 4px 10px; border-radius: var(--r-2); font-weight: 500; color: var(--accent-text); }
+.act:hover { background: var(--bg-hover); }
+@media (pointer: coarse) { .act { padding: 9px 12px; } }
 </style>

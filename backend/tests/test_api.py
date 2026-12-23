@@ -853,6 +853,43 @@ def test_compaction(owner):
     assert ydoc.to_json(owner.get(f"/docs/{p}").content) == before and len(before["content"]) == 100
 
 
+def test_unlinked_mentions(owner):
+    """文字里写了名字却没链接的地方：列得出来，正文和文本列都能一键换成链接。"""
+    who = owner.database("人物", [{"id": "note", "name": "备注", "type": "text"}, {"id": "hid", "name": "内部", "type": "text", "config": {"restrict": "hidden"}}])
+    zhang = owner.page("Art 张三丰", db_id=who)
+    owner.page("提到的行", db_id=who, props={"note": "昨天 art 张三丰 来过，art 张三丰 又走了"})
+    owner.page("无关", db_id=who, props={"note": "party张三丰、Art 张三"})
+    code = owner.page("代码", markdown="```\nArt 张三丰\n```")
+    doc = owner.page("日记", markdown="# 周一\n\n见到 **Art 张三丰 本人**，很高兴\n\n再见 Art 张三丰")
+    linked = owner.page("链过的", markdown=f"[x](/p/{zhang}) Art 张三丰")
+    got = {m["page"]["title"]: m for m in owner.get(f"/pages/{zhang}/mentions")}
+    assert set(got) == {"提到的行", "代码", "日记"} and linked not in {m["page"]["id"] for m in got.values()}
+    m = got["提到的行"]
+    assert m["can"] and m["text"] == ["昨天 ", "art 张三丰", " 来过，art 张三丰 又走了"]
+    assert m["prop"] == {"id": "note", "name": "备注", "linked": f"昨天 [[{zhang}]] 来过，art 张三丰 又走了"}
+    owner.req("POST", f"/pages/{doc}/link-mention", json={"target": zhang})
+    from app.db import read_session
+    from app.ydoc import load_state, to_json
+    with read_session() as db:
+        body = to_json(load_state(db, doc))["content"]
+    bold = [{"type": "bold"}]
+    assert body[1]["content"] == [
+        {"type": "text", "text": "见到 "}, {"type": "mention", "attrs": {"kind": "page", "id": zhang}}, {"type": "text", "text": " 本人", "marks": bold}, {"type": "text", "text": "，很高兴"}]
+    assert body[2]["content"][0]["text"] == "再见 Art 张三丰"
+    assert "mention_gone" in str(owner.req("POST", f"/pages/{code}/link-mention", 409, json={"target": zhang}))
+    assert {m["page"]["title"] for m in owner.get(f"/pages/{zhang}/mentions")} == {"提到的行", "代码"}
+    assert {b["page"]["id"] for b in owner.get(f"/pages/{zhang}/backlinks")} == {doc, linked}
+    # 看不到的列、看不到的页面都不会从这里漏出去
+    bob = owner.invite("mention-bob")
+    owner.req("PUT", f"/pages/{who}/share", json={"principal": f"user:{bob.id}", "role": "view"})
+    owner.page("藏着", db_id=who, props={"hid": "Art 张三丰"})
+    seen = bob.get(f"/pages/{zhang}/mentions")
+    assert [(m["page"]["title"], m["can"]) for m in seen] == [("提到的行", False)]
+    bob.req("POST", f"/pages/{doc}/link-mention", 404, json={"target": zhang})
+    one = owner.page("一", db_id=who)
+    assert owner.get(f"/pages/{one}/mentions") == []
+
+
 def test_backlinks(owner):
     a = owner.page("目标")
     b = owner.page("来源", content={"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "mention", "attrs": {"kind": "page", "id": a, "label": "目标"}}]}]})
