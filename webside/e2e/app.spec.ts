@@ -1250,7 +1250,7 @@ test('总日历：各张表的日期放在一起，点一下就记，拖动改�
   await expect(main.locator('.tg .sl')).toHaveCount(2)
 })
 
-test('合集：几张表放在一起看，改动写回原来的表', async ({ page }) => {
+test('合集：几张表放在一起看，改动写回原来的表', async ({ page, browser }) => {
   await signUp(page, 'collector')
   await page.evaluate(async () => {
     const h = { 'content-type': 'application/json', 'x-gotion': '1' }, ws = (await (await fetch('/api/boot')).json()).workspaces[0].id, id = (n: number) => String(n).padStart(32, 'e')
@@ -1321,6 +1321,25 @@ test('合集：几张表放在一起看，改动写回原来的表', async ({ pa
   expect(csv.split('\r\n')[0]).toBe('\ufeff名称,来自,标签,截止,花费')
   expect(csv).toContain('评审会,工作,会议,2026-05-04,\r\n')
   expect(csv).toContain('还书,生活,会议,,30\r\n')
+  // 发布成网页：合并的表没公开时提醒，一起公开后访客看得到全部
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '分享', exact: true }).click()
+  await page.locator('.pop .tabs').getByText('发布').click()
+  await page.locator('.pop .btn.primary').click()
+  const guest = await second(browser), site = (await page.locator('.pop').getByRole('link', { name: '打开网站' }).getAttribute('href'))!
+  await guest.page.goto(site)
+  await expect(guest.page.locator('h1')).toContainText('全部')
+  await expect(guest.page.locator('.tr')).toHaveCount(0)
+  await expect(page.locator('.pop .warn')).toContainText('「工作」、「生活」没有公开')
+  await page.locator('.pop').getByRole('button', { name: '一起公开' }).click()
+  await expect(page.locator('.pop .warn')).toHaveCount(0)
+  await guest.page.reload()
+  await expect(guest.page.locator('.tr')).toHaveCount(4)
+  await expect(guest.page.locator('.tr', { hasText: '还书' })).toContainText('生活')
+  await guest.close()
+  await page.keyboard.press('Escape')
+  await main.getByRole('button', { name: '视图设置' }).click()
+  await page.locator('.vp').getByRole('button', { name: /^数据库/ }).click()
   // 去掉一张表
   await page.getByRole('button', { name: '返回' }).click()
   await page.locator('.vp').getByRole('button', { name: /合并别的表/ }).click()

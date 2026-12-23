@@ -11,6 +11,7 @@ import { loadDetail, patchDetail } from '@/store/details'
 import { pageUrl } from '@/store/nav'
 import { dbState, liveProps, member, rec, ws } from '@/store/records'
 import { session } from '@/store/session'
+import { sourcesOf } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { openMenu, toast, toastError } from '@/store/ui'
 import { can, loadDatabase, pageTitle, refreshBoot } from '@/store/workspace'
@@ -24,7 +25,7 @@ const emit = defineEmits<{ close: [] }>()
 interface Info { role: Role; inherit: boolean; has_parent: boolean; permissions: { principal: string; role: Role }[]; inherited: { principal: string; role: Role; from: string }[]; base: { teamspace_id?: string; owner_id?: string } | null; publish: { slug: string; indexable: boolean; allow_duplicate: boolean; expires_at: number | null } | null }
 const info = ref<Info | null>(null), tab = ref<'share' | 'web'>('share'), q = ref(''), role = ref<Role>('full'), slug = ref('')
 const full = computed(() => can(p.id, 'full'))
-const load = async () => { try { info.value = await get(`/pages/${p.id}/share`); slug.value = info.value!.publish?.slug ?? '' } catch (e) { toastError(e) } }
+const load = async () => { try { info.value = await get(`/pages/${p.id}/share`); slug.value = info.value!.publish?.slug ?? ''; void checkSources() } catch (e) { toastError(e) } }
 onMounted(load)
 const run = async (f: () => Promise<unknown>) => { try { await f(); refreshBoot(); await load(); void loadDetail(p.id, false) } catch (e) { toastError(e); await load() } }
 const setRole = (principal: string, r: Role | null) => run(() => put(`/pages/${p.id}/share`, { principal, role: r }))
@@ -76,6 +77,14 @@ const addRule = (e: MouseEvent) => openMenu(e, [...people.value.map((x) => ({ la
 const site = computed(() => `${location.origin}/s/${info.value?.publish?.slug ?? ''}`)
 const publish = (x: Partial<NonNullable<Info['publish']>> & { enabled?: boolean } = {}) => run(async () => { const b = info.value!.publish; await put(`/pages/${p.id}/publish`, { enabled: true, slug: b?.slug, indexable: b?.indexable ?? false, allow_duplicate: b?.allow_duplicate ?? false, expires_at: b?.expires_at ?? null, ...x }); if (x.enabled === false) patchDetail(p.id, { publish: undefined }) })
 const expiry = (e: MouseEvent) => openMenu(e, ([[0, t('一直有效')], [1, t('1 天后')], [7, t('7 天后')], [30, t('30 天后')], [90, t('90 天后')]] as const).map(([d, label]) => ({ label, checked: !d && !info.value!.publish!.expires_at, run: () => publish({ expires_at: d ? Date.now() + d * DAY : null }) })))
+/** 发布了一张合集，但它合并的表没有公开：访客那边会少条目，得让发布的人知道 */
+const closed = ref<string[]>([]), names = computed(() => closed.value.map((i) => t('「{name}」', { name: pageTitle(rec.get(i)) })).join(t('、')))
+async function checkSources() {
+  if (!info.value?.publish) { closed.value = []; return }
+  const l = await Promise.all(sourcesOf(p.id).map(async (s) => { const i = await get(`/pages/${s.db}/share`).catch(() => null) as Info | null; return i && [...i.permissions, ...i.inherited].some((x) => x.principal === 'public') ? null : s.db }))
+  closed.value = l.filter((x) => x !== null)
+}
+const openSources = () => run(() => Promise.all(closed.value.map((i) => put(`/pages/${i}/share`, { principal: 'public', role: 'view' }))))
 const copySite = async () => { await copyText(site.value); toast(t('链接已复制')) }
 </script>
 
@@ -111,6 +120,7 @@ const copySite = async () => { await copyText(site.value); toast(t('链接已复
         <button role="switch" :aria-checked="!!(info.publish.indexable)" class="li" :disabled="!full" @click="publish({ indexable: !info.publish.indexable })"><span class="grow"><b>{{ t('允许搜索引擎收录') }}</b></span><i class="switch" :class="{ on: info.publish.indexable }" /></button>
         <div class="li"><span class="grow"><b>{{ t('自动取消发布') }}</b></span><button class="r" :disabled="!full" @click="expiry">{{ info.publish.expires_at ? formatStamp(info.publish.expires_at) : t('一直有效') }}<ChevronDown v-if="full" :size="14" /></button></div>
         <button role="switch" :aria-checked="!!(info.publish.allow_duplicate)" class="li" :disabled="!full" @click="publish({ allow_duplicate: !info.publish.allow_duplicate })"><span class="grow"><b>{{ t('允许访客复制到自己的工作区') }}</b></span><i class="switch" :class="{ on: info.publish.allow_duplicate }" /></button>
+        <div v-if="closed.length" class="warn"><span class="grow">{{ t('{names}没有公开，访客看不到从那里合并进来的条目。', { names }) }}</span><button v-if="full && closed.every((i) => can(i, 'full'))" class="btn sm" :title="t('知道链接的任何人都能查看{names}', { names })" @click="openSources">{{ t('一起公开') }}</button></div>
         <footer><button class="btn sm" @click="copySite"><Link2 :size="14" />{{ t('复制链接') }}</button><a class="btn sm" :href="site" target="_blank"><ExternalLink :size="14" />{{ t('打开网站') }}</a><span class="grow" /><button v-if="full" class="btn sm danger" @click="publish({ enabled: false })">{{ t('取消发布') }}</button></footer>
       </template>
       <template v-else>
@@ -129,5 +139,6 @@ const copySite = async () => { await copyText(site.value); toast(t('链接已复
 .r { display: flex; align-items: center; gap: 3px; height: 28px; padding: 0 7px; border-radius: var(--r-2); color: var(--fg-2); white-space: nowrap; } button.r:hover:not(:disabled) { background: var(--bg-active); } .r.off { color: var(--fg-3); } .g { padding: 12px 8px 4px; } .add { color: var(--fg-2); }
 footer { display: flex; align-items: center; gap: 8px; padding: 10px 6px 2px; margin-top: 6px; border-top: 1px solid var(--line); }
 .web { display: grid; gap: 8px; padding: 14px; } .site { display: flex; align-items: center; gap: 1px; height: 36px; border: 1px solid var(--line-2); border-radius: var(--r-2); padding: 0 10px; } .site input { flex: 1; min-width: 60px; border: 0; background: none; } .site .ellipsis { flex-shrink: 1; }
+.warn { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--r-2); background: var(--b-yellow); }
 .pre { border-radius: var(--r-3); overflow: hidden; border: 1px solid var(--line); margin-bottom: 6px; } .win { display: flex; align-items: center; gap: 5px; background: var(--bg-soft); padding: 8px 10px; font-size: 11.5px; color: var(--fg-3); } .win i { width: 8px; height: 8px; border-radius: 50%; background: var(--line-2); } .win span { margin-left: 8px; } .pg { padding: 18px 22px 22px; display: grid; gap: 8px; } .pg b { font-size: 17px; } .pg s { height: 6px; border-radius: 3px; background: var(--bg-hover); }
 </style>
