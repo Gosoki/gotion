@@ -217,6 +217,13 @@ def test_collection(owner, member):
     d = ai.http.get(f"/api/v1/databases/{a}").json()
     assert [o["name"] for s in d["properties"] if s["name"] == "进度" for o in s["config"]["options"]] == ["要做", "做完", "搁置"] and len(d["combines"]) == 3
 
+    # 日历订阅也带上合并进来的：按对应的日期列
+    for i, k in ((a, "d1"), (b, "d2")):
+        owner.tx({"op": "prop.create", "database_id": i, "id": k, "name": "哪天", "type": "date", "config": {}})
+    owner.tx({"op": "page.props", "id": b1, "set": {"d2": {"start": "2071-07-07"}}})
+    token = owner.req("POST", f"/databases/{a}/calendar/d1")["token"]
+    assert "SUMMARY:乙一" in ai.http.get(f"/api/calendar/{token}.ics").text
+
     # 看不到的表和隐藏的列，合并后也看不到
     owner.tx({"op": "prop.update", "database_id": b, "id": "cost", "set": {"config": {"restrict": "hidden"}}})
     owner.req("PUT", f"/pages/{a}/share", json={"principal": "workspace", "role": "view"})

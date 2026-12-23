@@ -15,7 +15,7 @@ async function load(id: string) {
   try { const r = await get(`/databases/${id}/backlinks`); if (asked.has(id)) tables.set(id, r) } catch { /* 断网或没有权限：先不显示，连上后会再取 */ }
 }
 export function backlinksOf(row: Page): string[] {
-  const id = row.db_id
+  const id = row.from ?? row.db_id  // 合并进来的条目，问它自己那张表
   if (!id) return EMPTY
   if (!asked.has(id)) { asked.add(id); stale.add(id); refresh() }
   return tables.get(id)?.[row.id] ?? EMPTY

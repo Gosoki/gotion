@@ -4,7 +4,7 @@ import { ChevronDown, Plus, X } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { dbs, dbState, liveProps, rec } from '@/store/records'
-import { canMap, extraCols, fits, pairOf, sourcesOf, type Source } from '@/store/sources'
+import { canMap, extraCols, fits, pairOf, savedSources, sourcesOf, type Source } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { openMenu, toastError } from '@/store/ui'
 import { can, page, pageTitle } from '@/store/workspace'
@@ -21,7 +21,7 @@ const rest = computed(() => allTables().filter((p) => p.id !== db.id && !list.va
 const add = (e: MouseEvent) => openMenu(e, () => rest.value.map((p) => ({ emoji: p.icon ?? '🗃️', label: pageTitle(p), run: () => { addSource(db.id, p.id).then(() => { open.value = p.id }).catch(toastError) } })), { search: true, width: 280 })
 const theirs = (s: Source, p: Prop) => (dbs.get(s.db) ? liveProps(dbs.get(s.db)!) : []).filter((x) => fits(p, x))
 const now = (s: Source, p: Prop) => pairOf(db.id, s.db).cols.get(p.id)?.id ?? ''
-const link = (s: Source, p: Prop, id: string) => save(list.value.map((x) => (x.db === s.db ? { ...x, map: { ...x.map, [p.id]: id } } : x)), t('对应列'))
+const link = (s: Source, p: Prop, id: string) => save(savedSources(db.id).map((x) => (x.db === s.db ? { ...x, map: { ...x.map, [p.id]: id } } : x)), t('对应列'))
 const bring = (s: Source) => void commit(colOps(db.id, extraCols(db.id, s.db)), { label: t('新建属性') })
 const count = (id: string) => dbState(id).rows.size
 const newIn = computed(() => db.page.value?.settings?.new_in ?? '')
@@ -32,7 +32,7 @@ const newIn = computed(() => db.page.value?.settings?.new_in ?? '')
   <section v-for="s in list" :key="s.db" class="src" :class="{ open: open === s.db }">
     <div class="hd">
       <button class="nm" :aria-expanded="open === s.db" @click="open = open === s.db ? '' : s.db"><PageIcon :icon="page(s.db)?.icon" kind="database" :size="17" /><span class="ellipsis">{{ page(s.db) ? pageTitle(page(s.db)) : t('看不到的表') }}</span><em>{{ dbState(s.db).state.status === 'error' ? t('没有权限') : t('{n} 条', { n: count(s.db) }) }}</em><ChevronDown :size="14" class="ar" /></button>
-      <button class="icon-btn sm" :aria-label="t('不再合并「{name}」', { name: pageTitle(rec.get(s.db)) })" @click="save(list.filter((x) => x.db !== s.db))"><X :size="15" /></button>
+      <button class="icon-btn sm" :aria-label="t('不再合并「{name}」', { name: pageTitle(rec.get(s.db)) })" @click="save(savedSources(db.id).filter((x) => x.db !== s.db))"><X :size="15" /></button>
     </div>
     <div v-if="open === s.db" class="map">
       <label v-for="p in mine" :key="p.id"><span class="ellipsis">{{ p.name }}</span><select class="input sm" :value="now(s, p)" :aria-label="t('「{name}」对应的列', { name: p.name })" @change="link(s, p, ($event.target as HTMLSelectElement).value)"><option value="">{{ t('没有对应的列') }}</option><option v-for="x in theirs(s, p)" :key="x.id" :value="x.id">{{ x.name }}</option></select></label>

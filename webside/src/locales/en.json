@@ -1442,6 +1442,7 @@
  "月份 1–12": "Month (1–12)",
  "有 {n} 个单元格的内容与属性类型不符，已跳过": "Skipped {n} cells that don't match the property type",
  "有些条目所在的表没有「{name}」这一列，这一项没有写入": "Some items' tables have no “{name}” column, so it wasn't saved there",
+ "有些条目所在的表没有「{name}」这个选项，你也没有权限加上，这一项没有写入": "Some items’ table has no “{name}” option and you can’t add it, so that value was not saved",
  "有人": "Someone",
  "有人提到你时仍会通知": "You'll still be notified when mentioned",
  "有序列表": "Numbered list",

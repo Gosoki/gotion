@@ -13,6 +13,7 @@ from ..errors import bad, not_found
 from ..models import CalendarFeed, DbProperty, Page, User
 from ..perms import EDIT, VIEW, Access
 from ..render import parse_when
+from ..sources import Merged
 from ..util import now
 
 router = APIRouter(prefix="/api")
@@ -106,15 +107,20 @@ def calendar(token: str, request: Request, db: Db):
     prop = _prop(db, did, f.prop_id)
     if prop is None or a.role(did) < VIEW or a.trashed(did) or prop.id in a.hidden(did):
         raise not_found()
-    start, end = (Page.props[(prop.id, k)].as_string() for k in ("start", "end"))
     since = (datetime.now(timezone.utc) - timedelta(days=settings.get(db, "calendar_past_days"))).strftime("%Y-%m-%d")
-    rows = db.execute(select(Page.id, Page.title, Page.updated_at, Page.inherit, start, end)
-                      .where(Page.db_id == did, Page.trashed_at.is_(None), Page.archived_at.is_(None), Page.is_template.is_(False), func.coalesce(end, start) >= since)
-                      .order_by(start.desc(), Page.id).limit(MAX_EVENTS)).all()
-    guard = a.guarded(did) and a.role(did) < EDIT
-    check = [r[0] for r in rows if guard or r[3] is False]
-    a.preload(check)
-    hidden = {i for i in check if a.role(i) < VIEW}
+    rows, hidden = [], set()
+    # 合集：合并进来的表里，对应的那一列也算
+    for src, col in [(did, prop.id), *((t[0], t[1][prop.id].id) for t in Merged(db, a, did).tables if prop.id in t[1])]:
+        start, end = (Page.props[(col, k)].as_string() for k in ("start", "end"))
+        got = db.execute(select(Page.id, Page.title, Page.updated_at, Page.inherit, start, end)
+                         .where(Page.db_id == src, Page.trashed_at.is_(None), Page.archived_at.is_(None), Page.is_template.is_(False), func.coalesce(end, start) >= since)
+                         .order_by(start.desc(), Page.id).limit(MAX_EVENTS)).all()
+        guard = a.guarded(src) and a.role(src) < EDIT
+        check = [r[0] for r in got if guard or r[3] is False]
+        a.preload(check)
+        hidden |= {i for i in check if a.role(i) < VIEW}
+        rows += got
+    rows = sorted(rows, key=lambda r: r[4], reverse=True)[:MAX_EVENTS]
     blank = UNTITLED.get((u.settings or {}).get("locale", "zh"), "Untitled")
     base, name = str(request.base_url), db.get(Page, did).title or blank
     out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Gotion//Calendar//ZH", "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_text(name)}", "REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H"]

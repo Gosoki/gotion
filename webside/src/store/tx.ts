@@ -258,8 +258,9 @@ export interface CommitOpts { undo?: boolean; label?: string }
 export function commit(ops: Op | Op[], o: CommitOpts = {}): Promise<boolean> {
   const list = Array.isArray(ops) ? ops : [ops]
   if (!list.length || !ws.info) return Promise.resolve(true)
-  const names = new Set<string>(), missing = new Set<string>(), steps = list.flatMap((op) => toHome(op, missing).flatMap((x) => allowed(x, names).map(perform)))
-  if (missing.size) toast(t('有些条目所在的表没有「{name}」这一列，这一项没有写入', { name: [...missing].join('、') }), { kind: 'error' })
+  const names = new Set<string>(), left = { cols: new Set<string>(), options: new Set<string>() }, steps = list.flatMap((op) => toHome(op, left).flatMap((x) => allowed(x, names).map(perform)))
+  if (left.cols.size) toast(t('有些条目所在的表没有「{name}」这一列，这一项没有写入', { name: [...left.cols].join('、') }), { kind: 'error' })
+  if (left.options.size) toast(t('有些条目所在的表没有「{name}」这个选项，你也没有权限加上，这一项没有写入', { name: [...left.options].join('、') }), { kind: 'error' })
   if (names.size) toast(t('「{name}」只有能改结构的人能改，这一项没有写入', { name: [...names].join('、') }), { kind: 'error' })
   if (!steps.length) return Promise.resolve(false)
   if (group) { group.push(...steps); return Promise.resolve(true) }

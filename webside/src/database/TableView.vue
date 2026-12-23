@@ -24,7 +24,7 @@ import { PROP_ICONS } from './icons'
 import LinkMenu from './LinkMenu.vue'
 import { Draft } from './links'
 import PropPanel from './PropPanel.vue'
-import { askColumn } from './addCols'
+import { askColumn, canShape, colOps } from './addCols'
 import { rowMenu } from './rowMenu'
 import TableRow, { type Col } from './TableRow.vue'
 import ValueEditor from './ValueEditor.vue'
@@ -225,6 +225,8 @@ function newColumns(cells: string[][], rows: string[], names: string[] = []) {
     const grid = cells.map((l) => l.map((x) => new Draft().close(x)))  // 写着 [[标题]] 的先换成链接，整列都是链接就成为链接列
     for (let j = 0; j < grid[0]!.length; j++) {
       const g = guess(grid.map((l) => l[j] ?? '')), id = db.addProp(g.type, { config: g.config, after: real.value.at(-1)!.p.id, name: names[j] }), p = db.d.props.get(id)!, pool = new Pool()
+      const at = rows.filter((_, i) => (grid[i]?.[j] ?? '').trim()).map((id) => rec.get(id)?.db_id).filter((x): x is string => !!x && x !== db.id)
+      if (at.length) void commit([...new Set(at)].filter(canShape).flatMap((x) => colOps(x, [p])), { label: t('新建属性') })  // 合并进来的条目，它自己的表里也要有这一列
       setMany(grid.map((l, i) => ({ id: rows[i]!, p, v: fromText(p, l[j] ?? '', pool) })).filter((x) => x.v !== undefined && x.v !== null && x.v !== ''))
     }
   })
@@ -483,7 +485,7 @@ onBeforeUnmount(() => { stop(); removeEventListener('pointerdown', outside, true
 function context(e: MouseEvent) {
   const tr = (e.target as Element).closest<HTMLElement>('.tr'), x = tr && nav.value[Number(tr.dataset.n)]
   if (!x || (e.target as Element).closest('a')) return
-  openMenu(e, () => rowMenu(db, rec.get(x.row!.id) ?? x.row!, { group: x.g, reveal }), { width: 236 })
+  openMenu(e, () => rowMenu(db, x.row!, { group: x.g, reveal }), { width: 236 })
 }
 function gripClick(e: MouseEvent) { const g = (e.target as Element).closest('[data-grip]'); if (g) { const x = nav.value[Number(g.closest<HTMLElement>('.tr')!.dataset.n)]!; openMenu(g, () => rowMenu(db, x.row!, { group: x.g, reveal }), { width: 236 }) } else tap(e) }
 
@@ -539,8 +541,8 @@ function drop(e: DragEvent) {
   const pos = spots(ids.length, lo, hi), place = (l: string[]) => arrange(db.id, l.map((id) => [id, pos[ids.indexOf(id)]!]), can(db.id, 'edit'))
   const val = g && g.value !== undefined ? { [g.prop.id]: g.value } : null
   ops.push(...place(mine))
-  mine.forEach((id) => { if (val && JSON.stringify(as(id)!.props?.[g!.prop.id] ?? null) !== JSON.stringify(g!.value)) ops.push({ op: 'page.props', id, set: val }) })
-  ops.push(...place(foreign), ...(val ? foreign.map((id) => ({ op: 'page.props', id, set: val })) : []))
+  mine.forEach((id) => { if (val && JSON.stringify(as(id)!.props?.[g!.prop.id] ?? null) !== JSON.stringify(g!.value)) ops.push({ op: 'page.props', id, via: db.id, set: val }) })
+  ops.push(...place(foreign), ...(val ? foreign.map((id) => ({ op: 'page.props', id, via: db.id, set: val })) : []))
   if (!ops.length) { toast(t('能编辑这张合集的人才能调整合并进来的条目的顺序')); return }
   void commit(ops, { label: t('移动行') })
   if (c.value.sorts?.length && mine.length && target.k === 'row') toast(t('当前按属性排序，手动顺序不会显示'), { action: { label: t('清除排序'), run: () => db.set({ sorts: undefined }) } })

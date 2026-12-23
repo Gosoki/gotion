@@ -10,7 +10,7 @@ vi.mock('@/store/session', () => ({ session: { user: { id: 'me', name: '我' } }
 
 const { commit, undo, clearHistory } = await import('@/store/tx')
 const { rec, dbs, ws } = await import('@/store/records')
-const { arrange, asRow, extraCols, lacks, mergedProps, rowsOf, spots } = await import('@/store/sources')
+const { arrange, asRow, extraCols, lacks, mergedProps, rowsOf, savedSources, sourcesOf, spots } = await import('@/store/sources')
 
 const W = 'a'.repeat(32), L = 'b'.repeat(32), C = 'c'.repeat(32), r1 = '1'.repeat(32), r2 = '2'.repeat(32), own = '3'.repeat(32)
 const opt = (id: string, name: string) => ({ id, name, color: 'blue' })
@@ -62,6 +62,52 @@ describe('合并别的表', () => {
     expect(order()).toEqual([own, r2, r1])
     expect(Object.keys(rec.get(C)!.settings!).filter((k) => k === `at:${own}`)).toEqual([])  // 回到自己条目的位置，就不用再记在合集上
     expect(arrange(C, [[r1, 'V']], false)).toEqual([])  // 改不了合集设置的人，动不了合并进来的
+  })
+  it('列 id 一样也不会写错地方：按从哪张合集改的来对应', () => {
+    const X = 'd'.repeat(32), late = { start: '2030-12-31' }
+    run([{ op: 'prop.create', database_id: W, id: 'w9', name: '实际', type: 'date', config: {}, position: 'Z' }, { op: 'page.props', id: r1, set: { w9: { start: '2026-01-01' } } }])
+    // X 的列 id 和来源表的另一列、和另一张合集都相同，但手动对应到「实际」
+    run(db(X, [col('w2', '截止', 'date', 'C'), col('c2', '到期', 'date', 'D'), col('w3', '花费', 'number', 'E')], { sources: [{ db: W, map: { w2: 'w9', c2: '', w3: '' } }] }))
+    run({ op: 'page.props', id: r1, via: X, set: { w2: late } })
+    expect(rec.get(r1)!.props).toMatchObject({ w2: { start: '2026-05-01' }, w9: late })
+    said.length = 0
+    run({ op: 'page.props', id: r1, via: X, set: { c2: late, w3: 99 } })  // 设成没有对应的列：不写，说一声
+    expect(rec.get(r1)!.props).toMatchObject({ w2: { start: '2026-05-01' }, w3: 5, w9: late })
+    expect(said[0]).toContain('到期、花费')
+    run({ op: 'page.props', id: r1, via: C, set: { c2: { start: '2026-07-07' } } })
+    expect(rec.get(r1)!.props).toMatchObject({ w2: { start: '2026-07-07' }, w9: late })
+    undo()
+    expect(rec.get(r1)!.props).toMatchObject({ w2: { start: '2026-05-01' }, w9: late })
+  })
+  it('两张来源表里同名的选项算同一个，写回去各归各的', () => {
+    run([{ op: 'prop.options', database_id: L, id: 'l1', upsert: [opt('l-b', '会议')] }, { op: 'page.props', id: r2, set: { l1: ['l-b'] } }])
+    expect(get(r2).props!.c1).toEqual(['w-b'])
+    expect(mergedProps(dbs.get(C)!).get('c1')!.config.options.map((o: any) => o.id)).toEqual(['c-a', 'w-b'])
+    run({ op: 'page.props', id: r2, via: C, set: { c1: ['w-b', 'c-a'] } })
+    expect(rec.get(r2)!.props!.l1).toEqual(['l-b', 'l-a'])
+  })
+  it('没有权限加选项：只跳过这一项，其余照写', () => {
+    ;(ws as any).roles = { [L]: 'content' }
+    run([{ op: 'page.props', id: r2, via: C, set: { c1: ['c-a', 'w-b'], c2: { start: '2026-08-08' } } }, { op: 'page.props', id: r1, via: C, set: { c1: ['w-b'] } }])
+    expect(rec.get(r2)!.props).toEqual({ l1: ['l-a'], l2: { start: '2026-08-08' } })
+    expect(rec.get(r1)!.props!.w1).toEqual(['w-b'])
+    expect(dbs.get(L)!.props.get('l1')!.config.options).toHaveLength(1)
+    expect(said.at(-1)).toContain('会议')
+    ;(ws as any).roles = {}
+  })
+  it('自己的条目选了来源表才有的选项：一起补进自己的列', () => {
+    const n = '6'.repeat(32)
+    run({ op: 'page.create', id: n, db_id: C, title: '新的', position: 'W', props: { c1: ['w-b'] } })
+    expect(dbs.get(C)!.props.get('c1')!.config.options.map((o: any) => o.id)).toEqual(['c-a', 'w-b'])
+    expect(rec.get(n)!.props).toEqual({ c1: ['w-b'] })
+  })
+  it('来源表在回收站时不合并，但设置里还留着', () => {
+    run({ op: 'page.trash', id: L })
+    expect(sourcesOf(C).map((s) => s.db)).toEqual([W])
+    expect(savedSources(C).map((s) => s.db)).toEqual([W, L])
+  })
+  it('表格最右边的空列不算「那张表没有的列」', () => {
+    expect(lacks(get(r1), { id: '+', database_id: C, name: '', type: 'text', config: {}, position: '' } as any)).toBe(false)
   })
   it('同一条记录只翻译一次，改了才重来', () => {
     const a = asRow(rec.get(r1)!, C)

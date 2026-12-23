@@ -5,7 +5,7 @@ import { parseCoord, parsePlace, placeText } from '@/lib/geo'
 import { locale, t } from '@/lib/i18n'
 import { posBetween, shortId } from '@/lib/ids'
 import { dbRows, dbs, dbState, isLocked, liveProps, rec, ws } from '@/store/records'
-import { asRow } from '@/store/sources'
+import { asRow, lacks } from '@/store/sources'
 import { commit, together } from '@/store/tx'
 import { can, pageTitle } from '@/store/workspace'
 import type { Op, Option, Page, Prop, PropType } from '@/types'
@@ -20,7 +20,7 @@ export const limitText = (p: Prop) => (p.config.restrict === 'hidden' ? t('其�
 /** r 可以是合并进来的条目，也可以是它的原始记录：都按 p 所在的表来看 */
 export const rawOf = (r: Page, p: Prop): any => (p.type === 'title' ? r.title : asRow(r, p.database_id).props?.[p.id])
 
-export const setOp = (id: string, p: Prop, v: any): Op => (p.type === 'title' ? { op: 'page.update', id, set: { title: String(v ?? '') } } : { op: 'page.props', id, set: { [p.id]: blank(v) ? null : v } })
+export const setOp = (id: string, p: Prop, v: any): Op => (p.type === 'title' ? { op: 'page.update', id, set: { title: String(v ?? '') } } : { op: 'page.props', id, via: p.database_id, set: { [p.id]: blank(v) ? null : v } })
 const blank = (v: any) => v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && !v.length)
 export function setValue(ids: string | string[], p: Prop, v: any) {
   const list = (Array.isArray(ids) ? ids : [ids]).filter((id) => { const r = rec.get(id); return r && JSON.stringify(rawOf(r, p) ?? null) !== JSON.stringify(blank(v) ? (p.type === 'title' ? '' : null) : v) })
@@ -35,6 +35,10 @@ export function linkColumn(dbId: string): Prop | 'new' | null {
 export function linkRow(rowId: string, dbId: string, target: string): string {
   return together(t('添加链接'), () => {
     let p = linkColumn(dbId)
+    // 合并进来的条目，自己的表没有对应的链接列：记到它自己那张表的链接列
+    const row = asRow(rec.get(rowId)!, dbId)
+    if (row.from && (!p || p === 'new' || lacks(row, p))) p = linkColumn(dbId = row.from)
+    if (!p) return ''
     if (p === 'new') {
       const id = shortId(), list = liveProps(dbState(dbId)), have = new Set(list.map((x) => x.name))
       let name = t('自由链接')
@@ -42,16 +46,16 @@ export function linkRow(rowId: string, dbId: string, target: string): string {
       void commit({ op: 'prop.create', database_id: dbId, id, name, type: 'page_ref', config: {}, position: posBetween(list.at(-1)?.position, null) })
       p = dbState(dbId).props.get(id)!
     }
-    const old = (rawOf(rec.get(rowId)!, p!) as string[] | undefined) ?? []
-    if (!old.includes(target)) setValue(rowId, p!, [...old, target])
-    return p!.name
+    const old = (rawOf(rec.get(rowId)!, p) as string[] | undefined) ?? []
+    if (!old.includes(target)) setValue(rowId, p, [...old, target])
+    return p.name
   })
 }
 /** 同一行多个属性一次写入 */
 export function setMany(changes: { id: string; p: Prop; v: any }[], extra: Op[] = [], label = t('编辑单元格')) {
-  const by = new Map<string, Record<string, any>>(), titles: Op[] = []
+  const by = new Map<string, Record<string, any>>(), titles: Op[] = [], via = changes.find((c) => c.p.type !== 'title')?.p.database_id
   for (const c of changes) if (c.p.type === 'title') titles.push(setOp(c.id, c.p, c.v)); else by.set(c.id, { ...by.get(c.id), [c.p.id]: blank(c.v) ? null : c.v })
-  const ops = [...extra, ...titles, ...[...by].map(([id, set]) => ({ op: 'page.props', id, set }))]
+  const ops = [...extra, ...titles, ...[...by].map(([id, set]) => ({ op: 'page.props', id, via, set }))]
   if (ops.length) void commit(ops, { label })
 }
 

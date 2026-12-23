@@ -5,7 +5,7 @@
 import { computed, type ComputedRef } from 'vue'
 import type { Op, Option, Page, Prop, PropType } from '@/types'
 import { posSequence } from '@/lib/ids'
-import { dbRows, dbs, dbState, liveProps, rec, type DbState } from './records'
+import { canReshape, dbRows, dbs, dbState, liveProps, rec, type DbState } from './records'
 
 export interface Source { db: string; /** 手动指定的对应：本表的列 id → 那张表的列 id；空字符串表示不对应 */ map?: Record<string, string> }
 const CHOICE: PropType[] = ['select', 'multi_select', 'status']
@@ -15,10 +15,9 @@ const norm = (s: string) => s.trim().toLowerCase()
 export const canMap = (p: Prop) => !OWN.includes(p.type)
 export const fits = (a: Prop, b: Prop) => a.type === b.type && (a.type !== 'relation' || a.config.database_id === b.config.database_id)
 
-export const sourcesOf = (id: string): Source[] => {
-  const l = rec.get(id)?.settings?.sources as Source[] | undefined
-  return Array.isArray(l) ? l.filter((s) => s.db !== id && !rec.get(s.db)?.trashed_at) : []
-}
+/** 设置里写着的全部，包括暂时在回收站里的：改设置要从它改起，不然恢复之后就合并不回来了 */
+export const savedSources = (id: string): Source[] => { const l = rec.get(id)?.settings?.sources; return Array.isArray(l) ? (l as Source[]) : [] }
+export const sourcesOf = (id: string): Source[] => savedSources(id).filter((s) => s.db !== id && !rec.get(s.db)?.trashed_at)
 
 interface Pair { cols: Map<string, Prop>; /** 那边的选项 id → 这边的选项 id（名字相同算同一个） */ options: Map<string, Map<string, string>> }
 const pairs = new Map<string, ComputedRef<Pair>>(), NONE: Pair = { cols: new Map(), options: new Map() }
@@ -39,6 +38,8 @@ export function pairOf(here: string, there: string): Pair {
       const x = out.cols.get(p.id)
       if (!x || !CHOICE.includes(p.type)) continue
       const ours = (p.config.options ?? []) as Option[], ids = new Set(ours.map((o) => o.id)), names = new Map(ours.map((o) => [norm(o.name), o.id])), m = new Map<string, string>()
+      // 排在前面的表带来的选项也算，这样两张表里同名的才是同一个（和 mergedProps 补选项的先后一致）
+      for (const s of sourcesOf(here)) { if (s.db === there) break; for (const o of (pairOf(here, s.db).cols.get(p.id)?.config.options ?? []) as Option[]) if (!ids.has(o.id) && !names.has(norm(o.name))) { ids.add(o.id); names.set(norm(o.name), o.id) } }
       for (const o of (x.config.options ?? []) as Option[]) { const hit = ids.has(o.id) ? undefined : names.get(norm(o.name)); if (hit) m.set(o.id, hit) }
       out.options.set(p.id, m)
     }
@@ -142,37 +143,47 @@ export const strayOption = (p: Prop, id: string): Option | undefined => {
   for (const s of sourcesOf(p.database_id)) { const o = (pairOf(p.database_id, s.db).cols.get(p.id)?.config.options as Option[] | undefined)?.find((x) => x.id === id); if (o) return o }
 }
 /** 这一条所在的表没有对应的列，所以写不了 */
-export const lacks = (r: Page, p: Prop) => !!r.from && canMap(p) && !pairOf(p.database_id, r.from).cols.has(p.id)
+export const lacks = (r: Page, p: Prop) => !!r.from && canMap(p) && !!dbs.get(p.database_id)?.props.has(p.id) && !pairOf(p.database_id, r.from).cols.has(p.id)
 
 // ── 写回去 ───────────────────────────────────────────────
-/** 把 here 表的一组值翻译成 there 表的。选项按名字找，那边没有就一起补上。 */
-function translate(set: Record<string, any>, here: string, there: string, missing: Set<string>): { set: Record<string, any>; ops: Op[] } {
+/** 没写进去的：那张表没有的列、没权限补上的选项 */
+export interface Left { cols: Set<string>; options: Set<string> }
+/** 把 here 表的一组值翻译成 there 表的。选项按名字找，那边没有就一起补上；没有权限补的，只跳过这一项。 */
+function translate(set: Record<string, any>, here: string, there: string, left: Left): { set: Record<string, any>; ops: Op[] } {
   const out: Record<string, any> = {}, ops: Op[] = [], pair = here === there ? null : pairOf(here, there)
   for (const [k, v] of Object.entries(set)) {
     const p = dbs.get(here)?.props.get(k), x = pair ? pair.cols.get(k) : p
-    if (!p || !x) { if (v !== null && v !== undefined) missing.add(p?.name ?? k); continue }
+    if (!p && !pair) { out[k] = v; continue }
+    if (!p || !x) { if (v !== null && v !== undefined) left.cols.add(p?.name ?? k); continue }
     if (!CHOICE.includes(x.type) || !v) { out[x.id] = v; continue }
     const theirs = (x.config.options ?? []) as Option[]
-    const one = (id: string) => {
+    const one = (id: string): string | null => {
       if (theirs.some((o) => o.id === id)) return id
       const o = ((p.config.options ?? []) as Option[]).find((y) => y.id === id) ?? strayOption(p, id), hit = o && theirs.find((y) => norm(y.name) === norm(o.name))
       if (hit) return hit.id
+      if (o && !canReshape(there)) { left.options.add(o.name); return null }
       if (o) ops.push({ op: 'prop.options', database_id: there, id: x.id, upsert: [{ ...o }] })
       return id
     }
-    out[x.id] = Array.isArray(v) ? [...new Set(v.map(one))] : one(v)
+    if (Array.isArray(v)) { const l = [...new Set(v.map(one))].filter((i) => i !== null); if (l.length || !v.length) out[x.id] = l } else { const i = one(v); if (i !== null) out[x.id] = i }
   }
   return { set: out, ops }
 }
-/** commit 之前：改到合并进来的条目时，换成它自己那张表的列。missing 收集那边没有的列名。 */
-export function toHome(op: Op, missing: Set<string>): Op[] {
-  if (op.op === 'page.create' && op.via) {
-    const { via, ...rest } = op, r = translate(op.props ?? {}, via, op.db_id, missing)
+/** commit 之前：改到合并进来的条目时，换成它自己那张表的列。via 是从哪张表里改的（不同的表里列 id 可能一样，不能靠 id 猜）。 */
+export function toHome(op: Op, left: Left): Op[] {
+  if (op.op === 'page.create' && op.db_id && (op.via || op.props && sourcesOf(op.db_id).length)) {
+    const { via, ...rest } = op, r = translate(op.props ?? {}, via ?? op.db_id, op.db_id, left)
     return [...r.ops, { ...rest, props: r.set }]
   }
   if (op.op !== 'page.props') return [op]
+  const { via, ...bare } = op
+  op = bare as Op
   const home = rec.get(op.id!)?.db_id, own = home ? dbs.get(home) : undefined
   if (!home || !own) return [op]
+  if (via && via !== home && sourcesOf(via).some((s) => s.db === home)) {
+    const r = translate(op.set, via, home, left)
+    return Object.keys(r.set).length ? [...r.ops, { ...op, set: r.set }] : r.ops
+  }
   const keep: Record<string, any> = {}, away = new Map<string, Record<string, any>>(), mix = sourcesOf(home).length > 0
   for (const [k, v] of Object.entries(op.set as Record<string, any>)) {
     let here: string | undefined
@@ -181,7 +192,7 @@ export function toHome(op: Op, missing: Set<string>): Op[] {
   }
   if (!away.size) return [op]
   const ops: Op[] = []
-  for (const [here, set] of away) { const r = translate(set, here, home, missing); ops.push(...r.ops); Object.assign(keep, r.set) }
+  for (const [here, set] of away) { const r = translate(set, here, home, left); ops.push(...r.ops); Object.assign(keep, r.set) }
   return Object.keys(keep).length ? [...ops, { ...op, set: keep }] : ops
 }
 /** 那张表里有、这张表没有的列，可以补过来 */

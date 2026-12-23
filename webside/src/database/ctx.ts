@@ -26,6 +26,8 @@ export interface DbCtx {
   select(id: string): void
   set(patch: Partial<ViewConfig>, label?: string): void
   isLocal: ComputedRef<boolean>; resetLocal(): void
+  /** 新条目默认放进哪张表（合集可以指定） */
+  home: ComputedRef<string>
   create(o?: NewRow): string
   open(id: string, e?: MouseEvent | KeyboardEvent, mode?: OpenMode): void
   toggleProp(id: string, on?: boolean): void
@@ -121,8 +123,10 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
     if (!g || g.value === undefined) return {}
     return { [g.prop.id]: g.value }
   }
+  /** 新条目默认放进哪张表 */
+  const home = computed(() => { const x = page.value?.settings?.new_in; return x && x !== o.id && sourcesOf(o.id).some((s) => s.db === x) && can(x, 'content') ? x : o.id })
   function create(n: NewRow = {}): string {
-    const want = n.parent ? o.id : n.into ?? page.value?.settings?.new_in ?? o.id, into = want !== o.id && sourcesOf(o.id).some((s) => s.db === want) && can(want, 'content') ? want : o.id
+    const want = n.parent ? o.id : n.into ?? (n.template ? rec.get(n.template)?.db_id : undefined) ?? home.value, into = want !== o.id && sourcesOf(o.id).some((s) => s.db === want) && can(want, 'content') ? want : o.id
     const id = newId(), all = [...dbState(into).rows].map((x) => rec.get(x)).filter((x): x is Page => !!x)
     let position = '', spot = ''  // spot：在合集里的位置
     if (n.after) { const next = rows.value[rows.value.findIndex((r) => r.id === n.after!.id) + 1]; spot = spots(1, n.after.position, next && next.position > n.after.position ? next.position : null)[0]! } else if (n.before) { const prev = rows.value[rows.value.findIndex((r) => r.id === n.before!.id) - 1]; spot = spots(1, prev && prev.position < n.before.position ? prev.position : null, n.before.position)[0]! }
@@ -190,7 +194,7 @@ export function createDb(o: { id: string; host?: string | null; full?: boolean; 
     }
     return out
   }
-  return { id: o.id, host, full: !!o.full, d, tile: o.tile, page, views, view, config, type, structural, writable, props, shown, title, rows, groups, total, quick, editingRow, select, set, isLocal, resetLocal, create, open, toggleProp, isShown, addProp, addView, tint }
+  return { id: o.id, host, full: !!o.full, d, tile: o.tile, page, views, view, config, type, structural, writable, props, shown, title, rows, groups, total, quick, editingRow, select, set, isLocal, resetLocal, create, home, open, toggleProp, isShown, addProp, addView, tint }
 }
 
 export const propLabel = (x: PropType): string => ({

@@ -2,7 +2,7 @@
 import { t } from '@/lib/i18n'
 import { posBetween, shortId } from '@/lib/ids'
 import { dbs, listed, liveProps, rec } from '@/store/records'
-import { canMap, fits, sourcesOf } from '@/store/sources'
+import { canMap, fits, savedSources } from '@/store/sources'
 import { commit } from '@/store/tx'
 import { databaseOp, loadDatabase, pageTitle } from '@/store/workspace'
 import type { Op, Page, Prop } from '@/types'
@@ -29,7 +29,7 @@ export async function collect(ids: string[], title: string): Promise<string> {
 /** 并入一张表 */
 export async function addSource(here: string, there: string) {
   await loadDatabase(there)
-  const d = dbs.get(here)!, l = liveProps(d), ops: Op[] = [{ op: 'page.update', id: here, set: { settings: { sources: [...sourcesOf(here), { db: there }] } } }]
+  const d = dbs.get(here)!, l = liveProps(d), ops: Op[] = [{ op: 'page.update', id: here, set: { settings: { sources: [...savedSources(here).filter((s) => s.db !== there), { db: there }] } } }]
   if (!hasOrigin(l)) { const c = originCol(); ops.push({ op: 'prop.create', database_id: here, ...c, position: posBetween(l.at(-1)?.position, null) }) }
   await commit(ops, { label: t('并入「{name}」', { name: pageTitle(rec.get(there)) }) })
 }

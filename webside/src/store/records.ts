@@ -81,7 +81,9 @@ export function findView(id: string): View | undefined { for (const d of dbs.val
 export const extraRoles = reactive<Record<string, Role>>({})
 
 /** 这一列只有能改结构的人改得了，而我不是。服务端同样会拒绝；看不见的列根本不会发过来。 */
-export const isLocked = (p: Prop) => !!p.config.restrict && !['edit', 'full'].includes(extraRoles[p.database_id] ?? ws.roles[p.database_id] ?? 'full')
+export const isLocked = (p: Prop) => !!p.config.restrict && !canReshape(p.database_id)
+/** 能不能改这张表的结构（加列、加选项） */
+export const canReshape = (db: string) => ['edit', 'full'].includes(extraRoles[db] ?? ws.roles[db] ?? 'full')
 
 /** 自己或上级已归档：不出现在侧边栏、搜索、选择器和表格里，链接照常能打开。 */
 export function isArchived(p: Page): boolean {

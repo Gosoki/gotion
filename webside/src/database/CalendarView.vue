@@ -60,7 +60,7 @@ function drop(d: Date) {
   endDrag()
   for (const id of ids) {
     const raw = rec.get(id), r = raw && asRow(raw, db.id)
-    if (r?.db_id !== db.id) { if (id !== db.id) void commit([{ op: 'page.move', id, db_id: db.id }, { op: 'page.props', id, set: { [prop.value!.id]: { start: ymd(d) } } }], { label: t('移入日历') }); continue }
+    if (r?.db_id !== db.id) { if (id !== db.id) void commit([{ op: 'page.move', id, db_id: db.id }, { op: 'page.props', id, via: db.id, set: { [prop.value!.id]: { start: ymd(d) } } }], { label: t('移入日历') }); continue }
     const s = spanOf(r, prop.value), from = s ? addDays(d, -grab.value) : d
     writeSpan(db, s, r, prop.value!, undefined, from, s ? addDays(from, diffDays(s.start, s.end)) : from)
   }
@@ -97,7 +97,7 @@ const timed = computed<CalItem[]>(() => (mode.value !== 'time' ? [] : spans.valu
   const x = safeValue(s.row, prop.value!) as { start: Date; end?: Date; time: boolean }, tint = db.tint(s.row)?.row
   return { key: s.row.id, title: pageTitle(s.row), icon: s.row.icon, color: tint ?? 'blue', ...(s.raw ? itemTimes(s.raw) : { start: x.time ? x.start : s.start, end: x.time ? x.end ?? x.start : s.end, allDay: !x.time }), movable: movable.value, done: isDone(s.row, status.value) }
 })))
-function retime(x: CalItem, start: Date, end: Date | null, allDay: boolean) { const r = rec.get(x.key), old = r && (rawOf(r, prop.value!) as DateValue | undefined); void commit({ op: 'page.props', id: x.key, set: { [prop.value!.id]: timesValue(old, start, end, allDay) } }, { label: t('调整日期') }) }
+function retime(x: CalItem, start: Date, end: Date | null, allDay: boolean) { const r = rec.get(x.key), old = r && (rawOf(r, prop.value!) as DateValue | undefined); void commit({ op: 'page.props', id: x.key, via: db.id, set: { [prop.value!.id]: timesValue(old, start, end, allDay) } }, { label: t('调整日期') }) }
 const createAt = (start: Date, end: Date | null, allDay: boolean) => db.create({ values: { [prop.value!.id]: timesValue(undefined, start, end, allDay) }, open: true })
 const MODES = () => [['month', t('月')], ['week', t('周')], ['time', t('周（按小时）')]] as const
 const pickMode = (e: MouseEvent) => openMenu(e, () => MODES().map(([m, label]) => ({ label, checked: mode.value === m, run: () => db.set({ cal_mode: m === 'month' ? undefined : m }) })))

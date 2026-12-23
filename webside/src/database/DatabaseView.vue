@@ -7,7 +7,7 @@ import { t } from '@/lib/i18n'
 import { newId, posBetween, shortId } from '@/lib/ids'
 import type { OpenMode } from '@/store/nav'
 import { openPage } from '@/store/nav'
-import { dbRows } from '@/store/records'
+import { dbRows, dbState, rec } from '@/store/records'
 import { session } from '@/store/session'
 import { sourcesOf } from '@/store/sources'
 import { commit } from '@/store/tx'
@@ -76,14 +76,15 @@ const allViews = (e: MouseEvent) => openMenu(e, tabs.value.map((v) => ({ icon: V
 function clickTab(e: MouseEvent, id: string) { if (id === db.view.value?.id) panel.value = { el: e.currentTarget as Element }; else db.select(id) }
 
 // ── 新建与模板 ───────────────────────────────────────────
-const templates = computed(() => dbRows(db.d).filter((r) => r.is_template)), def = computed(() => db.page.value?.settings?.default_template)
+// 合集：新条目放进哪张表，就用哪张表的模板；合集自己原有的也列着
+const templates = computed(() => [...new Set([db.home.value, p.id])].flatMap((i) => dbRows(dbState(i))).filter((r) => r.is_template)), def = computed(() => rec.get(db.home.value)?.settings?.default_template)
 function add() { if (layout.value?.insertRow) layout.value.insertRow(); else db.create({ open: true }) }
-const setDefault = (id: string | null) => void commit({ op: 'page.update', id: p.id, set: { settings: { default_template: id } } }, { label: t('设为默认模板') })
-function newTemplate() { const id = createPage({ db_id: p.id, is_template: true, title: '' } as any); openPage(id, 'center') }
+const setDefault = (id: string | null) => void commit({ op: 'page.update', id: db.home.value, set: { settings: { default_template: id } } }, { label: t('设为默认模板') })
+function newTemplate() { const id = createPage({ db_id: db.home.value, is_template: true, title: '' } as any); openPage(id, 'center') }
 const tplMenu = (e: MouseEvent) => openMenu(e, () => [
   { title: t('模板') }, ...templates.value.map((x): MenuItem => ({ emoji: x.icon ?? '📄', label: pageTitle(x), hint: def.value === x.id ? t('默认') : '', run: () => { db.create({ template: x.id, open: true }) }, })),
   { icon: FilePlus2, label: t('空白页面'), hint: def.value ? '' : t('默认'), run: () => { db.create({ template: null, open: true }) } },
-  ...(db.structural.value ? [{ divider: true }, ...(templates.value.length ? [{ icon: LayoutTemplate, label: t('管理模板'), children: templates.value.map((x): MenuItem => ({ emoji: x.icon ?? '📄', label: pageTitle(x), children: [{ icon: PencilLine, label: t('编辑'), run: () => openPage(x.id, 'center') }, { icon: Star, label: def.value === x.id ? t('取消默认') : t('设为默认'), run: () => setDefault(def.value === x.id ? null : x.id) }, { icon: Trash2, label: t('删除'), danger: true, run: () => void commit({ op: 'page.trash', id: x.id }, { label: t('删除模板') }) }] })) }] : []), { icon: Plus, label: t('新建模板'), run: newTemplate }] : []),
+  ...(db.structural.value && can(db.home.value, 'edit') ? [{ divider: true }, ...(templates.value.length ? [{ icon: LayoutTemplate, label: t('管理模板'), children: templates.value.map((x): MenuItem => ({ emoji: x.icon ?? '📄', label: pageTitle(x), children: [{ icon: PencilLine, label: t('编辑'), run: () => openPage(x.id, 'center') }, { icon: Star, label: def.value === x.id ? t('取消默认') : t('设为默认'), run: () => setDefault(def.value === x.id ? null : x.id) }, { icon: Trash2, label: t('删除'), danger: true, run: () => void commit({ op: 'page.trash', id: x.id }, { label: t('删除模板') }) }] })) }] : []), { icon: Plus, label: t('新建模板'), run: newTemplate }] : []),
 ] as MenuItem[], { width: 250, placement: 'bottom-end' })
 /** 放不下时把视图标签收成一个下拉，例如开着侧边预览 */
 const barEl = ref<HTMLElement | null>(null), barW = ref(1000), ro = new ResizeObserver(([e]) => { barW.value = e!.contentRect.width })

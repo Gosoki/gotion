@@ -10,6 +10,7 @@ import { copyText } from '@/lib/util'
 import { mapLink, searchPlace, whereIs } from '@/store/places'
 import { rec } from '@/store/records'
 import { session } from '@/store/session'
+import { asRow } from '@/store/sources'
 import { openMenu, toast, toastError } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
 import type { Page } from '@/types'
@@ -132,7 +133,7 @@ async function create(v: Spot) {
   const id = db.create({ values: { [prop.value!.id]: v }, open: true })
   if (!session.map.search) return
   // 顺手补上地址；期间被改过就不动
-  try { const w = await whereIs(v.lat, v.lng), r = rec.get(id), now = r && (at(r) as Spot | undefined); if (w && now && !now.name && now.lat === v.lat && now.lng === v.lng) setValue(id, prop.value!, { ...v, name: w.name, address: w.address }) } catch { /* 查不到地址不影响坐标 */ }
+  try { const w = await whereIs(v.lat, v.lng), r = rec.get(id), now = r && (at(asRow(r, db.id)) as Spot | undefined); if (w && now && !now.name && now.lat === v.lat && now.lng === v.lng) setValue(id, prop.value!, { ...v, name: w.name, address: w.address }) } catch { /* 查不到地址不影响坐标 */ }
 }
 
 // ── 待定位 ───────────────────────────────────────────────
@@ -148,7 +149,7 @@ async function locate(r: Page): Promise<boolean> {
     return !!x
   } finally { working.value = '' }
 }
-async function one(r: Page) { try { if (await locate(r)) { const v = at(rec.get(r.id)!) as Spot; map.value!.setView([v.lat, v.lng], Math.max(map.value!.getZoom(), 13)) } else toast(t('没有找到这个地方')) } catch (e) { toastError(e) } }
+async function one(r: Page) { try { if (await locate(r)) { const v = at(asRow(rec.get(r.id)!, db.id)) as Spot; map.value!.setView([v.lat, v.lng], Math.max(map.value!.getZoom(), 13)) } else toast(t('没有找到这个地方')) } catch (e) { toastError(e) } }
 async function all() {
   const l = lost.value.filter(query)
   let n = 0

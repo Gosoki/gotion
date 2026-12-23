@@ -39,7 +39,7 @@ function add() {
 // ── 标签里放不了链接：找到的页面记到同一行的链接列 ─────────
 const links = ref<InstanceType<typeof LinkList> | null>(null)
 const lq = computed(() => (p.rowId && linkColumn(p.prop.database_id) ? /^\s*(\[\[|【【|[@＠])([^\]】]*)/.exec(q.value) : null))
-function link(id: string, title: string) { const name = linkRow(p.rowId!, p.prop.database_id, id); toast(t('「{title}」已记到「{name}」列', { title, name })); emit('done') }
+function link(id: string, title: string) { const name = linkRow(p.rowId!, p.prop.database_id, id); if (name) toast(t('「{title}」已记到「{name}」列', { title, name })); else toast(t('没有权限执行此操作'), { kind: 'error' }); emit('done') }
 function key(e: KeyboardEvent) {
   if (e.isComposing) return
   if (lq.value && !hits.value.length && links.value?.key(e)) { e.preventDefault(); e.stopPropagation(); return }
