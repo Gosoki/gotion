@@ -202,7 +202,8 @@ def execute(tx, a: Automation, page: Page | None, payload=None) -> None:
             elif t == "create_row":
                 target = act.get("database_id") or a.database_id
                 sub.database(target, CONTENT)
-                sub.page_create({"id": new_id(), "db_id": target, "title": var.text(act.get("title")), "template_id": act.get("template_id"), "props": fill(act.get("props"), target, None)[0]})
+                tpl = sub.db.get(Page, act["template_id"]) if act.get("template_id") else None  # 模板删了就建空白的，不让整条自动化停摆
+                sub.page_create({"id": new_id(), "db_id": target, "title": var.text(act.get("title")), "template_id": tpl.id if tpl and not tpl.trashed_at and tpl.db_id == target else None, "props": fill(act.get("props"), target, None)[0]})
             elif t == "notify":
                 users = set(act.get("user_ids") or [])
                 if act.get("prop_id") and page is not None:

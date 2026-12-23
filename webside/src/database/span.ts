@@ -20,10 +20,11 @@ export function spanOf(row: Page, p: Prop | undefined, q?: Prop): Span | null {
 }
 /** 把某个时间点挪到新的一天，时刻保持不变 */
 const onDay = (s: string, d: Date) => { if (!hasTime(s)) return ymd(d); const o = parseDate(s); return new Date(d.getFullYear(), d.getMonth(), d.getDate(), o.getHours(), o.getMinutes()).toISOString() }
-export function writeSpan(db: DbCtx, s: Span | null, row: Page, p: Prop, q: Prop | undefined, start: Date, end: Date) {
-  if (p.type !== 'date' || (q && q.type !== 'date')) return
+export const writeSpan = (db: DbCtx, s: Span | null, row: Page, p: Prop, q: Prop | undefined, start: Date, end: Date) => setMany(spanEdits(s, row, p, q, start, end), [], t('调整日期'))
+export function spanEdits(s: Span | null, row: Page, p: Prop, q: Prop | undefined, start: Date, end: Date): { id: string; p: Prop; v: any }[] {
+  if (p.type !== 'date' || (q && q.type !== 'date')) return []
   const raw = s?.raw, keep = raw?.remind ? { remind: raw.remind } : {}
-  if (q) { const r2 = row.props?.[q.id] as DateValue | undefined; setMany([{ id: row.id, p, v: { start: raw ? onDay(raw.start, start) : ymd(start), ...keep } }, { id: row.id, p: q, v: { ...r2, start: r2 ? onDay(r2.start, end) : ymd(end), end: undefined } }].map((x) => ({ ...x, v: JSON.parse(JSON.stringify(x.v)) })), [], t('调整日期')); return }
+  if (q) { const r2 = row.props?.[q.id] as DateValue | undefined; return [{ id: row.id, p, v: { start: raw ? onDay(raw.start, start) : ymd(start), ...keep } }, { id: row.id, p: q, v: { ...r2, start: r2 ? onDay(r2.start, end) : ymd(end), end: undefined } }].map((x) => ({ ...x, v: JSON.parse(JSON.stringify(x.v)) })) }
   const multi = diffDays(start, end) > 0 || (!!raw?.end && hasTime(raw.end))
-  setMany([{ id: row.id, p, v: { start: raw ? onDay(raw.start, start) : ymd(start), ...(multi ? { end: raw?.end ? onDay(raw.end, end) : raw && hasTime(raw.start) ? onDay(raw.start, end) : ymd(end) } : {}), ...keep } }], [], t('调整日期'))
+  return [{ id: row.id, p, v: { start: raw ? onDay(raw.start, start) : ymd(start), ...(multi ? { end: raw?.end ? onDay(raw.end, end) : raw && hasTime(raw.start) ? onDay(raw.start, end) : ymd(end) } : {}), ...keep } }]
 }

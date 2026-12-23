@@ -164,6 +164,20 @@ def test_public_people(owner):
     assert [p["name"] for p in res["people"]] == ["owner"] and "email" not in json.dumps(res["people"])
 
 
+def test_site_tree():
+    """网站目录：各级子页面和子数据库都列出来；没公开的、归档的、表格里的条目不列。"""
+    owner = User("站长")
+    p, anon = owner.page("网站"), TestClient(app)
+    owner.req("PUT", f"/pages/{p}/publish", json={"enabled": True, "slug": "my-site"})
+    kid, deep, shut, away, d, r = (new_id() for _ in range(6))
+    owner.tx({"op": "page.create", "id": kid, "parent_id": p, "title": "第一章", "position": "b"}, {"op": "page.create", "id": deep, "parent_id": kid, "title": "第一节"},
+             {"op": "page.create", "id": shut, "parent_id": p, "title": "草稿"}, {"op": "page.create", "id": away, "parent_id": p, "title": "旧的"},
+             {"op": "page.create", "id": d, "parent_id": p, "title": "目录表", "kind": "database", "position": "a"}, {"op": "page.create", "id": r, "db_id": d, "title": "条目"}, {"op": "page.archive", "id": away})
+    owner.req("PUT", f"/pages/{shut}/inherit", json={"inherit": False})
+    tree = anon.get("/api/public/my-site").json()["tree"]
+    assert [(x["title"], x["parent_id"]) for x in tree][1:] == [("目录表", p), ("第一章", p), ("第一节", kid)] and tree[0]["id"] == p and tree[0]["parent_id"] is None
+
+
 def test_publish(owner):
     p = owner.page("公开页", markdown="hello **world**")
     c = owner.page("公开子页", parent_id=p)
@@ -761,6 +775,23 @@ def test_automation_actions(owner, member):
     assert (new["st"], new["own"], new["due"]["start"], new["p"], [names[i] for i in new["tag"]]) == ("todo", [owner.id], "2026-05-01", [a], ["bug", "外部"])
     again = owner.req("PUT", f"/automations/{x['id']}", json={"name": "改名", "trigger": {"type": "webhook"}, "actions": [], "enabled": False})
     assert again["trigger"]["secret"] == secret and web.post(f"/api/hooks/{x['id']}/{secret}").status_code == 404
+
+
+def test_automation_template(owner):
+    """定时新建可以套用模板；模板后来删了，照样建出空白的条目。"""
+    d = owner.database("周报", [{"id": "k", "name": "类型", "type": "text"}])
+    tpl = new_id()
+    owner.tx({"op": "page.create", "id": tpl, "db_id": d, "is_template": True, "title": "模板名", "props": {"k": "例会"}})
+    a = owner.req("POST", f"/databases/{d}/automations", json={"name": "每周", "trigger": {"type": "schedule", "every": "day", "at": "00:00"}, "actions": [{"type": "create_row", "title": "本周", "template_id": tpl}]})
+
+    def fire():
+        with write_session() as db:
+            db.execute(update(Automation).where(Automation.id == a["id"]).values(last_run_at=1))
+        jobs.run_scheduled()
+        return [r.get("props", {}).get("k") for r in rows(owner, d).values() if r["title"] == "本周"]
+    assert fire() == ["例会"]
+    owner.tx({"op": "page.trash", "id": tpl})
+    assert sorted(fire(), key=str) == [None, "例会"]
 
 
 def test_scheduled_isolation(owner, monkeypatch):

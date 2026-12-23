@@ -1866,3 +1866,82 @@ test('存网页：书签按钮挑出正文存进表格，网址归到网址列�
     expect(await page.evaluate(async (id) => (await (await fetch(`/api/databases/${id}`)).json()).rows.map((r: any) => r.props.u), db)).toEqual([url, 'https://example.com/post'])
   } finally { site.close() }
 })
+
+test('时间线依赖：一键建列、拉线、顺延、一次撤销，点线移除', async ({ page }) => {
+  await signUp(page, 'planner')
+  const id = await page.evaluate(async () => {
+    const id = (n: number) => `0199adadadad7000800000000000${n.toString().padStart(4, '0')}`, day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('sv')
+    const row = (n: number, title: string, a: number, b: number) => ({ op: 'page.create', id: id(n), db_id: id(1), title, position: `a${n}`, props: { dt: { start: day(a), end: day(b) } } })
+    const ops = [{ op: 'page.create', id: id(1), title: '装修', kind: 'database', properties: [{ id: 'title', name: '名称', type: 'title' }, { id: 'dt', name: '日期', type: 'date' }] }, row(2, '水电', 0, 3), row(3, '贴砖', 5, 8), row(4, '刷漆', 9, 12), { op: 'view.create', id: id(9), database_id: id(1), host_id: null, name: '排期', type: 'timeline', position: 'z', config: { date: 'dt', zoom: 'week' } }]
+    await fetch('/api/tx', { method: 'POST', headers: { 'content-type': 'application/json', 'x-gotion': '1' }, body: JSON.stringify({ workspace_id: (await (await fetch('/api/boot')).json()).workspaces[0].id, ops }) })
+    return id(1)
+  })
+  await page.goto(`/p/${id}`)
+  await page.getByRole('tab', { name: '排期' }).click()
+  await page.getByRole('button', { name: '视图设置' }).click()
+  await page.locator('.vp .opt', { hasText: '布局' }).click()
+  await page.locator('.vp label', { hasText: '依赖关系' }).locator('select').selectOption('+')
+  await expect(page.locator('.vp label', { hasText: '前面的挪动后' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  const bar = (name: string) => page.locator('.tl .ev', { hasText: name }), box = async (name: string) => (await bar(name).boundingBox())!
+  const wire = async (a: string, b: string) => {
+    await bar(a).hover()
+    const from = (await bar(a).locator('.hl').boundingBox())!, to = await box(b)
+    await page.mouse.move(from.x + 5, from.y + 5)
+    await page.mouse.down()
+    await page.mouse.move(to.x + 20, to.y + 14, { steps: 6 })
+    await page.mouse.up()
+  }
+  await wire('水电', '贴砖')
+  await expect(page.locator('.deps .dp')).toHaveCount(1)
+  await wire('贴砖', '刷漆')
+  await expect(page.locator('.deps .dp')).toHaveCount(2)
+  await wire('刷漆', '水电')
+  await expect(page.getByText('这样会绕成一圈')).toBeVisible()
+  await expect(page.locator('.deps .dp')).toHaveCount(2)
+
+  // 往后拖 3 天：隔着 1 天空档，后面两条各顺延
+  const was = [await box('水电'), await box('贴砖'), await box('刷漆')], px = 38
+  await page.mouse.move(was[0]!.x + 60, was[0]!.y + 14)
+  await page.mouse.down()
+  await page.mouse.move(was[0]!.x + 60 + px * 3, was[0]!.y + 14, { steps: 8 })
+  expect(Math.round(((await box('贴砖')).x - was[1]!.x) / px)).toBe(2)  // 没松手就能看到
+  await page.mouse.up()
+  await expect(page.getByText('依赖它的 2 条也跟着调整了日期')).toBeVisible()
+  const days = async () => Promise.all(['水电', '贴砖', '刷漆'].map(async (n, i) => Math.round(((await box(n)).x - was[i]!.x) / px)))
+  expect(await days()).toEqual([3, 2, 2])
+  await synced(page)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(days).toEqual([0, 0, 0])
+  await page.locator('.deps .hit').first().dispatchEvent('click')
+  await page.getByText('移除这条依赖').click()
+  await expect(page.locator('.deps .dp')).toHaveCount(1)
+})
+
+test('发布的网站：左侧目录随阅读位置展开，能筛选，窄屏收进按钮', async ({ page, browser }) => {
+  await signUp(page, 'webmaster')
+  const slug = `site-${Math.random().toString(36).slice(2, 8)}`
+  await page.evaluate(async (slug) => {
+    const id = (n: number) => `0199aeaeaeae7000800000000000${n.toString().padStart(4, '0')}`, h = { 'content-type': 'application/json', 'x-gotion': '1' }, text = (s: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: s }] }] })
+    const pg = (n: number, up: number | null, title: string, icon?: string) => ({ op: 'page.create', id: id(n), ...(up ? { parent_id: id(up) } : {}), title, icon, position: String.fromCharCode(97 + n), content: text(`${title}的正文`) })
+    const ops = [pg(1, null, '露营手册', '🏕️'), pg(2, 1, '装备', '🎒'), pg(3, 2, '帐篷'), pg(4, 3, '搭法'), ...['菜单', '营地', '天气', '急救', '清单', '常见问题'].map((x, i) => pg(5 + i, 1, x))]
+    await fetch('/api/tx', { method: 'POST', headers: h, body: JSON.stringify({ workspace_id: (await (await fetch('/api/boot')).json()).workspaces[0].id, ops }) })
+    await fetch(`/api/pages/${id(1)}/publish`, { method: 'PUT', headers: h, body: JSON.stringify({ enabled: true, slug }) })
+  }, slug)
+  const b = await second(browser), v = b.page, names = v.locator('aside .ln a .ellipsis')
+  await v.goto(`/s/${slug}`)
+  await expect(names).toHaveText(['露营手册', '装备', '菜单', '营地', '天气', '急救', '清单', '常见问题'])
+  await v.getByLabel('搜索页面').fill('搭')
+  await names.getByText('搭法').click()
+  await expect(v.getByText('搭法的正文')).toBeVisible()
+  await v.getByLabel('搜索页面').fill('')
+  await expect(names).toHaveText(['露营手册', '装备', '帐篷', '搭法', '菜单', '营地', '天气', '急救', '清单', '常见问题'])
+  await expect(v.locator('aside .here')).toContainText('搭法')
+  await v.setViewportSize({ width: 390, height: 800 })
+  await expect(names.first()).toBeHidden()
+  await v.getByRole('button', { name: '目录' }).click()
+  await names.getByText('菜单').click()
+  await expect(v.getByText('菜单的正文')).toBeVisible()
+  await expect(names.first()).toBeHidden()
+  await b.close()
+})

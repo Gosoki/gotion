@@ -112,7 +112,11 @@ export interface ViewConfig {
   place?: string
   zoom?: 'day' | 'week' | 'month' | 'quarter' | 'year'
   week_start?: 0 | 1
+  /** 时间线：存放前置条目的关联列；拖动后依赖它的条目怎么跟着挪（默认 overlap） */
   depends_on?: string
+  dep_shift?: 'overlap' | 'gap' | 'off'
+  /** 跟着挪的条目避开周末 */
+  dep_workdays?: boolean
   chart?: Record<string, any>
   /** 仪表盘：每个组件是某个数据库的一组视图（host_id = 组件 id） */
   widgets?: Widget[]

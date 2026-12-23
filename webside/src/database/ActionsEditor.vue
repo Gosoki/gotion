@@ -3,7 +3,7 @@
 import { MessageSquareShare, Archive, Bell, CopyPlus, Ellipsis, ListChecks, PartyPopper, PencilLine, Plus, Trash2, Webhook, X } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { t } from '@/lib/i18n'
-import { dbs, liveProps, rec } from '@/store/records'
+import { dbRows, dbs, liveProps, rec } from '@/store/records'
 import { openMenu, type MenuItem } from '@/store/ui'
 import { pageTitle } from '@/store/workspace'
 import type { Prop } from '@/types'
@@ -24,6 +24,7 @@ const picking = ref<{ i: number; el: Element } | null>(null), who = ref<{ i: num
 const here = computed(() => dbs.get(p.databaseId))
 const targetOf = (a: any) => (a.type !== 'set_props' ? ensureDb(a.database_id ?? p.databaseId) : here.value)
 const propsOf = (a: any) => { const d = targetOf(a); return d ? liveProps(d).filter((x) => isEditable(x) && (x.type !== 'title' || a.type !== 'create_row')) : [] }
+const tplsOf = (a: any) => { const d = targetOf(a); return d ? dbRows(d).filter((r) => r.is_template) : [] }
 const keyOf = (a: any) => (a.type === 'create_row' ? 'props' : 'set')
 const filled = (a: any) => { const d = targetOf(a); return Object.keys(a[keyOf(a)] ?? {}).map((id) => d?.props.get(id)).filter((x): x is Prop => !!x) }
 const people = computed(() => (here.value ? liveProps(here.value).filter((x) => x.type === 'person') : []))
@@ -60,6 +61,7 @@ const num = (e: Event) => parseNumber((e.target as HTMLInputElement).value) ?? 0
       <div class="row"><component :is="ICON[a.type]" :size="15" class="dim" /><b class="grow">{{ LABEL[a.type] ?? a.type }}</b><button class="icon-btn sm" :aria-label="t('删除动作')" @click="emit('update:modelValue', modelValue.filter((_, j) => j !== i))"><Trash2 :size="14" /></button></div>
       <template v-if="['set_props', 'create_row', 'edit_rows'].includes(a.type)">
         <button v-if="a.type !== 'set_props'" class="btn sm" @click="picking = { i, el: $event.currentTarget as Element }">{{ t('在：{name}', { name: a.database_id && a.database_id !== databaseId ? pageTitle(rec.get(a.database_id)) : t('当前数据库') }) }}</button>
+        <select v-if="a.type === 'create_row' && (tplsOf(a).length || a.template_id)" class="input sm" :aria-label="t('模板')" :value="a.template_id ?? ''" @change="upd(i, { template_id: ($event.target as HTMLSelectElement).value || undefined })"><option value="">{{ t('空白页面') }}</option><option v-for="x in tplsOf(a)" :key="x.id" :value="x.id">{{ t('用模板「{name}」', { name: pageTitle(x) }) }}</option></select>
         <VarInput v-if="a.type === 'create_row'" :model-value="a.title" :vars="vars" :placeholder="t('标题')" @update:model-value="upd(i, { title: $event })" />
         <template v-if="a.type === 'edit_rows'"><span class="cap">{{ a.where?.length ? t('满足全部条件的条目') : a.all ? t('全部条目') : t('改哪些条目？先加一个条件，或选择全部') }}</span><ConditionList :key="a.database_id" :model-value="a.where ?? []" :database-id="a.database_id ?? databaseId" :linkable="source === 'row'" :add-label="t('添加条件')" @update:model-value="upd(i, { where: $event, all: undefined })" /><button v-if="!a.where?.length" class="btn sm ghost" @click="upd(i, { all: a.all ? undefined : true })">{{ a.all ? t('改为按条件') : t('改全部条目') }}</button><span class="cap">{{ t('改成') }}</span></template>
         <div v-for="x in filled(a)" :key="x.id" class="kv"><span class="ellipsis dim">{{ x.name }}</span><VarInput v-if="TEXTY.includes(x.type) || has(a[keyOf(a)][x.id], '$text')" :model-value="textOf(a[keyOf(a)][x.id])" :vars="vars" :placeholder="t('留空')" @update:model-value="setVal(i, a, x.id, TEXTY.includes(x.type) ? $event : { $text: $event })" /><label v-else-if="has(a[keyOf(a)][x.id], '$add')" class="nm">＋<input class="input sm" inputmode="decimal" :value="a[keyOf(a)][x.id].$add" @change="setVal(i, a, x.id, { $add: num($event) })"></label><label v-else-if="has(a[keyOf(a)][x.id], '$days')" class="nm"><input class="input sm" inputmode="numeric" :value="a[keyOf(a)][x.id].$days" @change="setVal(i, a, x.id, { $days: Math.round(num($event)) })">{{ t('天后') }}</label><span v-else-if="a[keyOf(a)][x.id] === '$this'" class="dim">{{ t('触发的这一条') }}</span><PropInput v-else :prop="x" :model-value="a[keyOf(a)][x.id]" dynamic @update:model-value="setVal(i, a, x.id, $event)" /><button class="icon-btn sm" :aria-label="t('更多')" @click="modes($event, i, a, x)"><Ellipsis :size="14" /></button></div>
@@ -74,7 +76,7 @@ const num = (e: Event) => parseNumber((e.target as HTMLInputElement).value) ?? 0
       <template v-else-if="a.type === 'webhook'"><input class="input sm" :value="a.url" placeholder="https://" @change="upd(i, { url: ($event.target as HTMLInputElement).value.trim() })"><span class="hint">{{ t('以 POST JSON 发送条目内容。需要管理员在系统设置中开启。') }}</span></template>
     </div>
     <button class="btn sm" style="align-self: start" @click="add"><Plus :size="14" />{{ t('添加动作') }}</button>
-    <PagePicker v-if="picking" :anchor="picking.el" kind="database" @close="picking = null" @pick="upd(picking!.i, { database_id: $event, ...(modelValue[picking!.i].type === 'edit_rows' ? { set: {}, where: [] } : { props: {} }) }); picking = null" />
+    <PagePicker v-if="picking" :anchor="picking.el" kind="database" @close="picking = null" @pick="upd(picking!.i, { database_id: $event, ...(modelValue[picking!.i].type === 'edit_rows' ? { set: {}, where: [] } : { props: {}, template_id: undefined }) }); picking = null" />
     <Popover v-if="who" :anchor="who.el" :width="260" @close="who = null"><PersonPicker :model-value="modelValue[who.i].user_ids ?? []" @update:model-value="upd(who!.i, { user_ids: $event })" @done="who = null" /></Popover>
   </div>
 </template>

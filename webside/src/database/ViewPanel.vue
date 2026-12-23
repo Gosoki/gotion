@@ -66,6 +66,11 @@ function toggleSub() {
   const up = shortId(), down = shortId(), last = db.props.value.at(-1)?.position, a = posBetween(last, null), b = posBetween(a, null)
   void commit([{ op: 'prop.create', database_id: db.id, id: up, name: t('上级项'), type: 'relation', config: { database_id: db.id, mirror_id: down, limit: 1 }, position: a }, { op: 'prop.create', database_id: db.id, id: down, name: t('子项'), type: 'relation', config: { database_id: db.id, mirror_id: up }, position: b }, { op: 'page.update', id: db.id, set: { settings: { subitems: { parent: up, child: down } } } }, ...(v.value && T.value === 'table' ? [{ op: 'view.update', id: v.value.id, set: { config: { hidden: [...(c.value.hidden ?? []), up, down] } } }] : [])], { label: t('启用子项') })
 }
+/** 依赖：自动建一对互相指向的关联列，并直接用上 */
+function addDep() {
+  const pre = shortId(), post = shortId(), last = db.props.value.at(-1)?.position, a = posBetween(last, null), b = posBetween(a, null), have = new Set(db.props.value.map((p) => p.name)), named = (n: string) => { let x = n; for (let i = 1; have.has(x); i++) x = `${n} ${i}`; return x }
+  void commit([{ op: 'prop.create', database_id: db.id, id: pre, name: named(t('前置条目')), type: 'relation', config: { database_id: db.id, mirror_id: post }, position: a }, { op: 'prop.create', database_id: db.id, id: post, name: named(t('后续条目')), type: 'relation', config: { database_id: db.id, mirror_id: pre }, position: b }, { op: 'view.update', id: v.value!.id, set: { config: { depends_on: pre } } }], { label: t('启用依赖') })
+}
 const modes = computed(() => [['side', t('侧边预览')], ['center', t('居中预览')], ['full', t('整页')]] as const)
 async function link() { await copyText(`${pageUrl(db.id)}?v=${v.value!.id}`); toast(t('链接已复制')) }
 /** 订阅只支持真正的日期属性：公式和创建时间是在浏览器里算的 */
@@ -115,7 +120,11 @@ const canLock = computed(() => can(db.id, 'edit'))
       <template v-if="T === 'calendar' || T === 'timeline'">
         <label class="opt"><span>{{ T === 'calendar' ? t('日期依据') : t('开始日期') }}</span><select class="input sm" :value="c.date ?? ''" @change="db.set({ date: val($event) })"><option value="" disabled>{{ t('选择…') }}</option><option v-for="p in dates" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
         <label v-if="T === 'timeline'" class="opt"><span>{{ t('结束日期') }}</span><select class="input sm" :value="c.date_end ?? ''" @change="db.set({ date_end: val($event) || undefined })"><option value="">{{ t('用同一属性的区间') }}</option><option v-for="p in dates.filter((x) => x.id !== c.date)" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
-        <label v-if="T === 'timeline'" class="opt"><span>{{ t('依赖关系') }}</span><select class="input sm" :value="c.depends_on ?? ''" @change="db.set({ depends_on: val($event) || undefined })"><option value="">{{ t('不显示') }}</option><option v-for="p in db.props.value.filter((x) => x.type === 'relation' && x.config.database_id === db.id)" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
+        <label v-if="T === 'timeline'" class="opt"><span>{{ t('依赖关系') }}</span><select class="input sm" :value="c.depends_on ?? ''" @change="val($event) === '+' ? addDep() : db.set({ depends_on: val($event) || undefined })"><option value="">{{ t('不使用') }}</option><option v-for="p in db.props.value.filter((x) => x.type === 'relation' && x.config.database_id === db.id && x.id !== s.subitems?.parent && x.id !== s.subitems?.child)" :key="p.id" :value="p.id">{{ p.name }}</option><option v-if="db.structural.value" value="+">{{ t('＋ 新建「前置条目」列') }}</option></select></label>
+        <template v-if="T === 'timeline' && c.depends_on">
+          <label class="opt"><span>{{ t('前面的挪动后') }}</span><select class="input sm" :value="c.dep_shift ?? 'overlap'" @change="db.set({ dep_shift: val($event) === 'overlap' ? undefined : (val($event) as any) })"><option value="overlap">{{ t('撞上了才顺延') }}</option><option value="gap">{{ t('保持间隔一起挪') }}</option><option value="off">{{ t('后面的不动') }}</option></select></label>
+          <button v-if="c.dep_shift !== 'off'" role="switch" :aria-checked="!!c.dep_workdays" class="opt" @click="db.set({ dep_workdays: c.dep_workdays ? undefined : true })"><span>{{ t('顺延时避开周末') }}</span><i class="switch" :class="{ on: c.dep_workdays }" /></button>
+        </template>
         <label v-if="T === 'calendar'" class="opt"><span>{{ t('每周从') }}</span><select class="input sm" :value="prefs.weekStart" @change="prefs.weekStart = Number(val($event)) as 0 | 1"><option :value="1">{{ t('周一开始') }}</option><option :value="0">{{ t('周日开始') }}</option></select></label>
         <button v-if="T === 'calendar'" role="switch" :aria-checked="!c.hide_weekends" class="opt" @click="db.set({ hide_weekends: c.hide_weekends ? undefined : true })"><span>{{ t('显示周末') }}</span><i class="switch" :class="{ on: !c.hide_weekends }" /></button>
       </template>
